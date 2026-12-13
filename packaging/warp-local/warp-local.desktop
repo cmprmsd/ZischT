@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Warp Local
+GenericName=TerminalEmulator
+Comment=Warp terminal built to talk only to your own server
+Exec=/usr/bin/warp-local %U
+StartupWMClass=org.warplocal.WarpLocal
+Keywords=shell;prompt;command;commandline;cmd;
+Icon=warp-local
+Categories=System;TerminalEmulator;
+Terminal=false

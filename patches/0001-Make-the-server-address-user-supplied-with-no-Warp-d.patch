@@ -1,0 +1,411 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Mon, 14 Dec 2026 00:25:37 +0100
+Subject: [PATCH] Make the server address user-supplied, with no Warp default
+
+The OSS build no longer bakes in Warp's production servers. Server URLs
+start as loopback placeholders and are set with --server-root-url /
+WARP_SERVER_ROOT_URL (and the websocket equivalents). Warp-operated hosts
+and malformed values are refused. AI features stay off until a server is
+configured. The app identity is changed so settings and keyring entries
+never collide with an official Warp install.
+---
+ app/src/bin/oss.rs                          | 11 ++-
+ app/src/lib.rs                              | 25 +++++++
+ app/src/settings/ai.rs                      |  2 +
+ crates/warp_core/src/channel/config.rs      | 22 ++++++
+ crates/warp_core/src/channel/mod.rs         |  8 +-
+ crates/warp_core/src/channel/state.rs       | 82 ++++++++++++++++++--
+ crates/warp_core/src/channel/state_tests.rs | 83 ++++++++++++++++++++-
+ 7 files changed, 219 insertions(+), 14 deletions(-)
+
+diff --git a/app/src/bin/oss.rs b/app/src/bin/oss.rs
+index c3bd6da..d214137 100644
+--- a/app/src/bin/oss.rs
++++ b/app/src/bin/oss.rs
+@@ -11,10 +11,13 @@ fn main() -> Result<()> {
+     let mut state = ChannelState::new(
+         Channel::Oss,
+         ChannelConfig {
+-            app_id: AppId::new("dev", "warp", "WarpOss"),
+-            logfile_name: "warp-oss.log".into(),
+-            server_config: WarpServerConfig::production(),
+-            oz_config: OzConfig::production(),
++            // A distinct identity keeps settings, data and keyring entries apart from an
++            // official Warp install on the same machine.
++            app_id: AppId::new("org", "warplocal", "WarpLocal"),
++            logfile_name: "warp-local.log".into(),
++            // No server is baked in: the user supplies their own with `--server-root-url`.
++            server_config: WarpServerConfig::unconfigured(),
++            oz_config: OzConfig::unconfigured(),
+             telemetry_config: None,
+             crash_reporting_config: None,
+             autoupdate_config: None,
+diff --git a/app/src/lib.rs b/app/src/lib.rs
+index 14521c8..ac276ed 100644
+--- a/app/src/lib.rs
++++ b/app/src/lib.rs
+@@ -768,6 +768,24 @@ fn apply_scroll_multiplier(event: &mut Event, app: &AppContext) {
+     }
+ }
+ 
++lazy_static::lazy_static! {
++    /// Server URL overrides that were refused before logging was initialized.
++    static ref REJECTED_SERVER_URLS: parking_lot::Mutex<Vec<String>> = Default::default();
++}
++
++/// Logs which server this build talks to, or why it talks to none.
++fn log_server_configuration() {
++    for rejected in REJECTED_SERVER_URLS.lock().drain(..) {
++        log::error!("warp-local: ignoring {rejected}");
++    }
++    if !ChannelState::is_server_configured() {
++        log::warn!(
++            "warp-local: no companion server configured; AI features are off. Set \
++             WARP_SERVER_ROOT_URL or add --server-root-url to warp-local-flags.conf."
++        );
++    }
++}
++
+ /// Runs the shared Warp executable as the app or as one of its command-line modes.
+ ///
+ /// The bundled Warp Control wrapper injects `--warpctrl`, which is dispatched
+@@ -793,17 +811,21 @@ pub fn run() -> Result<()> {
+     // ignore `--server-root-url` / `--ws-server-url` / `--session-sharing-server-url` (and their
+     // `WARP_*` env-var equivalents) so shipped builds can't be redirected away from their
+     // baked-in server URLs. See `Channel::allows_server_url_overrides`.
++    // Logging is not up yet, so rejected overrides are kept and logged once it is.
++    let mut rejected_server_urls = Vec::new();
+     if ChannelState::channel().allows_server_url_overrides() {
+         if let Some(url) = args.server_root_url()
+             && let Err(e) = ChannelState::override_server_root_url(url.to_owned())
+         {
+             eprintln!("Error: Invalid server root URL: {e:#}");
++            rejected_server_urls.push(format!("server root URL {url:?}: {e}"));
+         }
+ 
+         if let Some(url) = args.ws_server_url()
+             && let Err(e) = ChannelState::override_ws_server_url(url.to_owned())
+         {
+             eprintln!("Error: Invalid websocket server URL: {e:#}");
++            rejected_server_urls.push(format!("websocket server URL {url:?}: {e}"));
+         }
+ 
+         if let Some(url) = args.session_sharing_server_url()
+@@ -812,6 +834,7 @@ pub fn run() -> Result<()> {
+             eprintln!("Error: Invalid session sharing server URL: {e:#}");
+         }
+     }
++    *REJECTED_SERVER_URLS.lock() = rejected_server_urls;
+ 
+     if let Some(command) = args.command() {
+         #[cfg(windows)]
+@@ -1146,6 +1169,8 @@ fn run_internal(mut launch_mode: LaunchMode) -> Result<()> {
+         }
+     }
+ 
++    log_server_configuration();
++
+     if let Some(initialization) = tracing_initialization.as_mut() {
+         initialization.log_initialization_warning();
+     }
+diff --git a/app/src/settings/ai.rs b/app/src/settings/ai.rs
+index 9063d42..378938c 100644
+--- a/app/src/settings/ai.rs
++++ b/app/src/settings/ai.rs
+@@ -2281,6 +2281,8 @@ impl AISettings {
+             .is_anonymous_or_logged_out();
+ 
+         *self.is_any_ai_enabled
++            // Without a server to talk to, every AI feature would only fail.
++            && warp_core::channel::ChannelState::is_server_configured()
+             && !is_anonymous_or_logged_out
+             && !self.is_ai_disabled_due_to_remote_session_org_policy(app)
+     }
+diff --git a/crates/warp_core/src/channel/config.rs b/crates/warp_core/src/channel/config.rs
+index 31a67fd..b61f335 100644
+--- a/crates/warp_core/src/channel/config.rs
++++ b/crates/warp_core/src/channel/config.rs
+@@ -67,6 +67,20 @@ impl WarpServerConfig {
+             iap_config: None,
+         }
+     }
++
++    /// A configuration that names no server at all, for builds whose server address is supplied
++    /// by the user at launch. Port 9 is the discard port on loopback: requests fail immediately
++    /// and never leave the machine.
++    pub fn unconfigured() -> Self {
++        Self {
++            server_root_url: "http://127.0.0.1:9".into(),
++            prewarmed_sandbox_control_url: None,
++            rtc_server_url: "ws://127.0.0.1:9/graphql/v2".into(),
++            session_sharing_server_url: None,
++            firebase_auth_api_key: "".into(),
++            iap_config: None,
++        }
++    }
+ }
+ 
+ #[derive(Debug, Deserialize, Serialize)]
+@@ -87,6 +101,14 @@ impl OzConfig {
+             workload_audience_url: None,
+         }
+     }
++
++    /// The Oz counterpart of [`WarpServerConfig::unconfigured`].
++    pub fn unconfigured() -> Self {
++        Self {
++            oz_root_url: "http://127.0.0.1:9".into(),
++            workload_audience_url: None,
++        }
++    }
+ }
+ 
+ #[derive(Debug, Deserialize, Serialize)]
+diff --git a/crates/warp_core/src/channel/mod.rs b/crates/warp_core/src/channel/mod.rs
+index 42638ff..ba409b2 100644
+--- a/crates/warp_core/src/channel/mod.rs
++++ b/crates/warp_core/src/channel/mod.rs
+@@ -37,13 +37,15 @@ impl Channel {
+     /// Whether this channel honors the `--server-root-url` / `--ws-server-url` /
+     /// `--session-sharing-server-url` flags (and their `WARP_*` env-var equivalents).
+     ///
+-    /// Release channels (`Stable`, `Preview`, `Oss`) ignore these overrides so shipped
++    /// Release channels (`Stable`, `Preview`) ignore these overrides so shipped
+     /// builds can't be redirected away from their baked-in server URLs. Internal-only channels
+     /// (`Dev`, `Local`, `Integration`) continue to honor them for local development and testing.
++    /// `Oss` honors them because this build has no baked-in server: the user supplies the
++    /// address of their own companion server.
+     pub fn allows_server_url_overrides(&self) -> bool {
+         match self {
+-            Channel::Dev | Channel::Local | Channel::Integration => true,
+-            Channel::Stable | Channel::Preview | Channel::Oss => false,
++            Channel::Dev | Channel::Local | Channel::Integration | Channel::Oss => true,
++            Channel::Stable | Channel::Preview => false,
+         }
+     }
+ 
+diff --git a/crates/warp_core/src/channel/state.rs b/crates/warp_core/src/channel/state.rs
+index 6c80545..94dc19e 100644
+--- a/crates/warp_core/src/channel/state.rs
++++ b/crates/warp_core/src/channel/state.rs
+@@ -32,6 +32,57 @@ pub struct ChannelState {
+     additional_features: HashSet<FeatureFlag>,
+ 
+     config: ChannelConfig,
++
++    /// Whether the user has supplied a server address. Until they do, the server URLs are the
++    /// placeholders from [`WarpServerConfig::unconfigured`].
++    server_configured: bool,
++}
++
++/// Why a user-supplied server URL was refused.
++#[derive(Debug, PartialEq, Eq)]
++pub enum ServerUrlError {
++    /// The value is not an absolute URL, or has surrounding whitespace.
++    Malformed(String),
++    /// The URL's scheme is not one this kind of server speaks.
++    UnsupportedScheme(String),
++    /// The URL names a Warp-operated host, which this build never contacts.
++    WarpHost(String),
++}
++
++impl std::fmt::Display for ServerUrlError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Self::Malformed(reason) => write!(f, "not a valid URL: {reason}"),
++            Self::UnsupportedScheme(scheme) => write!(f, "unsupported URL scheme {scheme:?}"),
++            Self::WarpHost(host) => {
++                write!(f, "{host} is operated by Warp; this build only talks to your own server")
++            }
++        }
++    }
++}
++
++impl std::error::Error for ServerUrlError {}
++
++/// Checks a user-supplied server URL: it must be absolute, use one of `schemes`, and must not
++/// name a Warp-operated host.
++fn validate_server_url(url: &str, schemes: &[&str]) -> Result<(), ServerUrlError> {
++    if url != url.trim() {
++        return Err(ServerUrlError::Malformed(
++            "leading or trailing whitespace".to_owned(),
++        ));
++    }
++    let parsed = Url::parse(url).map_err(|err| ServerUrlError::Malformed(err.to_string()))?;
++    if !schemes.contains(&parsed.scheme()) {
++        return Err(ServerUrlError::UnsupportedScheme(parsed.scheme().to_owned()));
++    }
++    let Some(host) = parsed.host_str() else {
++        return Err(ServerUrlError::Malformed("missing host".to_owned()));
++    };
++    let host = host.to_ascii_lowercase();
++    if host == "warp.dev" || host.ends_with(".warp.dev") {
++        return Err(ServerUrlError::WarpHost(host));
++    }
++    Ok(())
+ }
+ 
+ impl ChannelState {
+@@ -51,6 +102,7 @@ impl ChannelState {
+                 crash_reporting_config: None,
+                 mcp_static_config: None,
+             },
++            server_configured: false,
+         }
+     }
+ 
+@@ -69,6 +121,7 @@ impl ChannelState {
+             channel,
+             additional_features: Default::default(),
+             config,
++            server_configured: false,
+         }
+     }
+ 
+@@ -89,27 +142,44 @@ impl ChannelState {
+         cfg!(debug_assertions) || matches!(Self::channel(), Channel::Local | Channel::Dev)
+     }
+ 
+-    pub fn override_server_root_url(url: impl Into<Cow<'static, str>>) -> Result<(), ParseError> {
++    pub fn override_server_root_url(
++        url: impl Into<Cow<'static, str>>,
++    ) -> Result<(), ServerUrlError> {
+         let url = url.into();
+-        Url::parse(&url)?;
++        validate_server_url(&url, &["http", "https"])?;
+         let mut channel_state = CHANNEL_STATE.lock();
+         channel_state.config.server_config.server_root_url = url;
+         channel_state.config.server_config.iap_config = None;
++        channel_state.server_configured = true;
+         Ok(())
+     }
+ 
+-    pub fn override_ws_server_url(url: impl Into<Cow<'static, str>>) -> Result<(), ParseError> {
++    /// Whether the user has supplied the address of a server to talk to.
++    pub fn is_server_configured() -> bool {
++        cfg_if::cfg_if! {
++            if #[cfg(feature = "test-util")] {
++                // Tests route every request to the mock server, as `server_root_url` does.
++                true
++            } else {
++                CHANNEL_STATE.lock().server_configured
++            }
++        }
++    }
++
++    pub fn override_ws_server_url(
++        url: impl Into<Cow<'static, str>>,
++    ) -> Result<(), ServerUrlError> {
+         let url = url.into();
+-        Url::parse(&url)?;
++        validate_server_url(&url, &["ws", "wss"])?;
+         CHANNEL_STATE.lock().config.server_config.rtc_server_url = url;
+         Ok(())
+     }
+ 
+     pub fn override_session_sharing_server_url(
+         url: impl Into<Cow<'static, str>>,
+-    ) -> Result<(), ParseError> {
++    ) -> Result<(), ServerUrlError> {
+         let url = url.into();
+-        Url::parse(&url)?;
++        validate_server_url(&url, &["ws", "wss"])?;
+         CHANNEL_STATE
+             .lock()
+             .config
+diff --git a/crates/warp_core/src/channel/state_tests.rs b/crates/warp_core/src/channel/state_tests.rs
+index 8ce890c..ffd7ca0 100644
+--- a/crates/warp_core/src/channel/state_tests.rs
++++ b/crates/warp_core/src/channel/state_tests.rs
+@@ -1,4 +1,6 @@
+-use super::derive_http_origin_from_ws_url;
++use super::{ChannelState, derive_http_origin_from_ws_url};
++use crate::AppId;
++use crate::channel::{Channel, ChannelConfig, OzConfig, WarpServerConfig};
+ 
+ #[test]
+ fn wss_becomes_https_and_strips_path() {
+@@ -17,3 +19,82 @@ fn unparseable_input_returns_none() {
+     assert!(derive_http_origin_from_ws_url("not a url").is_none());
+     assert!(derive_http_origin_from_ws_url("https://app.warp.dev").is_none());
+ }
++
++fn unconfigured_oss_state() -> ChannelState {
++    ChannelState::new(
++        Channel::Oss,
++        ChannelConfig {
++            app_id: AppId::new("org", "warplocal", "WarpLocal"),
++            logfile_name: "warp-local.log".into(),
++            server_config: WarpServerConfig::unconfigured(),
++            oz_config: OzConfig::unconfigured(),
++            telemetry_config: None,
++            crash_reporting_config: None,
++            autoupdate_config: None,
++            mcp_static_config: None,
++        },
++    )
++}
++
++#[test]
++fn oss_channel_allows_server_url_overrides() {
++    assert!(Channel::Oss.allows_server_url_overrides());
++}
++
++#[test]
++fn unconfigured_server_config_never_names_warp() {
++    let config = WarpServerConfig::unconfigured();
++    assert_eq!(config.server_root_url, "http://127.0.0.1:9");
++    assert_eq!(config.rtc_server_url, "ws://127.0.0.1:9/graphql/v2");
++    assert!(config.session_sharing_server_url.is_none());
++    assert_eq!(config.firebase_auth_api_key, "");
++    assert!(config.iap_config.is_none());
++    assert!(config.prewarmed_sandbox_control_url.is_none());
++
++    let oz = OzConfig::unconfigured();
++    assert_eq!(oz.oz_root_url, "http://127.0.0.1:9");
++    assert!(oz.workload_audience_url.is_none());
++}
++
++// `ChannelState` is a process-wide singleton, so every assertion that mutates it lives in this
++// one test to keep the steps ordered.
++#[test]
++fn server_is_configured_only_after_a_valid_override() {
++    ChannelState::set(unconfigured_oss_state());
++    assert!(!ChannelState::is_server_configured());
++
++    for bad in [
++        "https://app.warp.dev",
++        "https://warp.dev",
++        "https://APP.Warp.Dev/",
++        "wss://rtc.app.warp.dev/graphql/v2",
++        "app.example",
++        " http://x ",
++        "ftp://files.example",
++        "",
++    ] {
++        assert!(
++            ChannelState::override_server_root_url(bad.to_owned()).is_err(),
++            "{bad:?} should be rejected"
++        );
++        assert!(
++            ChannelState::override_ws_server_url(bad.to_owned()).is_err(),
++            "{bad:?} should be rejected as a websocket URL"
++        );
++    }
++    assert!(!ChannelState::is_server_configured());
++    assert_eq!(ChannelState::server_root_url(), "http://127.0.0.1:9");
++    assert_eq!(ChannelState::ws_server_url(), "ws://127.0.0.1:9/graphql/v2");
++
++    ChannelState::override_server_root_url("http://192.168.1.10:8787".to_owned()).unwrap();
++    assert!(ChannelState::is_server_configured());
++    assert_eq!(ChannelState::server_root_url(), "http://192.168.1.10:8787");
++
++    ChannelState::override_ws_server_url("ws://192.168.1.10:8787/graphql/v2".to_owned()).unwrap();
++    assert_eq!(
++        ChannelState::ws_server_url(),
++        "ws://192.168.1.10:8787/graphql/v2"
++    );
++
++    ChannelState::set(ChannelState::init());
++}

@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Mon, 14 Dec 2026 00:26:32 +0100
+Subject: [PATCH] Never enable sharing, cloud agents, teams, billing or updates
+ in the login-free build
+
+These features need Warp's hosted services or other people's accounts.
+Warp Drive itself stays on; the user's own server provides it.
+---
+ app/src/features.rs                        |  4 ++
+ crates/warp_features/src/features_tests.rs | 39 ++++++++++++++
+ crates/warp_features/src/lib.rs            | 63 ++++++++++++++++++++++
+ 3 files changed, 106 insertions(+)
+
+diff --git a/app/src/features.rs b/app/src/features.rs
+index 498de53..482a390 100644
+--- a/app/src/features.rs
++++ b/app/src/features.rs
+@@ -557,5 +557,9 @@ fn enabled_features() -> HashSet<FeatureFlag> {
+         FeatureFlag::AcpHarness,
+     ]);
+ 
++    // Applied last so nothing above can switch these back on.
++    #[cfg(feature = "skip_login")]
++    remove_local_build_disabled_flags(&mut flags);
++
+     flags
+ }
+diff --git a/crates/warp_features/src/features_tests.rs b/crates/warp_features/src/features_tests.rs
+index 5f570ba..2a2c7a5 100644
+--- a/crates/warp_features/src/features_tests.rs
++++ b/crates/warp_features/src/features_tests.rs
+@@ -18,3 +18,42 @@ fn local_child_harnesses_are_local_only_by_default() {
+     assert!(!DEBUG_FLAGS.contains(&FeatureFlag::LocalClaudeCodexChildHarnesses));
+     assert!(!DOGFOOD_FLAGS.contains(&FeatureFlag::LocalClaudeCodexChildHarnesses));
+ }
++
++#[test]
++fn local_build_keeps_drive_enabled() {
++    assert!(!LOCAL_BUILD_DISABLED_FLAGS.contains(&FeatureFlag::CloudObjects));
++    assert!(!LOCAL_BUILD_DISABLED_FLAGS.contains(&FeatureFlag::DriveObjectsAsContext));
++}
++
++#[test]
++fn local_build_disables_sharing_cloud_agents_billing_and_updates() {
++    for flag in [
++        FeatureFlag::CreatingSharedSessions,
++        FeatureFlag::ViewingSharedSessions,
++        FeatureFlag::CloudMode,
++        FeatureFlag::AmbientAgentsCommandLine,
++        FeatureFlag::UsageBasedPricing,
++        FeatureFlag::Autoupdate,
++        FeatureFlag::TeamApiKeys,
++        FeatureFlag::ForceLogin,
++    ] {
++        assert!(LOCAL_BUILD_DISABLED_FLAGS.contains(&flag), "{flag:?}");
++    }
++}
++
++#[test]
++fn removing_local_build_disabled_flags_leaves_everything_else() {
++    let mut flags: std::collections::HashSet<FeatureFlag> =
++        LOCAL_BUILD_DISABLED_FLAGS.iter().copied().collect();
++    flags.insert(FeatureFlag::CloudObjects);
++    flags.insert(FeatureFlag::AgentMode);
++
++    remove_local_build_disabled_flags(&mut flags);
++
++    assert_eq!(
++        flags,
++        [FeatureFlag::CloudObjects, FeatureFlag::AgentMode]
++            .into_iter()
++            .collect()
++    );
++}
+diff --git a/crates/warp_features/src/lib.rs b/crates/warp_features/src/lib.rs
+index 7d7f327..189953f 100644
+--- a/crates/warp_features/src/lib.rs
++++ b/crates/warp_features/src/lib.rs
+@@ -1140,6 +1140,69 @@ pub const RELEASE_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::DragTabsToWindows,
+ ];
+ 
++/// Features the login-free local build never enables, whatever the cargo features or release
++/// flags say: they need Warp's hosted services or other people's accounts. Warp Drive itself
++/// (`CloudObjects`) is deliberately not listed; the user's own server provides it.
++pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
++    // Session sharing.
++    FeatureFlag::CreatingSharedSessions,
++    FeatureFlag::ViewingSharedSessions,
++    FeatureFlag::SharedWithMe,
++    FeatureFlag::SessionSharingAcls,
++    FeatureFlag::AgentSharedSessions,
++    FeatureFlag::SharedSessionWriteToLongRunningCommands,
++    // Cloud agents and Oz.
++    FeatureFlag::AmbientAgentsCommandLine,
++    FeatureFlag::AmbientAgentsRTC,
++    FeatureFlag::AmbientAgentsImageUpload,
++    FeatureFlag::ScheduledAmbientAgents,
++    FeatureFlag::SyncAmbientPlans,
++    FeatureFlag::CloudEnvironments,
++    FeatureFlag::CloudMode,
++    FeatureFlag::CloudModeFromLocalSession,
++    FeatureFlag::CloudModeHostSelector,
++    FeatureFlag::CloudModeImageContext,
++    FeatureFlag::CloudModeSetupV2,
++    FeatureFlag::CloudModeInputV2,
++    FeatureFlag::CloudConversations,
++    FeatureFlag::CloudAgentExecutionConfig,
++    FeatureFlag::CloudAgentShellRespawn,
++    FeatureFlag::CloudRunners,
++    FeatureFlag::CloudAgentRunners,
++    FeatureFlag::CwdScopedCloudSkills,
++    FeatureFlag::OzPlatformSkills,
++    FeatureFlag::OzIdentityFederation,
++    FeatureFlag::OzChangelogUpdates,
++    FeatureFlag::OzLaunchModal,
++    FeatureFlag::OzHandoff,
++    FeatureFlag::HandoffCloudCloud,
++    FeatureFlag::HandoffLocalCloud,
++    FeatureFlag::PeriodicHandoffCheckpoints,
++    FeatureFlag::ShellWidgetHandoff,
++    FeatureFlag::WarpManagedSecrets,
++    // Teams and billing.
++    FeatureFlag::TeamApiKeys,
++    FeatureFlag::UsageBasedPricing,
++    FeatureFlag::BillingAndUsagePageV2,
++    FeatureFlag::CreditEquivalentBillingUsage,
++    FeatureFlag::BuildPlanAutoReloadBannerToggle,
++    FeatureFlag::BuildPlanAutoReloadPostPurchaseModal,
++    // Updates, crash reports and account onboarding.
++    FeatureFlag::Autoupdate,
++    FeatureFlag::AutoupdateUIRevamp,
++    FeatureFlag::CrashReporting,
++    FeatureFlag::AccountFirstOnboarding,
++    FeatureFlag::HOAOnboardingFlow,
++    FeatureFlag::ForceLogin,
++];
++
++/// Removes every flag in [`LOCAL_BUILD_DISABLED_FLAGS`] from `flags`.
++pub fn remove_local_build_disabled_flags(flags: &mut std::collections::HashSet<FeatureFlag>) {
++    for flag in LOCAL_BUILD_DISABLED_FLAGS {
++        flags.remove(flag);
++    }
++}
++
+ /// Flags that we want to allow to switch at runtime (assuming RuntimeFeatureFlags is set)
+ pub const RUNTIME_FEATURE_FLAGS: &[FeatureFlag] = &[FeatureFlag::LocalClaudeCodexChildHarnesses];
+ 

@@ -3,3 +3,7 @@ build/
 *.pkg.tar.zst
 *.log
 .superpowers/
+packaging/warp-local/*.patch
+packaging/warp-local/src/
+packaging/warp-local/pkg/
+packaging/warp-local/warp/
