@@ -1,0 +1,27 @@
+# Arch Linux image for building and testing the patched Warp terminal.
+FROM archlinux:base-devel
+
+RUN pacman -Syu --noconfirm --needed \
+        git cmake pkgconf protobuf openssl freetype2 expat libgit2 brotli jq \
+        cargo-about mold rustup \
+        alsa-lib fontconfig libegl libx11 libxcb libxcursor libxi \
+        libxkbcommon-x11 xdg-utils \
+        xorg-server-xvfb mesa vulkan-swrast xorg-xwd imagemagick \
+        strace dnsmasq python namcap \
+    && pacman -Scc --noconfirm
+
+ARG UID=1000
+RUN useradd -m -u "${UID}" builder \
+    && echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder \
+    && mkdir -p /cargo /target /work \
+    && chown builder:builder /cargo /target /work
+
+USER builder
+ENV CARGO_HOME=/cargo \
+    CARGO_TARGET_DIR=/target \
+    RUSTUP_HOME=/home/builder/.rustup \
+    PATH=/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/bin
+RUN rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy \
+    && rustup default 1.100.1 \
+    && git config --global --add safe.directory '*'
+WORKDIR /work
