@@ -1,20 +1,33 @@
 # Outbound calls audit
 
-Status: **preliminary**. This is from reading the source at the pin
-(`4fe8cfc`). The network check (`scripts/netcheck.sh`) has only been run
-against unpatched Warp so far; the patched build has not completed, so
-nothing below is confirmed by observation yet.
+Status: **observed** on the build with patches 0001-0005 at the pin
+(`4fe8cfc`), in the build container with software rendering. The table
+further down is from reading the source and covers calls the check cannot
+trigger.
 
 ## Observed
 
-| Build | Result |
-|---|---|
-| Unpatched `warp-oss` at the pin, 60 s idle | Looks up `app.warp.dev`. Check exits 1, as it should. |
-| Patched build | Not run yet. |
+`scripts/netcheck.sh` resolves every hostname to loopback, logs each lookup
+and traces every `connect`/`sendto`/`sendmsg`.
 
-Limit of the check: every hostname resolves to loopback, so a call that
-only happens after an earlier one succeeds is not seen. The source reading
-below is what covers those.
+| Build and setup | Result |
+|---|---|
+| Unpatched `warp-oss`, 60 s idle | Looks up `app.warp.dev`. Check exits 1, so the check can fail. |
+| Patched, no server set, 90 s idle | 0 hostnames looked up, 0 off-machine addresses. Exit 0. |
+| Patched, server `10.99.0.1:8787` set and allowed | Only that address contacted. Exit 0. (Run on patches 0001-0003.) |
+| Patched, logging stub on loopback, 120 s | 0 hostnames, 0 off-machine addresses. 9 requests, all to the stub, all with the token; see `server-endpoints.md`. |
+| Patched, `WARP_SERVER_ROOT_URL=https://app.warp.dev` | Refused with an error in the log; stays unconfigured. |
+
+Found by observation and fixed in patch 0004: a telemetry flush that
+posted to an empty address (failed locally with "builder error"), and an
+update check (`GET /client_version` on the server, then a storage-bucket
+fallback) that ran although updates are off.
+
+Limits: every hostname resolves to loopback, so a call that only happens
+after an earlier one succeeds is not seen; and nothing was clicked, so
+only start-up and timer traffic is covered. The interface entry points
+that would reach Warp services were removed separately (patches 0003 and
+0005, checked with `scripts/ui-tour.sh`).
 
 ## From the source
 
@@ -24,19 +37,20 @@ below is what covers those.
 | `rtc.app.warp.dev` (websocket) | Drive live updates | same | Removed by patch 0001. |
 | `sessions.app.warp.dev` (websocket) | Session sharing | same | Removed by patch 0001 (`None`); feature off in patch 0003. |
 | `oz.warp.dev` | Cloud agents; also plain links | `OzConfig::production()` and link constants | Config removed by patch 0001; features off in patch 0003. Link constants remain and only open a browser on click. |
-| Firebase / `securetoken.googleapis.com` | Login token refresh | `crates/warp_server_client/src/auth/session.rs` | Not reached: patch 0002 returns before any Firebase path when the placebo account is active; API key is empty. To confirm by observation. |
-| RudderStack telemetry | Periodic event flush | `app/src/server/telemetry/mod.rs` | `telemetry_config` is `None` in the OSS binary, which yields an empty destination. **Open:** whether a request to an empty URL is still attempted has to be checked on the running build. |
+| Firebase / `securetoken.googleapis.com` | Login token refresh | `crates/warp_server_client/src/auth/session.rs` | Not reached: patch 0002 returns before any Firebase path when the placeholder account is active; API key is empty. Confirmed: no lookup observed. |
+| RudderStack telemetry | Periodic event flush | `app/src/server/telemetry/mod.rs` | `telemetry_config` is `None` in the OSS binary. A request to the empty address was still attempted; patch 0004 skips it. Confirmed gone. |
 | Sentry crash reporting | Crashes | `crash_reporting` feature | Not compiled in (feature absent from our list); flag also forced off in patch 0003. |
-| `releases.warp.dev` update check | Timer | `app/src/autoupdate/` | `autoupdate_config` is `None`; `Autoupdate` flags forced off in patch 0003. To confirm by observation. |
-| `api.github.com` | Installing a language server; verifying agent commits | `crates/lsp/src/install.rs`, `app/src/ai/agent_sdk/verified_commit.rs` | Believed user-initiated only. **Open:** confirm neither runs at startup. |
+| `releases.warp.dev` update check | Timer | `app/src/autoupdate/` | `autoupdate_config` is `None`; flags forced off in patch 0003; the version fetch itself stopped by patch 0004. Confirmed gone. |
+| `api.github.com` | Installing a language server; verifying agent commits | `crates/lsp/src/install.rs`, `app/src/ai/agent_sdk/verified_commit.rs` | User-initiated only. Confirmed: no lookup at start-up. |
 | `sts.googleapis.com`, `iamcredentials.googleapis.com` | Google credential federation (staging proxy, Gemini enterprise) | `crates/warp_server_client/src/iap.rs`, `app/src/ai/geap_credentials.rs` | Only with configuration we never set (`iap_config` is `None`). |
-| `auth.x.ai`, `chatgpt.com` | Linking a Grok or ChatGPT subscription | `crates/ai/src/grok_subscription/oauth.rs`, `app/src/ai/llms.rs` | User-initiated. **Open:** hide these entry points, since models come from the companion server. |
+| `auth.x.ai`, `chatgpt.com` | Linking a Grok or ChatGPT subscription | `crates/ai/src/grok_subscription/oauth.rs`, `app/src/ai/llms.rs` | User-initiated. **Open (deferred to the server plans):** the entry points are still in the AI settings; models will come from the companion server. |
 | `warp.dev`, `docs.warp.dev`, `github.com/warpdotdev`, typeform | Help and legal links | many | Open a browser on click only. Kept. |
 
-## Still to do
+## Still open
 
-- Run `scripts/netcheck.sh` on the patched build, idle and with a server
-  address set, and resolve every item it lists.
-- Settle the three **Open** rows above.
-- Look for fetches not found by searching for URL constants: MCP gallery,
-  skills, changelog, asset downloads.
+- Grok/ChatGPT subscription linking entry points (row above).
+- Fetches that need a click and were not exercised: MCP gallery, skills,
+  changelog ("What's new" is removed from the menu by patch 0005, the
+  command may remain), asset downloads. To be walked through once the
+  companion server exists and AI is on.
+- Help and documentation links still open Warp's web pages in a browser.
