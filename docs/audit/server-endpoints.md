@@ -23,6 +23,19 @@ Every request carried `Authorization: Bearer t`.
 Before patch 0004 there was also `GET /client_version` (update check) and
 a telemetry POST to an empty address. Both are gone.
 
+## Observed after typing one shell command
+
+Seen on the installed package (patches 0001-0006) when a command was typed
+into the input and run:
+
+| Count | Request | Belongs to |
+|---|---|---|
+| 1 | `POST /ai/generate_input_suggestions` | Next-command suggestions while typing |
+| 1 | `POST /ai/generate_am_query_suggestions` | Suggested agent prompts after a command |
+
+Both carried the token. They are the first two `/ai/*` endpoints the
+companion server has to answer.
+
 ## Expected but not seen, and why
 
 | Missing | Reason |
