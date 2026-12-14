@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Mon, 14 Dec 2026 01:16:14 +0100
+Subject: [PATCH] Do not attempt telemetry or version checks without a
+ configured destination
+
+Builds with no telemetry configuration used to try posting events to an
+empty URL, and builds with no update source still asked the server and a
+storage bucket which versions exist. Both now return before any request.
+---
+ app/src/autoupdate/channel_versions.rs      |  5 ++++
+ app/src/server/telemetry/mod.rs             |  5 ++++
+ crates/warp_core/src/channel/config.rs      |  8 +++++++
+ crates/warp_core/src/channel/state.rs       |  5 ++++
+ crates/warp_core/src/channel/state_tests.rs | 26 +++++++++++++++++++++
+ 5 files changed, 49 insertions(+)
+
+diff --git a/app/src/autoupdate/channel_versions.rs b/app/src/autoupdate/channel_versions.rs
+index 742638f..c449b72 100644
+--- a/app/src/autoupdate/channel_versions.rs
++++ b/app/src/autoupdate/channel_versions.rs
+@@ -26,6 +26,11 @@ pub async fn fetch_channel_versions(
+             .context("Failed to parse channel versions JSON");
+     }
+ 
++    // Builds without an update source never ask anyone which versions exist.
++    if !ChannelState::is_autoupdate_configured() {
++        anyhow::bail!("no update source is configured for this build");
++    }
++
+     let channel_versions = server_api
+         .fetch_channel_versions(include_changelogs, is_daily)
+         .await
+diff --git a/app/src/server/telemetry/mod.rs b/app/src/server/telemetry/mod.rs
+index aeea6e9..ccf83da 100644
+--- a/app/src/server/telemetry/mod.rs
++++ b/app/src/server/telemetry/mod.rs
+@@ -383,6 +383,11 @@ impl TelemetryApi {
+         mut msg: RudderMessage,
+         rudder_stack_destination: RudderStackDestination,
+     ) -> Result<()> {
++        // Builds without a telemetry configuration have nowhere to send events.
++        if !rudder_stack_destination.is_configured() {
++            return Ok(());
++        }
++
+         msg.attach_context();
+ 
+         let path = match msg {
+diff --git a/crates/warp_core/src/channel/config.rs b/crates/warp_core/src/channel/config.rs
+index b61f335..538eedf 100644
+--- a/crates/warp_core/src/channel/config.rs
++++ b/crates/warp_core/src/channel/config.rs
+@@ -148,6 +148,14 @@ pub struct RudderStackDestination {
+     pub write_key: Cow<'static, str>,
+ }
+ 
++impl RudderStackDestination {
++    /// Whether there is anywhere to send events. Builds without a telemetry configuration get
++    /// the default, empty destination.
++    pub fn is_configured(&self) -> bool {
++        !self.root_url.is_empty()
++    }
++}
++
+ #[derive(Debug, Deserialize, Serialize)]
+ pub struct AutoupdateConfig {
+     /// The base URL for fetching autoupdate versions and updated release bundles.
+diff --git a/crates/warp_core/src/channel/state.rs b/crates/warp_core/src/channel/state.rs
+index 94dc19e..51df048 100644
+--- a/crates/warp_core/src/channel/state.rs
++++ b/crates/warp_core/src/channel/state.rs
+@@ -276,6 +276,11 @@ impl ChannelState {
+         CHANNEL_STATE.lock().config.crash_reporting_config.is_some()
+     }
+ 
++    /// Whether this build has a source to fetch updates and version information from.
++    pub fn is_autoupdate_configured() -> bool {
++        CHANNEL_STATE.lock().config.autoupdate_config.is_some()
++    }
++
+     pub fn releases_base_url() -> Cow<'static, str> {
+         CHANNEL_STATE
+             .lock()
+diff --git a/crates/warp_core/src/channel/state_tests.rs b/crates/warp_core/src/channel/state_tests.rs
+index ffd7ca0..838cb5d 100644
+--- a/crates/warp_core/src/channel/state_tests.rs
++++ b/crates/warp_core/src/channel/state_tests.rs
+@@ -98,3 +98,29 @@ fn server_is_configured_only_after_a_valid_override() {
+ 
+     ChannelState::set(ChannelState::init());
+ }
++
++#[test]
++fn telemetry_destination_without_a_url_is_not_configured() {
++    use crate::channel::RudderStackDestination;
++
++    assert!(!RudderStackDestination::default().is_configured());
++    assert!(
++        RudderStackDestination {
++            root_url: "https://telemetry.example".into(),
++            write_key: "key".into(),
++        }
++        .is_configured()
++    );
++}
++
++#[test]
++fn local_build_has_no_telemetry_destination_and_no_update_source() {
++    // Neither `init()` nor the OSS binary sets a telemetry or autoupdate config.
++    let state = unconfigured_oss_state();
++    assert!(state.config.telemetry_config.is_none());
++    assert!(state.config.autoupdate_config.is_none());
++
++    assert!(!ChannelState::rudderstack_non_ugc_destination().is_configured());
++    assert!(!ChannelState::rudderstack_ugc_destination().is_configured());
++    assert!(!ChannelState::is_autoupdate_configured());
++}

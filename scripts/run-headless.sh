@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start the terminal on a virtual display, wait, take a screenshot, stop it.
 # Run inside the container. Usage: run-headless.sh <seconds> [VAR=value...]
+# WARP_UI_SCRIPT: optional script run before the final screenshot, with DISPLAY set.
 # Exit 0 if the app was still running at screenshot time, 1 if it had exited.
 set -uo pipefail
 seconds="${1:?usage: run-headless.sh <seconds> [VAR=value...]}"
@@ -31,6 +32,11 @@ env HOME="$home" XDG_RUNTIME_DIR=/tmp/warp-runtime \
 app_pid=$!
 
 sleep "$seconds"
+
+# Optional UI steps (xdotool clicks, extra screenshots via scripts/ui-shot.sh).
+if [[ -n "${WARP_UI_SCRIPT:-}" ]]; then
+    WARP_OUT="$out" bash "$WARP_UI_SCRIPT" || echo "ui script failed" >&2
+fi
 
 alive=1
 kill -0 "$app_pid" 2>/dev/null && alive=0
