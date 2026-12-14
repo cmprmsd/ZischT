@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Mon, 14 Dec 2026 09:25:26 +0100
+Subject: [PATCH] Leave account, plan, team, referral and community entries out
+ of the login-free build
+
+A build without Warp accounts has one local user. Name that user after the
+operating system user instead of the shared test identity, and drop the
+settings pages, avatar menu entries and command palette commands that only
+act on a Warp account, plan, team, referral or hosted sharing.
+---
+ app/src/features.rs                       |  7 ++++
+ app/src/settings_view/main_page.rs        | 10 ++++--
+ app/src/settings_view/mod.rs              | 43 +++++++++++++++++++++++
+ app/src/workspace/mod.rs                  |  9 +++++
+ app/src/workspace/view.rs                 | 26 ++++++++++----
+ crates/warp_server_auth/src/auth_state.rs | 17 +++++++--
+ crates/warp_server_auth/src/user.rs       | 17 +++++++++
+ crates/warp_server_auth/src/user_tests.rs | 18 ++++++++++
+ 8 files changed, 136 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/features.rs b/app/src/features.rs
+index 482a390..99235d0 100644
+--- a/app/src/features.rs
++++ b/app/src/features.rs
+@@ -13,6 +13,13 @@ pub fn init_feature_flags() {
+ }
+ 
+ /// Returns all feature flags which should be enabled in the current channel.
++/// Whether this build has Warp accounts at all. A login-free build has a
++/// single local user, so account, plan, team, referral and community entry
++/// points have nothing to act on and are left out of the interface.
++pub fn has_warp_accounts() -> bool {
++    !cfg!(feature = "skip_login")
++}
++
+ fn enabled_features() -> HashSet<FeatureFlag> {
+     // Enable features overridden for the given channel.
+     let mut flags = ChannelState::additional_features();
+diff --git a/app/src/settings_view/main_page.rs b/app/src/settings_view/main_page.rs
+index a336982..a8580cb 100644
+--- a/app/src/settings_view/main_page.rs
++++ b/app/src/settings_view/main_page.rs
+@@ -298,7 +298,9 @@ impl MainSettingsPageView {
+ 
+         widgets.push(Box::new(SettingsSyncWidget::default()));
+ 
+-        widgets.push(Box::new(EarnRewardsWidget::default()));
++        if crate::features::has_warp_accounts() {
++            widgets.push(Box::new(EarnRewardsWidget::default()));
++        }
+ 
+         #[cfg(not(target_family = "wasm"))]
+         if IapManager::as_ref(ctx).is_enabled() {
+@@ -319,7 +321,9 @@ impl MainSettingsPageView {
+             widgets.push(Box::new(VersionInfoWidget::default()));
+         }
+ 
+-        widgets.push(Box::new(LogoutWidget::default()));
++        if crate::features::has_warp_accounts() {
++            widgets.push(Box::new(LogoutWidget::default()));
++        }
+ 
+         let page = PageType::new_uncategorized(widgets, Some(PageTitle::new("Account")));
+ 
+@@ -639,7 +643,7 @@ impl AccountWidget {
+             )
+             .with_cross_axis_alignment(CrossAxisAlignment::Start);
+ 
+-        if !FeatureFlag::UsageBasedPricing.is_enabled() {
++        if !FeatureFlag::UsageBasedPricing.is_enabled() && crate::features::has_warp_accounts() {
+             row.add_child(Align::new(plan_info.finish()).right().finish());
+         }
+ 
+diff --git a/app/src/settings_view/mod.rs b/app/src/settings_view/mod.rs
+index 6038f99..233f8b0 100644
+--- a/app/src/settings_view/mod.rs
++++ b/app/src/settings_view/mod.rs
+@@ -337,6 +337,24 @@ pub enum SettingsSection {
+     WarpCloudAgentAPIKeys,
+ }
+ 
++impl SettingsSection {
++    /// Whether the page exists in this build. Pages about Warp plans, teams,
++    /// referrals, hosted sharing and cloud agents are left out when the build
++    /// has no Warp accounts.
++    pub fn is_available(self) -> bool {
++        crate::features::has_warp_accounts()
++            || !matches!(
++                self,
++                SettingsSection::BillingAndUsage
++                    | SettingsSection::Teams
++                    | SettingsSection::Referrals
++                    | SettingsSection::SharedBlocks
++                    | SettingsSection::CloudEnvironments
++                    | SettingsSection::WarpCloudAgentAPIKeys
++            )
++    }
++}
++
+ use std::fmt::{self, Display};
+ 
+ use crate::util::bindings::custom_tag_to_keystroke;
+@@ -1402,6 +1420,8 @@ impl SettingsView {
+             SettingsPage::new(about_page_handle),
+         ]);
+ 
++        settings_pages.retain(|page| page.section.is_available());
++
+         // Build sidebar nav items. Umbrellas group their subpages here and
+         // nowhere else, so this list is the only place membership is declared.
+         let mut nav_items = vec![
+@@ -1456,10 +1476,33 @@ impl SettingsView {
+             );
+         }
+ 
++        // Drop pages this build does not have, and umbrellas left empty.
++        let nav_items: Vec<SettingsNavItem> = nav_items
++            .into_iter()
++            .filter_map(|item| match item {
++                SettingsNavItem::Page(section) => {
++                    section.is_available().then_some(SettingsNavItem::Page(section))
++                }
++                SettingsNavItem::Umbrella(umbrella) => {
++                    let subpages: Vec<SettingsSection> = umbrella
++                        .subpages
++                        .iter()
++                        .copied()
++                        .filter(|section| section.is_available())
++                        .collect();
++                    (!subpages.is_empty()).then(|| {
++                        SettingsNavItem::Umbrella(SettingsUmbrella::new(umbrella.label, subpages))
++                    })
++                }
++            })
++            .collect();
++        let mut nav_items = nav_items;
++
+         let initial_page = match page {
+             Some(SettingsSection::Scripting) if !FeatureFlag::WarpControlCli.is_enabled() => {
+                 SettingsSection::Account
+             }
++            Some(section) if !section.is_available() => SettingsSection::Account,
+             other => other.unwrap_or_default(),
+         };
+ 
+diff --git a/app/src/workspace/mod.rs b/app/src/workspace/mod.rs
+index 1f20a65..1c1f229 100644
+--- a/app/src/workspace/mod.rs
++++ b/app/src/workspace/mod.rs
+@@ -1234,6 +1234,7 @@ pub fn init(app: &mut AppContext) {
+         "Log out",
+         WorkspaceAction::LogOut,
+     )
++    .with_enabled(crate::features::has_warp_accounts)
+     .with_group(bindings::BindingGroup::Settings.as_str())
+     .with_context_predicate(id!("Workspace") & !id!("IsAnonymousUser"))]);
+ 
+@@ -1580,6 +1581,7 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
+                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "View Shared Blocks..."),
+             WorkspaceAction::ShowSettingsPage(SettingsSection::SharedBlocks),
+         )
++        .with_enabled(|| SettingsSection::SharedBlocks.is_available())
+         .with_group(bindings::BindingGroup::Settings.as_str())
+         .with_context_predicate(id!("Workspace"))
+         .with_custom_action(CustomAction::ViewSharedBlocks),
+@@ -1609,6 +1611,7 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
+                 .with_custom_description(bindings::MAC_MENUS_CONTEXT, "Open Team Settings"),
+             WorkspaceAction::ShowSettingsPage(SettingsSection::Teams),
+         )
++        .with_enabled(|| SettingsSection::Teams.is_available())
+         .with_group(bindings::BindingGroup::Settings.as_str())
+         .with_custom_action(CustomAction::OpenTeamSettings)
+         .with_context_predicate(id!("Workspace")),
+@@ -1640,6 +1643,7 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
+             BindingDescription::new("Open Settings: Billing and usage"),
+             WorkspaceAction::ShowSettingsPage(SettingsSection::BillingAndUsage),
+         )
++        .with_enabled(|| SettingsSection::BillingAndUsage.is_available())
+         .with_group(bindings::BindingGroup::Settings.as_str())
+         .with_context_predicate(id!("Workspace")),
+         EditableBinding::new(
+@@ -1654,6 +1658,7 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
+             BindingDescription::new("Open Settings: Referrals"),
+             WorkspaceAction::ShowSettingsPage(SettingsSection::Referrals),
+         )
++        .with_enabled(|| SettingsSection::Referrals.is_available())
+         .with_group(bindings::BindingGroup::Settings.as_str())
+         .with_context_predicate(id!("Workspace")),
+         EditableBinding::new(
+@@ -1661,6 +1666,7 @@ fn add_open_setting_pages_as_editable_binding(app: &mut AppContext) {
+             BindingDescription::new("Open Settings: Environments"),
+             WorkspaceAction::ShowSettingsPage(SettingsSection::CloudEnvironments),
+         )
++        .with_enabled(|| SettingsSection::CloudEnvironments.is_available())
+         .with_group(bindings::BindingGroup::Settings.as_str())
+         .with_context_predicate(id!("Workspace")),
+         EditableBinding::new(
+@@ -1691,6 +1697,7 @@ fn add_overflow_menu_items_as_editable_binding(app: &mut AppContext) {
+             "Invite People...",
+             WorkspaceAction::ShowReferralSettingsPage,
+         )
++        .with_enabled(crate::features::has_warp_accounts)
+         .with_context_predicate(id!("Workspace"))
+         .with_custom_action(CustomAction::ReferAFriend),
+         EditableBinding::new(
+@@ -1698,6 +1705,7 @@ fn add_overflow_menu_items_as_editable_binding(app: &mut AppContext) {
+             "Join our Slack community (opens external link)",
+             WorkspaceAction::JoinSlack,
+         )
++        .with_enabled(crate::features::has_warp_accounts)
+         .with_context_predicate(id!("Workspace")),
+         EditableBinding::new(
+             "workspace:link_to_user_docs",
+@@ -1710,6 +1718,7 @@ fn add_overflow_menu_items_as_editable_binding(app: &mut AppContext) {
+             BindingDescription::new("Send feedback (opens external link)"),
+             WorkspaceAction::SendFeedback,
+         )
++        .with_enabled(crate::features::has_warp_accounts)
+         .with_context_predicate(id!("Workspace")),
+         #[cfg(not(target_family = "wasm"))]
+         EditableBinding::new(
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index b7d27d1..41bb012 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -10053,10 +10053,15 @@ impl Workspace {
+             }
+         }
+ 
++        let has_accounts = crate::features::has_warp_accounts();
++        if has_accounts {
++            items.push(
++                MenuItemFields::new("What's new")
++                    .with_on_select_action(WorkspaceAction::ViewLatestChangelog)
++                    .into_item(),
++            );
++        }
+         items.extend([
+-            MenuItemFields::new("What's new")
+-                .with_on_select_action(WorkspaceAction::ViewLatestChangelog)
+-                .into_item(),
+             MenuItemFields::new("Settings")
+                 .with_on_select_action(WorkspaceAction::ShowSettings)
+                 .into_item(),
+@@ -10067,10 +10072,14 @@ impl Workspace {
+             MenuItemFields::new("Documentation")
+                 .with_on_select_action(WorkspaceAction::ViewUserDocs)
+                 .into_item(),
+-            MenuItemFields::new("Feedback")
+-                .with_on_select_action(WorkspaceAction::SendFeedback)
+-                .into_item(),
+         ]);
++        if has_accounts {
++            items.push(
++                MenuItemFields::new("Feedback")
++                    .with_on_select_action(WorkspaceAction::SendFeedback)
++                    .into_item(),
++            );
++        }
+ 
+         #[cfg(not(target_family = "wasm"))]
+         items.push(
+@@ -10079,6 +10088,11 @@ impl Workspace {
+                 .into_item(),
+         );
+ 
++        if !has_accounts {
++            // No plan, referral, community or log-out entries without accounts.
++            return items;
++        }
++
+         items.extend([
+             MenuItemFields::new("Join our Slack community")
+                 .with_on_select_action(WorkspaceAction::JoinSlack)
+diff --git a/crates/warp_server_auth/src/auth_state.rs b/crates/warp_server_auth/src/auth_state.rs
+index 65ea122..b2832ba 100644
+--- a/crates/warp_server_auth/src/auth_state.rs
++++ b/crates/warp_server_auth/src/auth_state.rs
+@@ -120,7 +120,7 @@ impl AuthState {
+         let state = Self::new(ctx);
+ 
+         if Self::should_use_test_user() {
+-            state.set_user(Some(User::test()));
++            state.set_user(Some(Self::placeholder_user()));
+             #[cfg(any(
+                 test,
+                 feature = "integration_tests",
+@@ -173,7 +173,7 @@ impl AuthState {
+         let state = Self::new(ctx);
+ 
+         if Self::should_use_test_user() {
+-            state.set_user(Some(User::test()));
++            state.set_user(Some(Self::placeholder_user()));
+             #[cfg(any(
+                 test,
+                 feature = "integration_tests",
+@@ -186,6 +186,19 @@ impl AuthState {
+         state
+     }
+ 
++    /// The user installed when no login takes place: the local user in a
++    /// login-free build, the shared test user everywhere else.
++    fn placeholder_user() -> User {
++        if cfg!(all(
++            feature = "skip_login",
++            not(any(test, feature = "test-util", feature = "integration_tests"))
++        )) {
++            User::local(std::env::var("USER").ok())
++        } else {
++            User::test()
++        }
++    }
++
+     fn should_use_test_user() -> bool {
+         cfg!(any(test, feature = "skip_login", feature = "test-util"))
+             || ChannelState::channel() == Channel::Integration
+diff --git a/crates/warp_server_auth/src/user.rs b/crates/warp_server_auth/src/user.rs
+index 58b7238..d9c633d 100644
+--- a/crates/warp_server_auth/src/user.rs
++++ b/crates/warp_server_auth/src/user.rs
+@@ -189,6 +189,23 @@ impl User {
+         }
+     }
+ 
++    /// The single user of a build without Warp accounts. Named after the
++    /// operating system user so nothing on screen refers to a Warp identity.
++    pub fn local(os_user: Option<String>) -> Self {
++        let name = os_user
++            .map(|name| name.trim().to_string())
++            .filter(|name| !name.is_empty())
++            .unwrap_or_else(|| "local".to_string());
++        Self {
++            metadata: UserMetadata {
++                email: format!("{name}@localhost"),
++                display_name: Some(name),
++                photo_url: None,
++            },
++            ..Self::test()
++        }
++    }
++
+     pub fn is_user_anonymous(&self) -> bool {
+         self.anonymous_user_type().is_some() && self.linked_at().is_none()
+     }
+diff --git a/crates/warp_server_auth/src/user_tests.rs b/crates/warp_server_auth/src/user_tests.rs
+index 78655d7..f88bc04 100644
+--- a/crates/warp_server_auth/src/user_tests.rs
++++ b/crates/warp_server_auth/src/user_tests.rs
+@@ -41,3 +41,21 @@ fn test_parse_user_profile() -> Result<()> {
+ fn test_user_global_skills_defaults_to_empty() {
+     assert_eq!(User::test().global_skills, Vec::<String>::new());
+ }
++
++#[test]
++fn local_user_is_named_after_the_os_user_and_has_no_warp_address() {
++    let user = User::local(Some("ada".to_string()));
++    assert_eq!(user.username_for_display(), "ada");
++    assert_eq!(user.metadata.email, "ada@localhost");
++    assert!(user.is_onboarded);
++    assert!(!user.is_user_anonymous());
++}
++
++#[test]
++fn local_user_falls_back_to_a_fixed_name() {
++    for missing in [None, Some(String::new()), Some("   ".to_string())] {
++        let user = User::local(missing);
++        assert_eq!(user.username_for_display(), "local");
++        assert_eq!(user.metadata.email, "local@localhost");
++    }
++}
