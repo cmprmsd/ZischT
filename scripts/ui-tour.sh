@@ -4,31 +4,38 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 shot() { sleep 1.5; "$here/ui-shot.sh" "$1"; }
-key() { xdotool key --clearmodifiers "$1"; }
+key() { xdotool key "$1"; sleep 0.4; }
+click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 
-xdotool mousemove 640 400 click 1
+# Without a window manager nothing has keyboard focus until we give it.
+wid="$(xdotool search --onlyvisible --class warp | head -1)"
+xdotool windowfocus "$wid"
+sleep 0.5
 shot tour-0-start
 
 # Account avatar menu (top right, left of the window buttons).
-xdotool mousemove 1143 17 click 1
+click 1143 17
 shot tour-1-avatar-menu
 key Escape
 
 # Command palette, searching for the words that should lead nowhere.
-for word in share team billing upgrade "log out" referral; do
+for word in share team billing upgrade "log out" "sign" referral invite account drive privacy; do
     key ctrl+shift+p
     sleep 1
     xdotool type --delay 30 "$word"
     shot "tour-2-palette-${word// /-}"
     key Escape
-    sleep 0.5
 done
 
-# Settings.
+# Settings: default page, then the page list scrolled through the palette.
 key ctrl+comma
 shot tour-3-settings
-
-# Warp Drive panel.
+key ctrl+shift+p
+sleep 1
+xdotool type --delay 30 "open settings"
+shot tour-3-settings-pages
 key Escape
-key ctrl+shift+backslash
-shot tour-4-drive
+
+# Warp Drive panel (left panel button, top left).
+click 32 17
+shot tour-4-left-panel
