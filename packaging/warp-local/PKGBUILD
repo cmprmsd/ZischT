@@ -108,6 +108,7 @@ check() {
     cargo test --frozen -p warp_core channel::
     cargo test --frozen -p warp_server_client --features skip_login auth::
     cargo test --frozen -p warp_features
+    cargo test --frozen -p warp_server_auth local_user
 }
 
 package() {
