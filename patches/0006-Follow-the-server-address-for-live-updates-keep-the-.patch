@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Mon, 14 Dec 2026 09:38:19 +0100
+Subject: [PATCH] Follow the server address for live updates, keep the token
+ out of child processes, refuse fully qualified Warp hosts
+
+The websocket address now derives from the server root address unless it
+is set explicitly. The shared token is read once at startup and removed
+from the environment so shells and tools started from the terminal do not
+inherit it. A trailing dot no longer gets a Warp host past the check.
+---
+ app/src/lib.rs                                |  5 +++
+ crates/warp_core/src/channel/state.rs         | 34 +++++++++++++++++--
+ crates/warp_core/src/channel/state_tests.rs   | 15 ++++++++
+ crates/warp_server_client/src/auth/session.rs | 28 ++++++++++++++-
+ .../src/auth/session_tests.rs                 | 12 +++++++
+ 5 files changed, 91 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/lib.rs b/app/src/lib.rs
+index ac276ed..f577252 100644
+--- a/app/src/lib.rs
++++ b/app/src/lib.rs
+@@ -793,6 +793,11 @@ fn log_server_configuration() {
+ /// parser and therefore do not require a separate mode flag.
+ #[::tracing::instrument(skip_all, fields(tags.cloud_agent = true))]
+ pub fn run() -> Result<()> {
++    // Take the shared token out of the environment before anything is spawned, so shells
++    // and tools started from the terminal cannot read it.
++    #[cfg(feature = "skip_login")]
++    warp_server_client::auth::capture_local_token();
++
+     // Perform any necessary platform-specific initialization.
+     platform::init();
+ 
+diff --git a/crates/warp_core/src/channel/state.rs b/crates/warp_core/src/channel/state.rs
+index 51df048..4c26ea7 100644
+--- a/crates/warp_core/src/channel/state.rs
++++ b/crates/warp_core/src/channel/state.rs
+@@ -36,6 +36,9 @@ pub struct ChannelState {
+     /// Whether the user has supplied a server address. Until they do, the server URLs are the
+     /// placeholders from [`WarpServerConfig::unconfigured`].
+     server_configured: bool,
++    /// Whether the websocket address was supplied explicitly, so it no longer follows the
++    /// root address.
++    ws_server_overridden: bool,
+ }
+ 
+ /// Why a user-supplied server URL was refused.
+@@ -63,6 +66,22 @@ impl std::fmt::Display for ServerUrlError {
+ 
+ impl std::error::Error for ServerUrlError {}
+ 
++/// The websocket address that goes with a server root address: same host and port, the
++/// matching websocket scheme, and the GraphQL path.
++fn derive_ws_url_from_root_url(root_url: &str) -> Option<String> {
++    let mut url = Url::parse(root_url).ok()?;
++    let scheme = match url.scheme() {
++        "http" => "ws",
++        "https" => "wss",
++        _ => return None,
++    };
++    url.set_scheme(scheme).ok()?;
++    url.set_path("/graphql/v2");
++    url.set_query(None);
++    url.set_fragment(None);
++    Some(url.into())
++}
++
+ /// Checks a user-supplied server URL: it must be absolute, use one of `schemes`, and must not
+ /// name a Warp-operated host.
+ fn validate_server_url(url: &str, schemes: &[&str]) -> Result<(), ServerUrlError> {
+@@ -78,7 +97,8 @@ fn validate_server_url(url: &str, schemes: &[&str]) -> Result<(), ServerUrlError
+     let Some(host) = parsed.host_str() else {
+         return Err(ServerUrlError::Malformed("missing host".to_owned()));
+     };
+-    let host = host.to_ascii_lowercase();
++    // A fully qualified name ("app.warp.dev.") reaches the same host.
++    let host = host.trim_end_matches('.').to_ascii_lowercase();
+     if host == "warp.dev" || host.ends_with(".warp.dev") {
+         return Err(ServerUrlError::WarpHost(host));
+     }
+@@ -103,6 +123,7 @@ impl ChannelState {
+                 mcp_static_config: None,
+             },
+             server_configured: false,
++            ws_server_overridden: false,
+         }
+     }
+ 
+@@ -122,6 +143,7 @@ impl ChannelState {
+             additional_features: Default::default(),
+             config,
+             server_configured: false,
++            ws_server_overridden: false,
+         }
+     }
+ 
+@@ -148,6 +170,12 @@ impl ChannelState {
+         let url = url.into();
+         validate_server_url(&url, &["http", "https"])?;
+         let mut channel_state = CHANNEL_STATE.lock();
++        // Live updates come from the same server unless the user names another address.
++        if !channel_state.ws_server_overridden
++            && let Some(ws_url) = derive_ws_url_from_root_url(&url)
++        {
++            channel_state.config.server_config.rtc_server_url = ws_url.into();
++        }
+         channel_state.config.server_config.server_root_url = url;
+         channel_state.config.server_config.iap_config = None;
+         channel_state.server_configured = true;
+@@ -171,7 +199,9 @@ impl ChannelState {
+     ) -> Result<(), ServerUrlError> {
+         let url = url.into();
+         validate_server_url(&url, &["ws", "wss"])?;
+-        CHANNEL_STATE.lock().config.server_config.rtc_server_url = url;
++        let mut channel_state = CHANNEL_STATE.lock();
++        channel_state.config.server_config.rtc_server_url = url;
++        channel_state.ws_server_overridden = true;
+         Ok(())
+     }
+ 
+diff --git a/crates/warp_core/src/channel/state_tests.rs b/crates/warp_core/src/channel/state_tests.rs
+index 838cb5d..f80ad55 100644
+--- a/crates/warp_core/src/channel/state_tests.rs
++++ b/crates/warp_core/src/channel/state_tests.rs
+@@ -67,6 +67,8 @@ fn server_is_configured_only_after_a_valid_override() {
+         "https://app.warp.dev",
+         "https://warp.dev",
+         "https://APP.Warp.Dev/",
++        "https://app.warp.dev.",
++        "https://warp.dev./x",
+         "wss://rtc.app.warp.dev/graphql/v2",
+         "app.example",
+         " http://x ",
+@@ -89,12 +91,25 @@ fn server_is_configured_only_after_a_valid_override() {
+     ChannelState::override_server_root_url("http://192.168.1.10:8787".to_owned()).unwrap();
+     assert!(ChannelState::is_server_configured());
+     assert_eq!(ChannelState::server_root_url(), "http://192.168.1.10:8787");
++    // The websocket address follows the root address until it is set explicitly.
++    assert_eq!(
++        ChannelState::ws_server_url(),
++        "ws://192.168.1.10:8787/graphql/v2"
++    );
++    ChannelState::override_server_root_url("https://box.lan/".to_owned()).unwrap();
++    assert_eq!(ChannelState::ws_server_url(), "wss://box.lan/graphql/v2");
+ 
+     ChannelState::override_ws_server_url("ws://192.168.1.10:8787/graphql/v2".to_owned()).unwrap();
+     assert_eq!(
+         ChannelState::ws_server_url(),
+         "ws://192.168.1.10:8787/graphql/v2"
+     );
++    // An explicit websocket address is kept when the root address changes afterwards.
++    ChannelState::override_server_root_url("http://other.lan:1".to_owned()).unwrap();
++    assert_eq!(
++        ChannelState::ws_server_url(),
++        "ws://192.168.1.10:8787/graphql/v2"
++    );
+ 
+     ChannelState::set(ChannelState::init());
+ }
+diff --git a/crates/warp_server_client/src/auth/session.rs b/crates/warp_server_client/src/auth/session.rs
+index 4a27361..adc5042 100644
+--- a/crates/warp_server_client/src/auth/session.rs
++++ b/crates/warp_server_client/src/auth/session.rs
+@@ -193,6 +193,32 @@ type OAuth2Client = oauth2::basic::BasicClient<
+ #[cfg(feature = "skip_login")]
+ const LOCAL_TOKEN_ENV: &str = "WARP_LOCAL_TOKEN";
+ 
++/// The token taken out of the environment by [`capture_local_token`].
++#[cfg(feature = "skip_login")]
++static CAPTURED_LOCAL_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
++
++/// Reads the shared token and removes it from the process environment, so shells and other
++/// programs started from the terminal do not inherit it. Call once at startup, before any
++/// other thread exists.
++#[cfg(feature = "skip_login")]
++pub fn capture_local_token() {
++    CAPTURED_LOCAL_TOKEN.get_or_init(|| {
++        let token = std::env::var(LOCAL_TOKEN_ENV).ok();
++        // SAFETY: called at the start of `main`, before any other thread exists.
++        unsafe { std::env::remove_var(LOCAL_TOKEN_ENV) };
++        token
++    });
++}
++
++/// The shared token: the captured one, or the environment when nothing was captured.
++#[cfg(feature = "skip_login")]
++pub(crate) fn current_local_token() -> Option<String> {
++    match CAPTURED_LOCAL_TOKEN.get() {
++        Some(token) => token.clone(),
++        None => std::env::var(LOCAL_TOKEN_ENV).ok(),
++    }
++}
++
+ /// Maps the configured local token to the credential sent with each request: a bearer token
+ /// when one is set, no authentication otherwise.
+ #[cfg(feature = "skip_login")]
+@@ -257,7 +283,7 @@ impl AuthSession {
+         // shared token from `WARP_LOCAL_TOKEN` when one is configured.
+         #[cfg(feature = "skip_login")]
+         if matches!(self.auth_state.credentials(), Some(Credentials::Test)) {
+-            return Ok(local_auth_token(std::env::var(LOCAL_TOKEN_ENV).ok()));
++            return Ok(local_auth_token(current_local_token()));
+         }
+ 
+         let Some(credentials) = self.auth_state.credentials() else {
+diff --git a/crates/warp_server_client/src/auth/session_tests.rs b/crates/warp_server_client/src/auth/session_tests.rs
+index 4d00430..39259b3 100644
+--- a/crates/warp_server_client/src/auth/session_tests.rs
++++ b/crates/warp_server_client/src/auth/session_tests.rs
+@@ -834,6 +834,18 @@ mod skip_login {
+         ));
+     }
+ 
++    #[test]
++    fn captured_token_leaves_the_environment_and_is_still_sent() {
++        use crate::auth::session::{capture_local_token, current_local_token};
++
++        // SAFETY: no other test reads or writes this variable.
++        unsafe { std::env::set_var("WARP_LOCAL_TOKEN", "from-env") };
++        capture_local_token();
++
++        assert!(std::env::var("WARP_LOCAL_TOKEN").is_err());
++        assert_eq!(current_local_token().as_deref(), Some("from-env"));
++    }
++
+     #[test]
+     fn authenticated_requests_no_longer_fail_outright() {
+         let auth_state = Arc::new(AuthState::new_for_test());
