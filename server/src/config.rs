@@ -1,0 +1,290 @@
+//! Server configuration: TOML parsing, validation and model resolution.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
+const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
+/// Wire ids the terminal sends when the user has not picked a concrete model.
+const AUTO_MODEL_IDS: [&str; 3] = ["auto", "", "cli-agent-auto"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("a token is required when listening on a non-loopback address")]
+    TokenRequired,
+    #[error("default model {0:?} is not one of the configured models")]
+    UnknownDefaultModel(String),
+    #[error("duplicate {0}")]
+    Duplicate(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("environment variable {0} is not set")]
+    MissingEnv(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    OpenAi,
+    Scripted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelConfig {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub context_window: u32,
+    pub vision: bool,
+}
+
+#[derive(Clone)]
+pub struct ProviderConfig {
+    pub name: String,
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    pub models: Vec<ModelConfig>,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub token: Option<String>,
+    pub default_model: String,
+    pub prompts_dir: Option<PathBuf>,
+    pub providers: Vec<ProviderConfig>,
+}
+
+// Debug output goes to logs, so secrets are replaced by a marker.
+fn redact(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "<redacted>")
+}
+
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("api_key", &redact(&self.api_key))
+            .field("api_key_env", &self.api_key_env)
+            .field("models", &self.models)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("listen", &self.listen)
+            .field("token", &redact(&self.token))
+            .field("default_model", &self.default_model)
+            .field("prompts_dir", &self.prompts_dir)
+            .field("providers", &self.providers)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    listen: Option<SocketAddr>,
+    token: Option<String>,
+    default_model: String,
+    prompts_dir: Option<PathBuf>,
+    #[serde(default)]
+    providers: Vec<RawProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProvider {
+    name: String,
+    kind: Option<ProviderKind>,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+    #[serde(default)]
+    models: Vec<RawModel>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModel {
+    id: String,
+    display_name: Option<String>,
+    context_window: Option<u32>,
+    #[serde(default)]
+    vision: bool,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Config::from_toml(&text)
+    }
+
+    pub fn from_toml(text: &str) -> Result<Config, ConfigError> {
+        let raw: RawConfig = toml::from_str(text)?;
+        let listen = match raw.listen {
+            Some(addr) => addr,
+            None => DEFAULT_LISTEN
+                .parse()
+                .map_err(|_| ConfigError::Invalid("bad default listen address".into()))?,
+        };
+        // A blank token is the same as none.
+        let token = raw.token.filter(|t| !t.trim().is_empty());
+        if token.is_none() && !listen.ip().is_loopback() {
+            return Err(ConfigError::TokenRequired);
+        }
+
+        let providers = raw
+            .providers
+            .into_iter()
+            .map(ProviderConfig::from_raw)
+            .collect::<Result<Vec<_>, _>>()?;
+        if providers.is_empty() {
+            return Err(ConfigError::Invalid(
+                "at least one [[providers]] entry is required".into(),
+            ));
+        }
+        for (i, provider) in providers.iter().enumerate() {
+            if providers[..i].iter().any(|p| p.name == provider.name) {
+                return Err(ConfigError::Duplicate(format!(
+                    "provider name {:?}",
+                    provider.name
+                )));
+            }
+        }
+
+        let config = Config {
+            listen,
+            token,
+            default_model: raw.default_model,
+            prompts_dir: raw.prompts_dir,
+            providers,
+        };
+        if !config.model_ids().contains(&config.default_model) {
+            return Err(ConfigError::UnknownDefaultModel(config.default_model));
+        }
+        Ok(config)
+    }
+
+    /// "<provider name>/<model id>" for every configured model, in config order.
+    pub fn model_ids(&self) -> Vec<String> {
+        self.providers
+            .iter()
+            .flat_map(|p| p.models.iter().map(move |m| format!("{}/{}", p.name, m.id)))
+            .collect()
+    }
+
+    /// Resolves a wire model id. "auto", "", "cli-agent-auto" and unknown ids resolve to default_model.
+    pub fn resolve_model(&self, wire_id: &str) -> (&ProviderConfig, &ModelConfig) {
+        if !AUTO_MODEL_IDS.contains(&wire_id) {
+            if let Some(found) = self.find_model(wire_id) {
+                return found;
+            }
+        }
+        // `from_toml` guarantees the default model exists.
+        self.find_model(&self.default_model)
+            .unwrap_or_else(|| unreachable!("default model validated at load"))
+    }
+
+    fn find_model(&self, id: &str) -> Option<(&ProviderConfig, &ModelConfig)> {
+        let (provider_name, model_id) = id.split_once('/')?;
+        let provider = self.providers.iter().find(|p| p.name == provider_name)?;
+        let model = provider.models.iter().find(|m| m.id == model_id)?;
+        Some((provider, model))
+    }
+}
+
+impl ProviderConfig {
+    fn from_raw(raw: RawProvider) -> Result<ProviderConfig, ConfigError> {
+        let name = raw.name;
+        if name.trim().is_empty() || name.contains('/') {
+            return Err(ConfigError::Invalid(format!(
+                "provider name {name:?} must be non-empty and must not contain '/'"
+            )));
+        }
+        let kind = raw.kind.unwrap_or(ProviderKind::OpenAi);
+        let base_url = raw.base_url.unwrap_or_default();
+        if kind == ProviderKind::OpenAi
+            && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?}: base_url must start with http:// or https://"
+            )));
+        }
+        if raw.api_key.is_some() && raw.api_key_env.is_some() {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?}: set api_key or api_key_env, not both"
+            )));
+        }
+        if raw.models.is_empty() {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?} has no models"
+            )));
+        }
+        let mut models: Vec<ModelConfig> = Vec::new();
+        for model in raw.models {
+            if model.id.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: model id must not be empty"
+                )));
+            }
+            if models.iter().any(|m| m.id == model.id) {
+                return Err(ConfigError::Duplicate(format!(
+                    "model id {:?} in provider {name:?}",
+                    model.id
+                )));
+            }
+            models.push(ModelConfig {
+                id: model.id,
+                display_name: model.display_name,
+                context_window: model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
+                vision: model.vision,
+            });
+        }
+        Ok(ProviderConfig {
+            name,
+            kind,
+            base_url,
+            api_key: raw.api_key,
+            api_key_env: raw.api_key_env,
+            models,
+        })
+    }
+
+    /// The API key: the literal `api_key`, or the value of the `api_key_env` variable.
+    /// The variable is read here rather than at load time so `--check-config` needs no secrets.
+    pub fn resolved_api_key(&self) -> Result<Option<String>, ConfigError> {
+        if let Some(key) = &self.api_key {
+            return Ok(Some(key.clone()));
+        }
+        match &self.api_key_env {
+            Some(var) => match std::env::var(var) {
+                Ok(value) => Ok(Some(value)),
+                Err(_) => Err(ConfigError::MissingEnv(var.clone())),
+            },
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod tests;

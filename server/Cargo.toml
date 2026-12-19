@@ -1,0 +1,28 @@
+[package]
+name = "warp-local-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "warp_local_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "warp-local-server"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+prost = "=0.14.3"
+prost-types = "=0.14.3"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+warp_multi_agent_api = { git = "https://github.com/warpdotdev/warp-proto-apis.git", rev = "c70916a6c1b491a5a430b1e9ae839ed14b30b99d" }
+
+[lints.cargo]
+# The protocol and prost crates are declared ahead of the code that uses them.
+unused_dependencies = "allow"

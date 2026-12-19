@@ -8,3 +8,4 @@ packaging/warp-local/src/
 packaging/warp-local/pkg/
 packaging/warp-local/warp/
 __pycache__/
+server/target/

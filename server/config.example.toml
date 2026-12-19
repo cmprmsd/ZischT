@@ -1,0 +1,37 @@
+# Address the server listens on. Anything other than a loopback address requires `token`.
+listen = "127.0.0.1:8787"
+
+# Shared secret the terminal must present. Optional on loopback, required otherwise.
+# token = "change-me"
+
+# Model used for "auto" and unknown model ids, written "<provider name>/<model id>".
+default_model = "melious/model-one"
+
+# Optional directory holding prompt files that replace the built-in prompts.
+# prompts_dir = "/home/me/.config/warp-local-server/prompts"
+
+[[providers]]
+name = "melious"                              # Must not contain "/".
+kind = "openai"                               # "openai" (default) or "scripted".
+base_url = "https://api.melious.ai/v1"
+api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key (or use `api_key`).
+
+# Replace these placeholder model ids with ids your Melious account offers.
+[[providers.models]]
+id = "model-one"
+display_name = "Model One"
+context_window = 128000
+vision = false
+
+[[providers.models]]
+id = "model-two"
+display_name = "Model Two"
+vision = true
+
+# A local OpenAI-compatible server (for example Ollama) needs no key.
+# [[providers]]
+# name = "local"
+# base_url = "http://127.0.0.1:11434/v1"
+#
+# [[providers.models]]
+# id = "llama3"
