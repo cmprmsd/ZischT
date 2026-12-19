@@ -39,12 +39,8 @@ async fn scripted_providers_are_built_from_config() {
 }
 
 #[tokio::test]
-async fn providers_without_an_implementation_fail_in_band() {
+async fn unknown_providers_fail_in_band() {
     let providers = Providers::from_config(&config());
-    assert!(matches!(
-        first_event(providers.get("o")).await,
-        Err(ProviderError::Other(_))
-    ));
     assert!(matches!(
         first_event(providers.get("nope")).await,
         Err(ProviderError::Other(_))
@@ -68,4 +64,14 @@ async fn an_inserted_provider_replaces_the_configured_one() {
         first_event(providers.get("s")).await,
         Ok(ProviderEvent::TextDelta("fixed".into()))
     );
+}
+
+#[tokio::test]
+async fn openai_providers_are_built_from_config() {
+    // Nothing listens on port 1, so the request fails at the connection.
+    let providers = Providers::from_config(&config());
+    assert!(matches!(
+        first_event(providers.get("o")).await,
+        Err(ProviderError::Unavailable(_))
+    ));
 }

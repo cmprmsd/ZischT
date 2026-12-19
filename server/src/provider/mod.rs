@@ -1,5 +1,6 @@
 //! Provider interface: chat-completion types and the registry of configured providers.
 
+pub mod openai;
 pub mod scripted;
 
 use std::collections::HashMap;
@@ -97,10 +98,10 @@ impl Providers {
         for provider in &config.providers {
             let implementation: Arc<dyn Provider> = match provider.kind {
                 ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
-                ProviderKind::OpenAi => Arc::new(Failing(format!(
-                    "provider {:?}: OpenAI-compatible providers are not implemented yet",
-                    provider.name
-                ))),
+                ProviderKind::OpenAi => match openai::OpenAiProvider::new(provider) {
+                    Ok(openai) => Arc::new(openai),
+                    Err(error) => Arc::new(Failing(format!("provider {:?}: {error}", provider.name))),
+                },
             };
             providers.insert(&provider.name, implementation);
         }

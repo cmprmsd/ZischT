@@ -1,0 +1,500 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::post;
+use axum::Router;
+use futures::StreamExt;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::config::{ModelConfig, ProviderKind};
+use crate::provider::{ChatMessage, ToolSpec};
+
+/// What the test server answers with.
+#[derive(Clone)]
+struct Reply {
+    status: u16,
+    chunks: Vec<Vec<u8>>,
+    /// Keep the connection open without sending anything after the chunks.
+    stall: bool,
+}
+
+#[derive(Clone)]
+struct Recorded {
+    authorization: Option<String>,
+    path: String,
+    body: Value,
+}
+
+#[derive(Clone)]
+struct ServerState {
+    reply: Reply,
+    recorded: Arc<Mutex<Vec<Recorded>>>,
+}
+
+struct TestServer {
+    base_url: String,
+    recorded: Arc<Mutex<Vec<Recorded>>>,
+}
+
+async fn handle(State(state): State<ServerState>, headers: HeaderMap, body: String) -> Response {
+    state.recorded.lock().unwrap().push(Recorded {
+        authorization: headers
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_owned()),
+        path: "/v1/chat/completions".into(),
+        body: serde_json::from_str(&body).unwrap(),
+    });
+    let reply = state.reply;
+    let chunks = futures::stream::iter(
+        reply
+            .chunks
+            .into_iter()
+            .map(|c| Ok::<_, std::io::Error>(axum::body::Bytes::from(c))),
+    );
+    let body = if reply.stall {
+        Body::from_stream(chunks.chain(futures::stream::pending()))
+    } else {
+        Body::from_stream(chunks)
+    };
+    Response::builder()
+        .status(StatusCode::from_u16(reply.status).unwrap())
+        .header("content-type", "text/event-stream")
+        .body(body)
+        .unwrap()
+}
+
+async fn serve(reply: Reply) -> TestServer {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let state = ServerState {
+        reply,
+        recorded: recorded.clone(),
+    };
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handle))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    TestServer {
+        base_url: format!("http://{addr}/v1"),
+        recorded,
+    }
+}
+
+fn sse(events: &[Value]) -> Vec<u8> {
+    let mut out = String::new();
+    for event in events {
+        out.push_str(&format!("data: {event}\n\n"));
+    }
+    out.push_str("data: [DONE]\n\n");
+    out.into_bytes()
+}
+
+fn ok(chunks: Vec<Vec<u8>>) -> Reply {
+    Reply {
+        status: 200,
+        chunks,
+        stall: false,
+    }
+}
+
+fn text_chunk(text: &str) -> Value {
+    json!({"choices": [{"index": 0, "delta": {"content": text}}]})
+}
+
+fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
+    ProviderConfig {
+        name: "melious".into(),
+        kind: ProviderKind::OpenAi,
+        base_url: base_url.into(),
+        api_key: key.map(str::to_owned),
+        api_key_env: None,
+        models: vec![ModelConfig {
+            id: "glm-5.3".into(),
+            display_name: None,
+            context_window: 1000,
+            vision: false,
+        }],
+    }
+}
+
+fn user(text: &str) -> ChatMessage {
+    ChatMessage {
+        role: Role::User,
+        content: text.into(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    }
+}
+
+fn request() -> ChatRequest {
+    ChatRequest {
+        model: "glm-5.3".into(),
+        messages: vec![user("hi")],
+        tools: Vec::new(),
+    }
+}
+
+async fn collect(
+    provider: &OpenAiProvider,
+    request: ChatRequest,
+) -> Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError> {
+    Ok(provider.stream(request).await?.collect().await)
+}
+
+async fn events(reply: Reply) -> Vec<Result<ProviderEvent, ProviderError>> {
+    let server = serve(reply).await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, Some("k"))).unwrap();
+    collect(&provider, request()).await.unwrap()
+}
+
+fn text(s: &str) -> Result<ProviderEvent, ProviderError> {
+    Ok(ProviderEvent::TextDelta(s.into()))
+}
+
+fn call(id: &str, name: &str, arguments: &str) -> Result<ProviderEvent, ProviderError> {
+    Ok(ProviderEvent::ToolCall(ToolCallRequest {
+        id: id.into(),
+        name: name.into(),
+        arguments: arguments.into(),
+    }))
+}
+
+#[tokio::test]
+async fn text_deltas_are_streamed_in_order() {
+    let got = events(ok(vec![sse(&[
+        text_chunk("Hel"),
+        text_chunk("lo"),
+        text_chunk(" there"),
+    ])]))
+    .await;
+    assert_eq!(got, vec![text("Hel"), text("lo"), text(" there")]);
+}
+
+#[tokio::test]
+async fn tool_call_fragments_are_assembled() {
+    let chunks = [
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "c0", "type": "function", "function": {"name": "run_shell_command", "arguments": ""}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": "{\"command\":"}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 1, "id": "c1", "function": {"name": "read_files", "arguments": "{\"files\":"}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": "\"ls\"}"}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 1, "function": {"arguments": "[]}"}}]}}]}),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+    ];
+    let got = events(ok(vec![sse(&chunks)])).await;
+    assert_eq!(
+        got,
+        vec![
+            call("c0", "run_shell_command", "{\"command\":\"ls\"}"),
+            call("c1", "read_files", "{\"files\":[]}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn tool_calls_are_emitted_at_stream_end_without_finish_reason() {
+    let chunks = [json!({"choices": [{"delta": {"tool_calls": [
+        {"index": 0, "id": "c0", "function": {"name": "f", "arguments": "{}"}}]}}]})];
+    // No [DONE] and no finish_reason: the body just ends.
+    let body = format!("data: {}\n\n", chunks[0]).into_bytes();
+    let got = events(ok(vec![body])).await;
+    assert_eq!(got, vec![call("c0", "f", "{}")]);
+}
+
+#[tokio::test]
+async fn a_tool_call_without_an_id_gets_a_generated_one() {
+    let chunks = [json!({"choices": [{"delta": {"tool_calls": [
+        {"index": 0, "id": "", "function": {"name": "f", "arguments": "{}"}}]}}]})];
+    let got = events(ok(vec![sse(&chunks)])).await;
+    assert_eq!(got.len(), 1);
+    match &got[0] {
+        Ok(ProviderEvent::ToolCall(call)) => {
+            assert!(!call.id.is_empty());
+            assert!(uuid::Uuid::parse_str(&call.id).is_ok(), "{}", call.id);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn request_carries_model_messages_tools_and_key() {
+    let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+    let provider = OpenAiProvider::new(&config(&format!("{}/", server.base_url), Some("secret-key"))).unwrap();
+    let request = ChatRequest {
+        model: "glm-5.3".into(),
+        messages: vec![
+            ChatMessage {
+                role: Role::System,
+                content: "be brief".into(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            user("list files"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: String::new(),
+                tool_calls: vec![ToolCallRequest {
+                    id: "c0".into(),
+                    name: "run_shell_command".into(),
+                    arguments: "{\"command\":\"ls\"}".into(),
+                }],
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: Role::Tool,
+                content: "a.txt".into(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some("c0".into()),
+            },
+        ],
+        tools: vec![ToolSpec {
+            name: "run_shell_command".into(),
+            description: "Runs a command".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }],
+    };
+    collect(&provider, request).await.unwrap();
+
+    let recorded = server.recorded.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    let sent = &recorded[0];
+    assert_eq!(sent.path, "/v1/chat/completions");
+    assert_eq!(sent.authorization.as_deref(), Some("Bearer secret-key"));
+    let body = &sent.body;
+    assert_eq!(body["model"], "glm-5.3");
+    assert_eq!(body["stream"], true);
+    let messages = body["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+    assert_eq!(messages[0]["content"], "be brief");
+    let tool_call = &messages[2]["tool_calls"][0];
+    assert_eq!(tool_call["id"], "c0");
+    assert_eq!(tool_call["type"], "function");
+    assert_eq!(tool_call["function"]["name"], "run_shell_command");
+    assert_eq!(
+        tool_call["function"]["arguments"],
+        Value::String("{\"command\":\"ls\"}".into())
+    );
+    assert_eq!(messages[3]["tool_call_id"], "c0");
+    assert_eq!(messages[3]["content"], "a.txt");
+    assert!(messages[1].get("tool_calls").is_none());
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["function"]["name"], "run_shell_command");
+    assert_eq!(body["tools"][0]["function"]["description"], "Runs a command");
+    assert_eq!(
+        body["tools"][0]["function"]["parameters"],
+        json!({"type": "object", "properties": {}})
+    );
+}
+
+#[tokio::test]
+async fn no_key_means_no_authorization_header_and_no_tools_means_no_tools_key() {
+    let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
+    collect(&provider, request()).await.unwrap();
+    let recorded = server.recorded.lock().unwrap().clone();
+    assert_eq!(recorded[0].authorization, None);
+    assert!(recorded[0].body.get("tools").is_none());
+}
+
+#[tokio::test]
+async fn a_key_from_the_environment_is_sent() {
+    std::env::set_var("WARP_LOCAL_TEST_OPENAI_KEY_SET", "env-key");
+    let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+    let mut cfg = config(&server.base_url, None);
+    cfg.api_key_env = Some("WARP_LOCAL_TEST_OPENAI_KEY_SET".into());
+    let provider = OpenAiProvider::new(&cfg).unwrap();
+    collect(&provider, request()).await.unwrap();
+    let recorded = server.recorded.lock().unwrap().clone();
+    assert_eq!(recorded[0].authorization.as_deref(), Some("Bearer env-key"));
+}
+
+#[tokio::test]
+async fn a_missing_key_variable_fails_the_request_not_the_constructor() {
+    let mut cfg = config("http://127.0.0.1:1/v1", None);
+    cfg.api_key_env = Some("WARP_LOCAL_TEST_OPENAI_KEY_UNSET".into());
+    let provider = OpenAiProvider::new(&cfg).unwrap();
+    match provider.stream(request()).await {
+        Err(ProviderError::Other(message)) => {
+            assert!(message.contains("WARP_LOCAL_TEST_OPENAI_KEY_UNSET"), "{message}")
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[tokio::test]
+async fn debug_output_does_not_contain_the_key() {
+    let provider = OpenAiProvider::new(&config("http://127.0.0.1:1/v1", Some("secret-key"))).unwrap();
+    assert!(!format!("{provider:?}").contains("secret-key"));
+}
+
+async fn status_error(status: u16, body: &str) -> ProviderError {
+    let server = serve(Reply {
+        status,
+        chunks: vec![body.as_bytes().to_vec()],
+        stall: false,
+    })
+    .await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, Some("k"))).unwrap();
+    match provider.stream(request()).await {
+        Err(error) => error,
+        Ok(_) => panic!("status {status} should fail"),
+    }
+}
+
+#[tokio::test]
+async fn statuses_map_to_errors() {
+    assert_eq!(status_error(401, "no").await, ProviderError::InvalidApiKey);
+    assert_eq!(status_error(403, "no").await, ProviderError::InvalidApiKey);
+    assert!(matches!(status_error(429, "slow down").await, ProviderError::Unavailable(m) if m.contains("429")));
+    assert!(matches!(status_error(500, "boom").await, ProviderError::Unavailable(m) if m.contains("500")));
+    assert_eq!(
+        status_error(
+            400,
+            r#"{"error":{"message":"This model's maximum context length is 8192 tokens"}}"#
+        )
+        .await,
+        ProviderError::ContextWindowExceeded
+    );
+    assert_eq!(
+        status_error(404, "model not found").await,
+        ProviderError::Other("404 Not Found: model not found".into())
+    );
+}
+
+#[tokio::test]
+async fn other_status_bodies_are_cut_to_300_characters() {
+    let body = "é".repeat(500);
+    match status_error(418, &body).await {
+        ProviderError::Other(message) => {
+            let (status, rest) = message.split_once(": ").unwrap();
+            assert!(status.starts_with("418"), "{status}");
+            assert_eq!(rest.chars().count(), 300);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_400_without_context_words_is_other() {
+    assert!(matches!(
+        status_error(400, "bad temperature").await,
+        ProviderError::Other(m) if m.starts_with("400")
+    ));
+}
+
+#[tokio::test]
+async fn connection_refused_is_unavailable() {
+    // Bind and drop a listener to get a port nothing listens on.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let provider = OpenAiProvider::new(&config(&format!("http://127.0.0.1:{port}/v1"), None)).unwrap();
+    assert!(matches!(
+        provider.stream(request()).await,
+        Err(ProviderError::Unavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn error_object_in_stream_is_reported() {
+    let body = format!(
+        "data: {}\n\ndata: {}\n\n",
+        text_chunk("partial"),
+        json!({"error": {"message": "upstream exploded", "code": 500}})
+    );
+    let got = events(ok(vec![body.into_bytes()])).await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], text("partial"));
+    assert!(matches!(&got[1], Err(ProviderError::Other(m)) if m.contains("upstream exploded")));
+}
+
+#[tokio::test]
+async fn ignores_reasoning_and_usage_chunks() {
+    let got = events(ok(vec![sse(&[
+        json!({"choices": [{"delta": {"reasoning_content": "thinking..."}}]}),
+        json!({"choices": [{"delta": {"role": "assistant", "content": "answer", "unknown": 1}}], "extra": true}),
+        json!({"choices": [], "usage": {"total_tokens": 3}}),
+    ])]))
+    .await;
+    assert_eq!(got, vec![text("answer")]);
+}
+
+#[tokio::test]
+async fn a_data_line_split_across_chunks_is_reassembled() {
+    let whole = format!("data: {}\n\ndata: [DONE]\n\n", text_chunk("split"));
+    let (a, b) = whole.split_at(17);
+    let got = events(ok(vec![a.as_bytes().to_vec(), b.as_bytes().to_vec()])).await;
+    assert_eq!(got, vec![text("split")]);
+}
+
+#[tokio::test]
+async fn crlf_line_endings_are_accepted() {
+    let body = format!("data: {}\r\n\r\ndata: [DONE]\r\n\r\n", text_chunk("crlf"));
+    assert_eq!(events(ok(vec![body.into_bytes()])).await, vec![text("crlf")]);
+}
+
+#[tokio::test]
+async fn a_multibyte_character_split_across_chunks_is_intact() {
+    let whole = format!("data: {}\n\ndata: [DONE]\n\n", text_chunk("a€b"));
+    let bytes = whole.into_bytes();
+    let euro = bytes.windows(3).position(|w| w == "€".as_bytes()).unwrap();
+    let (a, b) = bytes.split_at(euro + 1);
+    let got = events(ok(vec![a.to_vec(), b.to_vec()])).await;
+    assert_eq!(got, vec![text("a€b")]);
+}
+
+#[tokio::test]
+async fn comments_and_other_fields_are_ignored() {
+    let body = format!(
+        ": keep-alive\n\nevent: message\nid: 7\ndata: {}\n\n: another\ndata: [DONE]\n\n",
+        text_chunk("kept")
+    );
+    assert_eq!(events(ok(vec![body.into_bytes()])).await, vec![text("kept")]);
+}
+
+#[tokio::test]
+async fn data_after_done_is_not_read() {
+    let body = format!("data: [DONE]\n\ndata: {}\n\n", text_chunk("late"));
+    assert_eq!(events(ok(vec![body.into_bytes()])).await, vec![]);
+}
+
+#[tokio::test]
+async fn stalled_stream_ends_with_unavailable() {
+    let server = serve(Reply {
+        status: 200,
+        chunks: vec![format!("data: {}\n\n", text_chunk("first")).into_bytes()],
+        stall: true,
+    })
+    .await;
+    // After the first event the server goes quiet without closing the connection.
+    let provider = OpenAiProvider::with_idle_timeout(
+        &config(&server.base_url, None),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let got: Vec<_> = collect(&provider, request()).await.unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], text("first"));
+    assert!(
+        matches!(&got[1], Err(ProviderError::Unavailable(m)) if m.starts_with("no data from melious for ")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_default_idle_limit_is_120_seconds() {
+    assert_eq!(DEFAULT_IDLE_TIMEOUT, Duration::from_secs(120));
+}
