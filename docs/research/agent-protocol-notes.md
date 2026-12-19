@@ -414,13 +414,13 @@ Call: `Message.ToolCall.ReadFiles` (`task.proto:730-737`), `read_files = 5`, `To
 
 - `files[]`: `File{ name = 1, line_ranges[] = 2 }`; `FileContentLineRange{ start, end }`, 1-indexed inclusive (`file_content.proto:12-16`); empty ranges means the whole file.
 
-Result: `ReadFilesResult` (`task.proto:1521-1544`). This client always answers with the `any_files_success = 3` variant (`action_result/convert.rs:301-322`), never `text_files_success`:
+Result: `ReadFilesResult` (`task.proto:1521-1544`). Read from code (`crates/ai/src/agent/action_result/convert.rs:301-322`): this client always answers with the `any_files_success = 3` variant, never `text_files_success`:
 
 - `AnyFilesSuccess{ files[]: AnyFileContent, failed_reads[]: FailedRead{ path, message } }`; `AnyFileContent` is `text_content: FileContent{ file_path, content, line_range }` or `binary_content: BinaryFileContent{ file_path, data }` (`file_content.proto:19-37`).
 - `error = 2`: `Error{ message }` (no file could be read).
 - cancelled: no result.
 
-Range end, observed 2026-12-19 (Task 10 run `scripts/e2e-openai.sh edit`): the range above is not inclusive at the client. The server sends the model's inclusive `end_line` as `end + 1`; for `start_line 2, end_line 3` of a file whose lines are `one`..`five` (wire range `{2, 4}`), the model received exactly `lines.txt (lines 2-3)`, `2|two`, `3|three`, without lines 1 and 4. So the client reads `start..end` with an exclusive end, as its reader code says.
+Range end. Observed 2026-12-19 (Task 10 run `scripts/e2e-openai.sh edit`; evidence: the mock's request log `build/e2e-openai/edit/mockllm.jsonl`, request 3, git-ignored): the range above is not inclusive at the client. The server sends the model's inclusive `end_line` as `end + 1`; for `start_line 2, end_line 3` of a file whose lines are `one`..`five` (wire range `{2, 4}`), the model received exactly `lines.txt (lines 2-3)`, `2|two`, `3|three`, without lines 1 and 4. So the client reads `start..end` with an exclusive end. The client's reader code was not re-read for this note; the conclusion rests on the observation.
 
 ### 5.3 Edit files
 
@@ -456,11 +456,11 @@ The result has **no line text**. The model learns which files and line numbers m
 
 ### 5.5 File-name search
 
-Call: `Message.ToolCall.FileGlobV2` (`task.proto:850-862`), `file_glob_v2 = 15`, `ToolType.FILE_GLOB_V2 = 12`: `patterns[] = 1` ("Supports ?, *, []"), `search_dir = 2`, `max_matches = 3`, `max_depth = 4`, `min_depth = 5`. This client reads only `patterns` and `search_dir` (`action/convert.rs:201-211`); the three limits are dropped.
+Call: `Message.ToolCall.FileGlobV2` (`task.proto:850-862`), `file_glob_v2 = 15`, `ToolType.FILE_GLOB_V2 = 12`: `patterns[] = 1` ("Supports ?, *, []"), `search_dir = 2`, `max_matches = 3`, `max_depth = 4`, `min_depth = 5`. Read from code (`crates/ai/src/agent/action/convert.rs:201-211`): this client reads only `patterns` and `search_dir`; the three limits are dropped.
 
 Result: `FileGlobV2Result` (`task.proto:1650-1670`): `success{ matched_files[]: FileGlobMatch{ file_path }, warnings }` or `error{ message }`; cancelled: no result.
 
-A directory with unreadable subdirectories fails the whole search, observed 2026-12-19 (Task 10 discovery run of `find_files` for `*.conf` in `/etc` inside the build container): `find` reported "Permission denied" for eight directories and exited non-zero (the same search as that user lists 55 files on stdout), and the terminal returned `error{ message }` holding only find's stderr, so the model got the permission errors and no paths; the block shows a red cross. The client keeps the matches only when the `FileGlobV2Warnings` feature flag is on (`app/src/ai/blocklist/action_model/execute/file_glob.rs:302-318`), which it is not in this build. Inside a git repository the client uses `git ls-files` instead and is not affected. The Task 10 check therefore searches `/etc/fonts`.
+A directory with unreadable subdirectories fails the whole search. Observed 2026-12-19 (Task 10 discovery run of `find_files` for `*.conf` in `/etc` inside the build container; evidence: screenshot `build/e2e10-disc1/find-etc/agent-3-done.png`, git-ignored, and the Task 10 report): `find` reported "Permission denied" for eight directories, the terminal returned `error{ message }` holding only find's stderr, so the model got the permission errors and no paths; the block shows a red cross. Read from code (`app/src/ai/blocklist/action_model/execute/file_glob.rs:302-318`): the client keeps the matches only when the `FileGlobV2Warnings` feature flag is on, which it is not in this build; inside a git repository it uses `git ls-files` instead and is not affected. The Task 10 check therefore searches `/etc/fonts`.
 
 The older `FileGlob` (`file_glob = 10`, deprecated, `task.proto:842-847`; result `matched_files` as one string) is also supported. Use V2.
 

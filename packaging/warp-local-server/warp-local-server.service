@@ -9,7 +9,14 @@ ExecStart=/usr/bin/warp-local-server
 EnvironmentFile=-%h/.config/warp-local-server/env
 Restart=on-failure
 RestartSec=2
+# Exit status 2 is a configuration error: restarting cannot fix it.
+RestartPreventExitStatus=2
 NoNewPrivileges=yes
+# The server writes no files; the configuration under the home directory must
+# stay readable, so ProtectHome is deliberately not set.
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=default.target

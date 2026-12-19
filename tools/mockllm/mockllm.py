@@ -12,8 +12,15 @@ A string argument "{{command_id}}" is replaced by the command_id named in the
 request's last tool message ("... (command_id <id>) ..."), so a script can wait
 for a command whose id the terminal chose.
 
+Like a strict provider, the mock answers HTTP 400 with an OpenAI-style error
+body, and uses up no round, when the conversation is not one such a provider
+accepts: a tool message that answers no call of the assistant message it
+follows, a tool call left unanswered, two assistant messages in a row, or a
+conversation that ends with an assistant message.
+
 Each request is appended to the log as one JSON line: its number, model,
-message roles, offered tool names, and the last message's role and content.
+message roles, offered tool names, and the last message's role and content;
+a rejected request also has "rejected" with the reason.
 """
 import argparse
 import itertools
@@ -46,6 +53,31 @@ def fill(value, command_id):
     if isinstance(value, dict):
         return {key: fill(item, command_id) for key, item in value.items()}
     return value
+
+
+def conversation_error(messages):
+    """Why a strict provider would reject these messages, or None."""
+    open_calls = set()
+    previous = None
+    for position, message in enumerate(messages):
+        role = message.get("role")
+        if role == "tool":
+            call_id = message.get("tool_call_id")
+            if call_id not in open_calls:
+                return f"messages[{position}]: tool message {call_id!r} answers no call of the preceding assistant message"
+            open_calls.discard(call_id)
+        else:
+            if open_calls:
+                return f"messages[{position}]: tool calls {sorted(open_calls)} were not answered"
+            if role == "assistant" and previous == "assistant":
+                return f"messages[{position}]: two assistant messages in a row"
+            open_calls = {call.get("id") for call in message.get("tool_calls") or []}
+        previous = role
+    if open_calls:
+        return f"tool calls {sorted(open_calls)} were not answered"
+    if previous == "assistant":
+        return "the conversation ends with an assistant message"
+    return None
 
 
 def chunk(delta, finish_reason=None):
@@ -116,10 +148,23 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
             except ValueError:
                 self._plain(400, b'{"error":{"message":"body is not JSON"}}')
                 return
+            messages = body.get("messages") or []
+            error = conversation_error(messages)
             with lock:
-                number = next(counter)
+                entry = log_entry(None, body)
+                if error is None:
+                    number = next(counter)
+                    entry["n"] = number
+                else:
+                    entry["rejected"] = error
                 with open(log_path, "a") as log:
-                    log.write(json.dumps(log_entry(number, body)) + "\n")
+                    log.write(json.dumps(entry) + "\n")
+            if error is not None:
+                payload = json.dumps({"error": {
+                    "message": error, "type": "invalid_request_error", "param": "messages", "code": None,
+                }}).encode()
+                self._plain(400, payload)
+                return
             round_ = script[number - 1] if number <= len(script) else EXHAUSTED
             command_id = last_command_id(body.get("messages") or [])
             self.send_response(200)

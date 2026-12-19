@@ -21,6 +21,9 @@ The expectations file is a JSON object; every key is optional:
   "show":              mock request numbers whose last message is printed,
                        for recording what the model was given
 
+Always checked: the mock rejected no request (a conversation a strict
+provider would refuse; the mock logs such a request with "rejected").
+
 Prints one line per check and exits 1 if any failed.
 """
 import argparse
@@ -45,6 +48,8 @@ def main():
             requests = [json.loads(line) for line in f if line.strip()]
     except FileNotFoundError:
         requests = []
+    rejected = [request for request in requests if request.get("rejected")]
+    requests = [request for request in requests if not request.get("rejected")]
     by_number = {request["n"]: request for request in requests}
 
     failures = []
@@ -53,6 +58,10 @@ def main():
         print(("ok    " if ok else "FAIL  ") + description)
         if not ok:
             failures.append(description)
+
+    check(not rejected, f"mock rejected no request (rejected {len(rejected)})")
+    for request in rejected:
+        print(f"      rejected: {request['rejected']} (roles {request.get('roles')})")
 
     line = 0
     for pattern in expect.get("server_log", []):

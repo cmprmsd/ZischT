@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -120,6 +121,8 @@ class MockLlmTest(unittest.TestCase):
         ])
         chunks = self.chunks(self.chat([
             {"role": "user", "content": "wait"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "run_shell_command", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "c1",
              "content": "Still running (command_id abc-123). Output so far:\n\nCall wait_for_command"},
         ]))
@@ -129,6 +132,114 @@ class MockLlmTest(unittest.TestCase):
             for call in c["choices"][0]["delta"].get("tool_calls", [])
         )
         self.assertEqual(json.loads(arguments), {"command_id": "abc-123"})
+
+
+    def post(self, messages):
+        """Posts a chat request; returns the status and the parsed body of an error."""
+        body = json.dumps({"model": "alpha", "stream": True, "messages": messages}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req) as resp:
+                resp.read()
+                return resp.status, None
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    def test_conversations_a_strict_provider_rejects_get_400(self):
+        call = lambda id_: {"id": id_, "type": "function", "function": {"name": "grep", "arguments": "{}"}}
+        user = {"role": "user", "content": "q"}
+        cases = {
+            "a tool message answering no call": [
+                user, {"role": "tool", "tool_call_id": "c1", "content": "x"},
+            ],
+            "a tool message answering another message's call": [
+                user,
+                {"role": "assistant", "content": None, "tool_calls": [call("c1")]},
+                {"role": "tool", "tool_call_id": "c1", "content": "x"},
+                {"role": "user", "content": "more"},
+                {"role": "tool", "tool_call_id": "c1", "content": "again"},
+            ],
+            "a tool call left unanswered": [
+                user,
+                {"role": "assistant", "content": None, "tool_calls": [call("c1"), call("c2")]},
+                {"role": "tool", "tool_call_id": "c1", "content": "x"},
+                {"role": "user", "content": "next"},
+            ],
+            "a tool call unanswered at the end": [
+                user, {"role": "assistant", "content": None, "tool_calls": [call("c1")]},
+            ],
+            "consecutive assistant messages": [
+                user,
+                {"role": "assistant", "content": "a"},
+                {"role": "assistant", "content": "b"},
+                {"role": "user", "content": "next"},
+            ],
+            "an assistant message at the end": [user, {"role": "assistant", "content": "partial"}],
+        }
+        self.start([{"text": "ok"}])
+        for name, messages in cases.items():
+            with self.subTest(name):
+                status, error = self.post(messages)
+                self.assertEqual(status, 400)
+                self.assertEqual(error["error"]["type"], "invalid_request_error")
+                self.assertTrue(error["error"]["message"])
+        rejected = [line for line in self.lines() if line.get("rejected")]
+        self.assertEqual(len(rejected), len(cases))
+
+    def test_a_valid_conversation_is_accepted_and_not_marked_rejected(self):
+        self.start([{"text": "ok"}])
+        status, _ = self.post([
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "Looking.", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "grep", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "grep", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "c2", "content": "y"},
+            {"role": "tool", "tool_call_id": "c1", "content": "x"},
+            {"role": "assistant", "content": "Found."},
+            {"role": "user", "content": "thanks"},
+        ])
+        self.assertEqual(status, 200)
+        self.assertNotIn("rejected", self.lines()[0])
+
+
+class CheckE2eTest(unittest.TestCase):
+    def run_check(self, requests):
+        import subprocess
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        expect = os.path.join(tmp.name, "expect.json")
+        server_log = os.path.join(tmp.name, "server.log")
+        mock_log = os.path.join(tmp.name, "mock.jsonl")
+        with open(expect, "w") as f:
+            json.dump({}, f)
+        with open(server_log, "w") as f:
+            f.write("")
+        with open(mock_log, "w") as f:
+            for request in requests:
+                f.write(json.dumps(request) + "\n")
+        checker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_e2e.py")
+        return subprocess.run(
+            [sys.executable, checker, expect, "--server-log", server_log, "--mock-log", mock_log],
+            capture_output=True, text=True,
+        )
+
+    def test_a_rejected_request_fails_the_check(self):
+        result = self.run_check([{"n": 1, "roles": ["user"]},
+                                 {"n": 2, "rejected": "consecutive assistant messages"}])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("consecutive assistant messages", result.stdout)
+
+    def test_no_rejected_request_passes(self):
+        result = self.run_check([{"n": 1, "roles": ["user"]}])
+        self.assertEqual(result.returncode, 0, result.stdout)
 
 
 if __name__ == "__main__":
