@@ -28,8 +28,10 @@ Create the configuration directory and copy the example:
 
 ```sh
 mkdir -p ~/.config/warp-local-server
-cp /usr/share/doc/warp-local-server/config.example.toml ~/.config/warp-local-server/config.toml
+( umask 077; cp /usr/share/doc/warp-local-server/config.example.toml ~/.config/warp-local-server/config.toml )
 ```
+
+The `umask 077` creates the copy readable by you only. Keep it that way (`chmod 600 ~/.config/warp-local-server/config.toml`) whenever the file holds a `token` or an `api_key`.
 
 The server reads `$XDG_CONFIG_HOME/warp-local-server/config.toml` unless you pass `--config <path>`. It reads the file only when it starts, so run `systemctl --user restart warp-local-server` after every change.
 
@@ -48,12 +50,14 @@ A model id or display name that contains "auto" is treated by the terminal as an
 
 ### Where model ids come from
 
-The example config uses the placeholders `model-one` and `model-two`. Replace them with ids your provider really offers. The provider lists them at its `/v1/models` endpoint. With the key in your environment:
+The example config uses the placeholders `model-one` and `model-two`. Replace them with ids your provider really offers. The provider lists them at its `/v1/models` endpoint. Once the key is in the env file (see "Provider keys" below), this lists them:
 
 ```sh
-export MELIOUS_API_KEY=...        # your key
-curl -sS -H "Authorization: Bearer $MELIOUS_API_KEY" https://api.melious.ai/v1/models | jq -r '.data[].id'
+( set -a; . ~/.config/warp-local-server/env; set +a
+  curl -sS -H "Authorization: Bearer $MELIOUS_API_KEY" https://api.melious.ai/v1/models | jq -r '.data[].id' )
 ```
+
+This loads the key from the env file described under "Provider keys", in a subshell, so it never appears on the command line or in your shell history. It works as long as the lines in that file are plain `NAME=value` without spaces or special characters in the value; if your key contains such characters, quote it for the shell here, and keep in mind that systemd applies its own quoting rules to the same file.
 
 Copy the ids you want into `[[providers.models]]` entries, and set `default_model` to one of them as `melious/<id>`. If the provider's `base_url` differs from the example, use the one its documentation gives; it is the address that `/models` and `/chat/completions` hang off.
 
@@ -62,11 +66,12 @@ Copy the ids you want into `[[providers.models]]` entries, and set `default_mode
 Put the key in a file that only you can read. The systemd unit loads `~/.config/warp-local-server/env` if it exists:
 
 ```sh
-install -m 600 /dev/null ~/.config/warp-local-server/env
-echo 'MELIOUS_API_KEY=your-key-here' >> ~/.config/warp-local-server/env
+touch ~/.config/warp-local-server/env && chmod 600 ~/.config/warp-local-server/env
 ```
 
-The lines are `NAME=value` with no `export` and no quotes needed. The variable name must match `api_key_env` in the config.
+This is safe to repeat: it does not change the contents of an existing file. Then open the file in an editor (for example `${EDITOR:-nano} ~/.config/warp-local-server/env`) and add the line `MELIOUS_API_KEY=your-key-here`. Typing the key into the editor keeps it out of your shell history.
+
+The unit reads this file as literal `NAME=value` lines: no `export`, and quotes follow systemd's own rules. The variable name must match `api_key_env` in the config. (The terminal's `~/.config/warp-local.env` is different: the launcher sources it with a shell, so shell syntax applies there.)
 
 ### Check the configuration
 
@@ -113,14 +118,15 @@ listen = "0.0.0.0:8787"       # or one LAN address, for example "192.168.1.10:87
 token = "a-long-random-string"
 ```
 
-The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24`. On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/warp-local.env`:
+The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24` and copy it from the terminal output into both files. Make sure the server's `config.toml` is readable by you only (`chmod 600 ~/.config/warp-local-server/config.toml`). On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/warp-local.env`:
 
 ```sh
-echo 'WARP_LOCAL_TOKEN=a-long-random-string' >> ~/.config/warp-local.env
-chmod 600 ~/.config/warp-local.env
+touch ~/.config/warp-local.env && chmod 600 ~/.config/warp-local.env
 ```
 
-The terminal sends it as a bearer token. The connection is plain HTTP, so use it only on a network you trust, or put it behind a VPN or an SSH tunnel. Open the port in your firewall if one is active.
+Then add the line `WARP_LOCAL_TOKEN=a-long-random-string` with an editor, which keeps the token out of your shell history. The launcher sources this file with a shell, so shell syntax applies (the server's own env file is read differently, see "Provider keys").
+
+The terminal sends the token as a bearer token. The connection is plain HTTP: the token and all agent traffic, including file contents, commands and their output, cross the network unencrypted. Anyone on the path can read it and reuse the token, which is one shared secret with no per-client scope. On a network you do not fully trust, leave the server on loopback and reach it through an SSH tunnel (`ssh -L 8787:127.0.0.1:8787 server-host`, then point the terminal at `http://127.0.0.1:8787`) or a VPN such as WireGuard. Open the port in your firewall only if you listen on a LAN address.
 
 A systemd user service stops when you log out. To keep the server running without a login session, enable lingering once:
 
@@ -145,7 +151,7 @@ Restart the service once after adding `prompts_dir`. After that, the file is rea
 
 ## Privacy
 
-The server makes no outbound connection except to the `base_url` of the providers you configure, and it does not follow redirects. Provider keys never leave the machine the server runs on.
+The server makes no outbound connection except to the `base_url` of the providers you configure, and it does not follow redirects. A provider key is sent only to the provider it belongs to.
 
 ## What is not there yet
 
