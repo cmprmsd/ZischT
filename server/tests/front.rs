@@ -6,7 +6,8 @@ use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use warp_local_server::config::Config;
-use warp_local_server::http::{router, AppState, Providers};
+use warp_local_server::http::{router, AppState};
+use warp_local_server::provider::Providers;
 
 fn app(token: Option<&str>) -> Router {
     let token_line = token.map(|t| format!("token = \"{t}\"\n")).unwrap_or_default();
@@ -14,7 +15,8 @@ fn app(token: Option<&str>) -> Router {
         "{token_line}default_model = \"local/m\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n"
     );
     let config = Config::from_toml(&text).unwrap();
-    router(AppState { config: Arc::new(config), providers: Arc::new(Providers) })
+    let providers = Providers::from_config(&config);
+    router(AppState { config: Arc::new(config), providers: Arc::new(providers) })
 }
 
 async fn send(app: &Router, method: &str, uri: &str, auth: Option<&str>, body: &str) -> (StatusCode, Vec<u8>) {
@@ -55,6 +57,14 @@ async fn unknown_operation_is_404() {
 async fn unknown_path_is_404() {
     let (status, _) = send(&app(None), "GET", "/nope", None, "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn wrong_method_on_a_known_route_is_404() {
+    let app = app(None);
+    assert_eq!(send(&app, "GET", "/graphql/v2", None, "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, "GET", "/ai/multi-agent", None, "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, "POST", "/healthz", None, "").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

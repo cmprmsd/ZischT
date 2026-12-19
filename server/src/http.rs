@@ -14,11 +14,8 @@ use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
 use crate::config::Config;
-use crate::{graphql, helpers};
-
-/// Placeholder for the provider registry.
-#[derive(Debug, Default)]
-pub struct Providers;
+use crate::provider::Providers;
+use crate::{agent, graphql, helpers};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,7 +43,11 @@ fn routes(state: AppState) -> Router {
         .route("/graphql/v2", post(graphql_handler))
         .route("/ai/generate_input_suggestions", post(helpers::generate_input_suggestions))
         .route("/ai/generate_am_query_suggestions", post(helpers::generate_am_query_suggestions))
+        .route("/ai/multi-agent", post(agent::multi_agent))
+        .route("/ai/passive-suggestions", post(agent::passive_suggestions))
         .fallback(unhandled)
+        // A known path with another method is as unknown as any other request.
+        .method_not_allowed_fallback(unhandled)
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)
 }

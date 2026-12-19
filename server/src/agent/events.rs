@@ -1,0 +1,155 @@
+//! Builders for the response events and client actions the terminal applies.
+
+use std::time::SystemTime;
+
+use prost_types::FieldMask;
+use warp_multi_agent_api::client_action::{
+    Action, AddMessagesToTask, AppendToMessageContent, CreateTask,
+};
+use warp_multi_agent_api::message::{self, AgentOutput};
+use warp_multi_agent_api::response_event::stream_finished::{
+    ContextWindowExceeded, Done, InternalError, InvalidApiKey, LlmUnavailable, Reason,
+};
+use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, StreamInit};
+use warp_multi_agent_api::{ClientAction, LlmProvider, Message, ResponseEvent, Task};
+
+/// Field-mask path of a message's agent text, for appends.
+const AGENT_OUTPUT_TEXT_PATH: &str = "agent_output.text";
+
+/// Why a turn ended without success.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FinishError {
+    Internal(String),
+    /// `provider` is the configured provider name, `model` its model id.
+    InvalidApiKey {
+        provider: String,
+        model: String,
+    },
+    LlmUnavailable,
+    ContextWindowExceeded,
+}
+
+impl FinishError {
+    /// The name used for this reason in log lines.
+    pub fn log_name(&self) -> &'static str {
+        match self {
+            FinishError::Internal(_) => "internal_error",
+            FinishError::InvalidApiKey { .. } => "invalid_api_key",
+            FinishError::LlmUnavailable => "llm_unavailable",
+            FinishError::ContextWindowExceeded => "context_window_exceeded",
+        }
+    }
+}
+
+/// A fresh globally unique id.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The first event of every response. `run_id` stays empty: a value there is
+/// read as a cloud task id.
+pub fn init(conversation_id: &str, request_id: &str) -> ResponseEvent {
+    ResponseEvent {
+        r#type: Some(response_event::Type::Init(StreamInit {
+            conversation_id: conversation_id.to_owned(),
+            request_id: request_id.to_owned(),
+            run_id: String::new(),
+        })),
+    }
+}
+
+fn actions(actions: Vec<Action>) -> ResponseEvent {
+    ResponseEvent {
+        r#type: Some(response_event::Type::ClientActions(ClientActions {
+            actions: actions
+                .into_iter()
+                .map(|action| ClientAction {
+                    action: Some(action),
+                })
+                .collect(),
+        })),
+    }
+}
+
+/// Creates the conversation's root task (a task without a parent).
+pub fn create_task(task_id: &str) -> ResponseEvent {
+    actions(vec![Action::CreateTask(CreateTask {
+        task: Some(Task {
+            id: task_id.to_owned(),
+            ..Default::default()
+        }),
+    })])
+}
+
+pub fn add_messages(task_id: &str, messages: Vec<Message>) -> ResponseEvent {
+    actions(vec![Action::AddMessagesToTask(AddMessagesToTask {
+        task_id: task_id.to_owned(),
+        messages,
+    })])
+}
+
+/// Appends `delta` to the agent text of the existing message `message_id`.
+pub fn append_text(task_id: &str, message_id: &str, delta: &str) -> ResponseEvent {
+    let message = Message {
+        id: message_id.to_owned(),
+        task_id: task_id.to_owned(),
+        message: Some(message::Message::AgentOutput(AgentOutput {
+            text: delta.to_owned(),
+        })),
+        ..Default::default()
+    };
+    actions(vec![Action::AppendToMessageContent(
+        AppendToMessageContent {
+            task_id: task_id.to_owned(),
+            message: Some(message),
+            mask: Some(FieldMask {
+                paths: vec![AGENT_OUTPUT_TEXT_PATH.to_owned()],
+            }),
+        },
+    )])
+}
+
+fn finished(reason: Reason) -> ResponseEvent {
+    ResponseEvent {
+        r#type: Some(response_event::Type::Finished(StreamFinished {
+            reason: Some(reason),
+            should_refresh_model_config: false,
+            ..Default::default()
+        })),
+    }
+}
+
+pub fn finished_done() -> ResponseEvent {
+    finished(Reason::Done(Done {}))
+}
+
+pub fn finished_error(error: FinishError) -> ResponseEvent {
+    finished(match error {
+        FinishError::Internal(message) => Reason::InternalError(InternalError { message }),
+        // The wire names providers by a fixed enum that has no entry for a
+        // configured provider, so its name goes into the model name.
+        FinishError::InvalidApiKey { provider, model } => Reason::InvalidApiKey(InvalidApiKey {
+            provider: LlmProvider::Unknown as i32,
+            model_name: format!("{provider}/{model}"),
+        }),
+        FinishError::LlmUnavailable => Reason::LlmUnavailable(LlmUnavailable {}),
+        FinishError::ContextWindowExceeded => {
+            Reason::ContextWindowExceeded(ContextWindowExceeded {})
+        }
+    })
+}
+
+/// An empty message with a new id, its task, its request and the current time.
+pub fn new_message(task_id: &str, request_id: &str) -> Message {
+    Message {
+        id: new_id(),
+        task_id: task_id.to_owned(),
+        request_id: request_id.to_owned(),
+        timestamp: Some(prost_types::Timestamp::from(SystemTime::now())),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+#[path = "events_tests.rs"]
+mod tests;

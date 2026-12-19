@@ -1,0 +1,126 @@
+//! Provider interface: chat-completion types and the registry of configured providers.
+
+pub mod scripted;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::config::{Config, ProviderKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCallRequest {
+    pub id: String,
+    pub name: String,
+    /// The arguments as JSON text, exactly as the model produced them.
+    pub arguments: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub content: String,
+    pub tool_calls: Vec<ToolCallRequest>,
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON schema of the arguments.
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatRequest {
+    /// The model id as the provider knows it.
+    pub model: String,
+    pub messages: Vec<ChatMessage>,
+    pub tools: Vec<ToolSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderEvent {
+    TextDelta(String),
+    /// A complete tool call, emitted once its arguments have finished streaming.
+    ToolCall(ToolCallRequest),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    #[error("the provider rejected the API key")]
+    InvalidApiKey,
+    #[error("the provider is unavailable: {0}")]
+    Unavailable(String),
+    #[error("the request exceeds the model's context window")]
+    ContextWindowExceeded,
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type ProviderStream = futures::stream::BoxStream<'static, Result<ProviderEvent, ProviderError>>;
+
+#[async_trait]
+pub trait Provider: Send + Sync {
+    async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError>;
+}
+
+/// A provider that fails every request with a fixed message.
+struct Failing(String);
+
+#[async_trait]
+impl Provider for Failing {
+    async fn stream(&self, _request: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        Err(ProviderError::Other(self.0.clone()))
+    }
+}
+
+/// The providers of the configuration, by provider name.
+#[derive(Default)]
+pub struct Providers {
+    by_name: HashMap<String, Arc<dyn Provider>>,
+}
+
+impl Providers {
+    pub fn from_config(config: &Config) -> Providers {
+        let mut providers = Providers::default();
+        for provider in &config.providers {
+            let implementation: Arc<dyn Provider> = match provider.kind {
+                ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
+                ProviderKind::OpenAi => Arc::new(Failing(format!(
+                    "provider {:?}: OpenAI-compatible providers are not implemented yet",
+                    provider.name
+                ))),
+            };
+            providers.insert(&provider.name, implementation);
+        }
+        providers
+    }
+
+    /// Sets the provider used for `name`, replacing any configured one.
+    pub fn insert(&mut self, name: &str, provider: Arc<dyn Provider>) {
+        self.by_name.insert(name.to_owned(), provider);
+    }
+
+    /// The provider named `name`; an unknown name gives one that fails every request.
+    pub fn get(&self, name: &str) -> Arc<dyn Provider> {
+        match self.by_name.get(name) {
+            Some(provider) => Arc::clone(provider),
+            None => Arc::new(Failing(format!("no provider named {name:?}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

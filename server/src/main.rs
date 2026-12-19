@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use warp_local_server::config::Config;
-use warp_local_server::http::{router, AppState, Providers};
+use warp_local_server::http::{router, AppState};
+use warp_local_server::provider::Providers;
 
 #[derive(Parser)]
 #[command(version, about = "Companion server for a patched Warp terminal")]
@@ -63,9 +64,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let providers = Providers::from_config(&config);
     let app = router(AppState {
         config: Arc::new(config),
-        providers: Arc::new(Providers),
+        providers: Arc::new(providers),
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),

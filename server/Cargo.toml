@@ -13,17 +13,22 @@ name = "warp-local-server"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+futures = "0.3"
 prost = "=0.14.3"
+prost-reflect = "0.16"
+prost-types = "=0.14.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
 toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
 warp_multi_agent_api = { git = "https://github.com/warpdotdev/warp-proto-apis.git", rev = "c70916a6c1b491a5a430b1e9ae839ed14b30b99d" }
