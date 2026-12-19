@@ -3,6 +3,7 @@
 
 pub mod events;
 pub mod history;
+pub mod tools;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -13,15 +14,13 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use prost::Message as _;
-use serde::Deserialize;
 use tokio::sync::mpsc;
-use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
 use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
 use warp_multi_agent_api::{Request, ResponseEvent};
 
 use crate::config::Config;
 use crate::http::AppState;
-use crate::provider::{ChatRequest, ProviderError, ProviderEvent, Providers, ToolCallRequest};
+use crate::provider::{ChatRequest, ProviderError, ProviderEvent, Providers};
 use crate::sse::sse_frame;
 use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
@@ -89,42 +88,6 @@ fn event_stream_response(body: Body) -> Response {
         .into_response()
 }
 
-#[derive(Deserialize)]
-struct ShellArguments {
-    command: String,
-    is_read_only: Option<bool>,
-    is_risky: Option<bool>,
-}
-
-/// Converts a provider tool call into the terminal's tool call. A command is
-/// risky and not read-only unless the model says otherwise, so the terminal's
-/// "agent decides" setting does not run it unasked.
-fn shell_call(call: &ToolCallRequest) -> Result<ToolCall, String> {
-    if call.name != "run_shell_command" {
-        return Err(format!("The model called an unknown tool {:?}.", call.name));
-    }
-    let arguments: ShellArguments = serde_json::from_str(&call.arguments).map_err(|err| {
-        format!("The model's arguments for run_shell_command are not valid: {err}")
-    })?;
-    if arguments.command.trim().is_empty() {
-        return Err("The model asked to run an empty command.".to_owned());
-    }
-    let tool_call_id = if call.id.is_empty() {
-        events::new_id()
-    } else {
-        call.id.clone()
-    };
-    Ok(ToolCall {
-        tool_call_id,
-        tool: Some(Tool::RunShellCommand(RunShellCommand {
-            command: arguments.command,
-            is_read_only: arguments.is_read_only.unwrap_or(false),
-            is_risky: arguments.is_risky.unwrap_or(true),
-            ..Default::default()
-        })),
-    })
-}
-
 /// The response body was dropped: the terminal has gone or the user stopped the turn.
 struct Closed;
 
@@ -168,11 +131,9 @@ impl Output {
     }
 
     async fn tool_call(&mut self, call: ToolCall) -> Result<(), Closed> {
-        let name = match &call.tool {
-            Some(Tool::RunShellCommand(_)) => "run_shell_command",
-            _ => "other",
-        };
-        self.tool_names.push(name.to_owned());
+        let name = tools::call_name_and_arguments(&call)
+            .map_or_else(|| tools::protocol_name(&call).to_owned(), |(name, _)| name);
+        self.tool_names.push(name);
         let mut message = events::new_message(&self.task_id, &self.request_id);
         message.message = Some(message::Message::ToolCall(call));
         self.send(events::add_messages(&self.task_id, vec![message]))
@@ -274,7 +235,7 @@ async fn respond(
     let chat = ChatRequest {
         model: model.id.clone(),
         messages: turn.history.clone(),
-        tools: Vec::new(),
+        tools: tools::specs(&turn.supported_tools),
     };
     let map_error = |error: ProviderError| match error {
         ProviderError::InvalidApiKey => FinishError::InvalidApiKey {
@@ -308,7 +269,11 @@ async fn respond(
             Some(Ok(ProviderEvent::ToolCall(call))) => calls.push(call),
         }
     }
-    let converted = match calls.iter().map(shell_call).collect::<Result<Vec<_>, _>>() {
+    let converted = match calls
+        .iter()
+        .map(|call| tools::parse_call(call, &turn.supported_tools))
+        .collect::<Result<Vec<_>, _>>()
+    {
         Ok(converted) => converted,
         Err(message) => return Ok(Err(FinishError::Internal(message))),
     };
@@ -317,7 +282,3 @@ async fn respond(
     }
     Ok(Ok(()))
 }
-
-#[cfg(test)]
-#[path = "mod_tests.rs"]
-mod tests;

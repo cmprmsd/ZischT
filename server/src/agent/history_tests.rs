@@ -177,7 +177,11 @@ fn history_maps_message_kinds() {
         serde_json::from_str(&assistant.tool_calls[0].arguments).unwrap();
     assert_eq!(arguments["command"], "ls");
     assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K"));
-    assert_eq!(turn.history[2].content, "out");
+    assert!(
+        turn.history[2].content.ends_with("Output:\nout"),
+        "{}",
+        turn.history[2].content
+    );
 }
 
 #[test]
@@ -218,7 +222,7 @@ fn new_inputs_follow_history_in_order() {
         vec![Role::User, Role::Assistant, Role::Tool, Role::User]
     );
     assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K2"));
-    assert_eq!(turn.history[2].content, "done\n");
+    assert!(turn.history[2].content.ends_with("done\n"));
     assert_eq!(turn.history[3].content, "next");
     assert!(matches!(turn.kind, TurnKind::Inputs));
 }
@@ -231,26 +235,159 @@ fn queries_and_tool_results_become_chat_messages_in_order() {
             ..Default::default()
         },
     );
-    let request = inputs(vec![
-        shell_result("K1", finished("out\n")),
-        shell_result("K2", snapshot),
-        query("next"),
-        user_input::Input::CliAgentUserQuery(Default::default()),
-    ]);
+    let request = with_history(
+        inputs(vec![
+            shell_result("K1", finished("out\n")),
+            shell_result("K2", snapshot),
+            query("next"),
+            user_input::Input::CliAgentUserQuery(Default::default()),
+        ]),
+        vec![
+            history_query("a"),
+            history_call("K1", "ls"),
+            history_call("K2", "make"),
+        ],
+    );
     let turn = read(&request);
     let summary: Vec<_> = turn
         .history
         .iter()
-        .map(|m| (m.role, m.content.as_str(), m.tool_call_id.as_deref()))
+        .map(|m| (m.role, m.tool_call_id.as_deref()))
         .collect();
     assert_eq!(
         summary,
         vec![
-            (Role::Tool, "out\n", Some("K1")),
-            (Role::Tool, "so far", Some("K2")),
-            (Role::User, "next", None),
+            (Role::User, None),
+            (Role::Assistant, None),
+            (Role::Tool, Some("K1")),
+            (Role::Tool, Some("K2")),
+            (Role::User, None),
         ]
     );
+    assert!(turn.history[2].content.ends_with("out\n"));
+    assert!(turn.history[3].content.contains("so far"));
+    assert!(turn.history[3].content.contains("wait_for_command"));
+    assert_eq!(turn.history[4].content, "next");
+}
+
+/// A valid conversation for providers: every tool message directly follows
+/// the assistant message (or the tool messages after it) holding its call,
+/// once per call.
+fn assert_valid(turn: &Turn) {
+    let mut open: Vec<String> = Vec::new();
+    for message in &turn.history {
+        match message.role {
+            Role::Tool => {
+                let id = message.tool_call_id.clone().unwrap();
+                let position = open.iter().position(|open| *open == id);
+                assert!(position.is_some(), "tool message {id} answers nothing");
+                open.remove(position.unwrap());
+            }
+            _ => {
+                assert!(open.is_empty(), "unanswered calls {open:?}");
+                open = message.tool_calls.iter().map(|c| c.id.clone()).collect();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_result_after_the_query_is_dropped_from_the_chat_but_echoed() {
+    let request = with_history(
+        inputs(vec![query("next"), shell_result("K", finished("late"))]),
+        vec![history_query("a"), history_call("K", "ls")],
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(
+        roles(&turn),
+        vec![Role::User, Role::Assistant, Role::Tool, Role::User]
+    );
+    assert_eq!(turn.history[2].content, CANCELLED);
+    assert_eq!(turn.history[3].content, "next");
+    assert_eq!(turn.echoes.len(), 2);
+    assert!(matches!(
+        turn.echoes[1].message,
+        Some(message::Message::ToolCallResult(_))
+    ));
+}
+
+#[test]
+fn results_answering_no_open_call_are_dropped() {
+    let request = with_history(
+        inputs(vec![
+            shell_result("K", finished("again")),
+            shell_result("X", finished("stranger")),
+        ]),
+        vec![
+            history_query("a"),
+            history_call("K", "ls"),
+            history_shell_result("K", "first"),
+        ],
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::Tool]);
+    assert!(turn.history[2].content.ends_with("first"));
+
+    let without_call = read(&inputs(vec![shell_result("K", finished("x"))]));
+    assert!(without_call.history.is_empty());
+    assert_eq!(without_call.echoes.len(), 1);
+}
+
+#[test]
+fn history_calls_keep_their_function_names_and_arguments() {
+    let grep = message::Message::ToolCall(ToolCall {
+        tool_call_id: "G".into(),
+        tool: Some(Tool::Grep(warp_multi_agent_api::message::tool_call::Grep {
+            queries: vec!["fn main".into()],
+            path: "src".into(),
+        })),
+    });
+    let turn = read(&with_history(resume(), vec![history_query("a"), grep]));
+    let call = &turn.history[1].tool_calls[0];
+    assert_eq!(call.name, "grep");
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+    assert_eq!(arguments["queries"][0], "fn main");
+    assert_eq!(arguments["path"], "src");
+}
+
+#[test]
+fn history_calls_outside_the_catalogue_stay_a_valid_conversation() {
+    let other = message::Message::ToolCall(ToolCall {
+        tool_call_id: "S".into(),
+        tool: Some(Tool::SearchCodebase(Default::default())),
+    });
+    let answered = history_result(
+        "S",
+        message::tool_call_result::Result::SearchCodebase(Default::default()),
+    );
+    let turn = read(&with_history(
+        resume(),
+        vec![history_query("a"), other, answered],
+    ));
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::Tool]);
+    let call = &turn.history[1].tool_calls[0];
+    assert_eq!(call.name, "unavailable_tool");
+    let arguments: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
+    assert_eq!(arguments["tool"], "search_codebase");
+    assert_eq!(
+        turn.history[2].content,
+        "The search_codebase tool returned a result this server cannot read yet."
+    );
+
+    let unanswered = message::Message::ToolCall(ToolCall {
+        tool_call_id: "U".into(),
+        tool: None,
+    });
+    let turn = read(&with_history(
+        inputs(vec![query("q")]),
+        vec![history_query("a"), unanswered],
+    ));
+    assert_valid(&turn);
+    assert_eq!(turn.history[1].tool_calls[0].name, "unavailable_tool");
+    assert_eq!(turn.history[2].content, CANCELLED);
 }
 
 #[test]
@@ -289,7 +426,10 @@ fn partly_answered_tool_calls_get_results_for_the_missing_ones() {
         .filter(|m| m.role == Role::Tool)
         .map(|m| (m.tool_call_id.as_deref(), m.content.as_str()))
         .collect();
-    assert_eq!(tools, vec![(Some("K2"), CANCELLED), (Some("K1"), "x")]);
+    assert_eq!(tools.len(), 2, "{tools:?}");
+    assert_eq!(tools[0], (Some("K2"), CANCELLED));
+    assert_eq!(tools[1].0, Some("K1"));
+    assert!(tools[1].1.ends_with("Output:\nx"), "{tools:?}");
     assert_eq!(turn.history.last().unwrap().role, Role::User);
 }
 
@@ -577,13 +717,17 @@ fn input_kind_names_the_input_type() {
 }
 
 #[test]
-fn unreadable_results_name_their_tool() {
-    let request = inputs(vec![input_result(
-        "G",
-        tool_call_result::Result::Grep(GrepResult::default()),
-    )]);
-    assert_eq!(
-        read(&request).history[0].content,
-        "The grep tool returned a result this server cannot read yet."
+fn input_results_are_rendered_for_the_model() {
+    let request = with_history(
+        inputs(vec![input_result(
+            "G",
+            tool_call_result::Result::Grep(GrepResult {
+                result: Some(warp_multi_agent_api::grep_result::Result::Success(
+                    Default::default(),
+                )),
+            }),
+        )]),
+        vec![history_query("a"), history_call("G", "ls")],
     );
+    assert_eq!(read(&request).history[2].content, "No matches.");
 }

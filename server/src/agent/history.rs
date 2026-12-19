@@ -7,21 +7,15 @@
 
 use std::collections::HashSet;
 
-use warp_multi_agent_api::message::tool_call::Tool;
 use warp_multi_agent_api::message::{self, tool_call_result::Result as HistoryResult};
 use warp_multi_agent_api::request::input::tool_call_result::Result as InputResult;
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
-use warp_multi_agent_api::{
-    run_shell_command_result, InputContext, Message, Request, Task, ToolType,
-};
+use warp_multi_agent_api::{InputContext, Message, Request, Task, ToolType};
 
 use super::events;
+use super::tools::{self, CANCELLED};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
-
-/// What the model is told for a tool call that has no result: the user
-/// cancelled or rejected it, and the terminal sends nothing for those.
-const CANCELLED: &str = "The user cancelled this tool call.";
 
 /// Where new ids come from.
 pub trait IdSource {
@@ -210,7 +204,9 @@ fn user_query_payload(
 
 /// Appends the chat form of one task message. A tool call joins the assistant
 /// message before it, so text followed by calls, and consecutive calls, form
-/// one assistant message. Reasoning and bookkeeping messages are skipped.
+/// one assistant message. A tool result is kept only where a provider accepts
+/// it: among the tool messages directly after the assistant message holding
+/// its call, once. Reasoning and bookkeeping messages are skipped.
 fn push_chat_message(chat: &mut Vec<ChatMessage>, payload: &message::Message) {
     let plain = |role, content: &str| ChatMessage {
         role,
@@ -231,13 +227,61 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, payload: &message::Message) {
                 }),
             }
         }
-        message::Message::ToolCallResult(result) => chat.push(ChatMessage {
-            tool_call_id: Some(result.tool_call_id.clone()),
-            ..plain(Role::Tool, &render_result(result))
-        }),
+        message::Message::ToolCallResult(result) => {
+            if answers_an_open_call(chat, &result.tool_call_id) {
+                chat.push(ChatMessage {
+                    tool_call_id: Some(result.tool_call_id.clone()),
+                    ..plain(Role::Tool, &tools::render_result(result))
+                });
+            } else {
+                tracing::debug!(
+                    "tool result {} answers no open tool call; left out of the chat",
+                    result.tool_call_id
+                );
+            }
+        }
         _ => {}
     }
 }
+
+/// True when the conversation ends with an assistant message holding a call
+/// `id`, followed only by tool messages none of which answers `id`.
+fn answers_an_open_call(chat: &[ChatMessage], id: &str) -> bool {
+    let answers = chat
+        .iter()
+        .rev()
+        .take_while(|message| message.role == Role::Tool)
+        .count();
+    let Some(assistant) = chat[..chat.len() - answers].last() else {
+        return false;
+    };
+    assistant.role == Role::Assistant
+        && assistant.tool_calls.iter().any(|call| call.id == id)
+        && !chat[chat.len() - answers..]
+            .iter()
+            .any(|answer| answer.tool_call_id.as_deref() == Some(id))
+}
+
+/// The chat form of a tool call from the history. A call outside the
+/// catalogue keeps a function name and its protocol name, so the
+/// conversation stays valid and the model can tell what it was.
+fn call_request(call: &message::ToolCall) -> ToolCallRequest {
+    let (name, arguments) = tools::call_name_and_arguments(call).unwrap_or_else(|| {
+        (
+            UNAVAILABLE_TOOL.to_owned(),
+            serde_json::json!({ "tool": tools::protocol_name(call) }).to_string(),
+        )
+    });
+    ToolCallRequest {
+        id: call.tool_call_id.clone(),
+        name,
+        arguments,
+    }
+}
+
+/// The function name the model sees for a history call of a tool this server
+/// does not offer.
+const UNAVAILABLE_TOOL: &str = "unavailable_tool";
 
 /// Adds a "cancelled" tool message, directly after the assistant message, for
 /// every tool call not answered by the tool messages that follow it.
@@ -372,7 +416,7 @@ macro_rules! result_variants {
 
         /// The name of a history-side tool result's tool.
         #[allow(deprecated)]
-        fn result_name(result: &HistoryResult) -> &'static str {
+        pub(super) fn result_name(result: &HistoryResult) -> &'static str {
             match result {
                 $(HistoryResult::$history(_) => $name,)*
                 HistoryResult::Server(_) => "server",
@@ -420,53 +464,6 @@ result_variants! {
     StartRecording => StartRecording, "start_recording";
     StopRecording => StopRecording, "stop_recording";
     DeniedByHook => DeniedByHook, "denied_by_hook";
-}
-
-// ---------------------------------------------------------------------------
-// What the model sees of tool calls and tool results.
-// ---------------------------------------------------------------------------
-
-/// The chat form of a tool call from the history.
-fn call_request(call: &message::ToolCall) -> ToolCallRequest {
-    let (name, arguments) = match &call.tool {
-        Some(Tool::RunShellCommand(run)) => (
-            "run_shell_command",
-            serde_json::json!({
-                "command": run.command,
-                "is_read_only": run.is_read_only,
-                "is_risky": run.is_risky,
-            })
-            .to_string(),
-        ),
-        _ => ("unsupported_tool", "{}".to_owned()),
-    };
-    ToolCallRequest {
-        id: call.tool_call_id.clone(),
-        name: name.to_owned(),
-        arguments,
-    }
-}
-
-/// The text the model sees for a tool result.
-pub fn render_result(result: &message::ToolCallResult) -> String {
-    use run_shell_command_result::Result as Shell;
-    match &result.result {
-        Some(HistoryResult::RunShellCommand(run)) => match &run.result {
-            Some(Shell::CommandFinished(finished)) => finished.output.clone(),
-            Some(Shell::LongRunningCommandSnapshot(snapshot)) => snapshot.output.clone(),
-            Some(Shell::PermissionDenied(_)) => {
-                "The command was denied permission to run.".to_owned()
-            }
-            Some(Shell::TerminalBusy(_)) => "The terminal is busy with another command.".to_owned(),
-            None => String::new(),
-        },
-        Some(HistoryResult::Cancel(())) => CANCELLED.to_owned(),
-        Some(other) => format!(
-            "The {} tool returned a result this server cannot read yet.",
-            result_name(other)
-        ),
-        None => "The tool returned no result.".to_owned(),
-    }
 }
 
 #[cfg(test)]

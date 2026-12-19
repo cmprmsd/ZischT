@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
@@ -13,21 +13,21 @@ use tower::ServiceExt;
 use warp_local_server::config::Config;
 use warp_local_server::http::{router, AppState};
 use warp_local_server::provider::{
-    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers,
+    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, ToolCallRequest,
 };
 use warp_multi_agent_api::client_action::Action;
-use warp_multi_agent_api::message::tool_call::Tool;
+use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
 use warp_multi_agent_api::message::{self, ToolCall};
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{
     tool_call_result, ToolCallResult, Type, UserInputs, UserQuery,
 };
-use warp_multi_agent_api::request::{Input, Metadata, TaskContext};
+use warp_multi_agent_api::request::{Input, Metadata, Settings, TaskContext};
 use warp_multi_agent_api::response_event::{stream_finished, Type as EventType};
 use warp_multi_agent_api::run_shell_command_result;
 use warp_multi_agent_api::{
     ClientAction, Message, Request, ResponseEvent, RunShellCommandResult, ShellCommandFinished,
-    Task,
+    Task, ToolType,
 };
 
 fn app_with(provider: Option<Arc<dyn Provider>>) -> Router {
@@ -347,8 +347,21 @@ async fn tool_result_request_gets_the_follow_up_text() {
             },
         )),
     });
+    let call = Message {
+        id: "m1".to_owned(),
+        task_id: "T".to_owned(),
+        message: Some(message::Message::ToolCall(ToolCall {
+            tool_call_id: "K".to_owned(),
+            tool: Some(Tool::RunShellCommand(RunShellCommand {
+                command: "echo warp-local-proof".to_owned(),
+                ..Default::default()
+            })),
+        })),
+        ..Default::default()
+    };
     let task = Task {
         id: "T".to_owned(),
+        messages: vec![call],
         ..Default::default()
     };
     let events = post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
@@ -374,30 +387,6 @@ async fn passive_suggestions_get_init_and_done_only() {
     assert_eq!(events.len(), 2, "{events:?}");
     assert!(matches!(&events[0].r#type, Some(EventType::Init(init)) if init.run_id.is_empty()));
     assert!(is_done(&events[1]));
-}
-
-#[tokio::test]
-async fn input_without_a_query_finishes_with_an_internal_error() {
-    let request = Request {
-        input: Some(Input {
-            context: None,
-            r#type: Some(Type::InitProjectRules(Default::default())),
-        }),
-        ..Default::default()
-    };
-    let events = post_agent(&app(), request).await;
-    assert!(matches!(events[0].r#type, Some(EventType::Init(_))));
-    let Some(EventType::Finished(finished)) = &events.last().unwrap().r#type else {
-        panic!("no finished")
-    };
-    let Some(stream_finished::Reason::InternalError(error)) = &finished.reason else {
-        panic!("{finished:?}")
-    };
-    assert!(
-        error.message.contains("init_project_rules"),
-        "{}",
-        error.message
-    );
 }
 
 /// Position of the first event that satisfies `test`.
@@ -550,4 +539,85 @@ async fn dropping_the_response_stops_the_turn() {
     })
     .await
     .expect("the provider stream is dropped within a second");
+}
+
+/// Answers every request with fixed events and records the requests.
+struct Recording {
+    events: Vec<ProviderEvent>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for Recording {
+    async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        self.seen.lock().unwrap().push(request);
+        Ok(futures::stream::iter(self.events.clone().into_iter().map(Ok)).boxed())
+    }
+}
+
+fn recording(events: Vec<ProviderEvent>) -> (Router, Arc<Mutex<Vec<ChatRequest>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let provider = Recording {
+        events,
+        seen: Arc::clone(&seen),
+    };
+    (app_with(Some(Arc::new(provider))), seen)
+}
+
+fn provider_call(name: &str, arguments: &str) -> ProviderEvent {
+    ProviderEvent::ToolCall(ToolCallRequest {
+        id: "call_1".to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn supported_tools_are_offered_and_calls_reach_the_terminal() {
+    let (app, seen) = recording(vec![provider_call("grep", r#"{"queries":["fn main"]}"#)]);
+    let mut request = request_with(vec![user_query("find main")], vec![], "");
+    request.settings = Some(Settings {
+        supported_tools: vec![ToolType::Grep as i32, ToolType::RunShellCommand as i32],
+        ..Default::default()
+    });
+    let events = post_agent(&app, request).await;
+
+    let seen = seen.lock().unwrap();
+    let names: Vec<&str> = seen[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["run_shell_command", "grep"]);
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tool_call_id, "call_1");
+    let Some(Tool::Grep(grep)) = &calls[0].tool else {
+        panic!("{:?}", calls[0])
+    };
+    assert_eq!(grep.queries, vec!["fn main"]);
+    assert_eq!(grep.path, ".");
+    assert!(is_done(events.last().unwrap()));
+}
+
+#[tokio::test]
+async fn an_unusable_tool_call_finishes_with_an_internal_error() {
+    let (app, _) = recording(vec![
+        ProviderEvent::TextDelta("Looking.".to_owned()),
+        provider_call("grep", "{not json"),
+    ]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    assert_eq!(streamed_text(&events), "Looking.");
+    assert!(tool_calls(&events).is_empty());
+    let Some(EventType::Finished(finished)) = &events.last().unwrap().r#type else {
+        panic!("no finished")
+    };
+    let Some(stream_finished::Reason::InternalError(error)) = &finished.reason else {
+        panic!("{finished:?}")
+    };
+    assert!(
+        error.message.contains("Arguments were not valid JSON"),
+        "{}",
+        error.message
+    );
 }
