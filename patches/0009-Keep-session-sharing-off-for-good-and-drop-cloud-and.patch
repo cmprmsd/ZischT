@@ -1,0 +1,487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sun, 20 Dec 2026 00:56:10 +0100
+Subject: [PATCH] Keep session sharing off for good and drop cloud and credit
+ wording in the login-free build
+
+A plan-policy check switched CreatingSharedSessions back on at runtime when
+the server reported no plan, which brought back the /remote-control chip.
+That check is skipped without Warp accounts, and the flags the local build
+disables are now locked so nothing can enable them later.
+
+The cloud agent hint on the start pages is shown only where the cloud key
+binding is active. The model specs panel no longer mentions Warp benchmarks
+or credits and is left out when the server sends no ratings.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ app/src/ai/blocklist/agent_view/mod.rs        | 10 +++
+ .../blocklist/agent_view/zero_state_block.rs  | 78 +++++++++----------
+ app/src/features.rs                           |  3 +
+ app/src/terminal/input/models/data_source.rs  | 19 +++--
+ app/src/terminal/input/models/mod.rs          |  1 +
+ .../input/models/model_spec_scores.rs         | 26 ++++++-
+ app/src/terminal/profile_model_selector.rs    |  8 +-
+ app/src/terminal/view/zero_state_block.rs     | 75 +++++++++---------
+ app/src/workspaces/user_workspaces/mod.rs     |  6 ++
+ crates/warp_features/src/features_tests.rs    | 14 ++++
+ crates/warp_features/src/lib.rs               | 28 ++++++-
+ 11 files changed, 177 insertions(+), 91 deletions(-)
+
+diff --git a/app/src/ai/blocklist/agent_view/mod.rs b/app/src/ai/blocklist/agent_view/mod.rs
+index 8bbdf86..9113788 100644
+--- a/app/src/ai/blocklist/agent_view/mod.rs
++++ b/app/src/ai/blocklist/agent_view/mod.rs
+@@ -54,6 +54,16 @@ pub static ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE: LazyLock<Keystroke> = La
+     }
+ });
+ 
++/// Whether a cloud agent conversation can be started from a local session in this build.
++/// Mirrors the condition on the key binding, so hints are shown only where it works.
++pub fn cloud_agent_conversations_available() -> bool {
++    use warp_features::FeatureFlag;
++
++    FeatureFlag::AgentView.is_enabled()
++        && FeatureFlag::CloudMode.is_enabled()
++        && FeatureFlag::CloudModeFromLocalSession.is_enabled()
++}
++
+ pub static ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE: LazyLock<Keystroke> =
+     LazyLock::new(|| {
+         cfg_if::cfg_if! {
+diff --git a/app/src/ai/blocklist/agent_view/zero_state_block.rs b/app/src/ai/blocklist/agent_view/zero_state_block.rs
+index 020bdf6..a5f42bc 100644
+--- a/app/src/ai/blocklist/agent_view/zero_state_block.rs
++++ b/app/src/ai/blocklist/agent_view/zero_state_block.rs
+@@ -33,7 +33,7 @@ use warpui::{
+ use crate::ai::active_agent_views_model::{ActiveAgentViewsModel, ConversationOrTaskId};
+ use crate::ai::blocklist::agent_view::{
+     AgentViewController, AgentViewEntryOrigin, ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE,
+-    ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE,
++    ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE, cloud_agent_conversations_available,
+ };
+ use crate::ai::blocklist::history_model::{BlocklistAIHistoryEvent, BlocklistAIHistoryModel};
+ use crate::ai::blocklist::view_util::format_dollars;
+@@ -734,27 +734,25 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
+             vec![recent_conversations_section]
+         }
+         _ => {
+-            let mut body_items = vec![
+-                render_standard_message(
+-                    Message::new(vec![MessageItem::clickable(
+-                        vec![
+-                            MessageItem::keystroke(
+-                                ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone(),
+-                            ),
+-                            MessageItem::text("start a new agent conversation"),
+-                        ],
+-                        |ctx| {
+-                            ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
+-                                origin: AgentViewEntryOrigin::Input {
+-                                    was_prompt_autodetected: false,
+-                                },
+-                            });
+-                        },
+-                        state_handles.start_new_conversation.clone(),
+-                    )]),
+-                    app,
+-                ),
+-                render_standard_message(
++            let mut body_items = vec![render_standard_message(
++                Message::new(vec![MessageItem::clickable(
++                    vec![
++                        MessageItem::keystroke(ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone()),
++                        MessageItem::text("start a new agent conversation"),
++                    ],
++                    |ctx| {
++                        ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
++                            origin: AgentViewEntryOrigin::Input {
++                                was_prompt_autodetected: false,
++                            },
++                        });
++                    },
++                    state_handles.start_new_conversation.clone(),
++                )]),
++                app,
++            )];
++            if cloud_agent_conversations_available() {
++                body_items.push(render_standard_message(
+                     Message::new(vec![MessageItem::clickable(
+                         vec![
+                             MessageItem::keystroke(
+@@ -768,24 +766,24 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
+                         state_handles.start_cloud_conversation.clone(),
+                     )]),
+                     app,
+-                ),
+-                render_standard_message(
+-                    Message::new(vec![MessageItem::clickable(
+-                        vec![
+-                            MessageItem::keystroke(Keystroke {
+-                                key: "/model".to_owned(),
+-                                ..Default::default()
+-                            }),
+-                            MessageItem::text("switch model"),
+-                        ],
+-                        |ctx| {
+-                            ctx.dispatch_typed_action(TerminalAction::OpenModelSelector);
+-                        },
+-                        state_handles.switch_model.clone(),
+-                    )]),
+-                    app,
+-                ),
+-            ];
++                ));
++            }
++            body_items.push(render_standard_message(
++                Message::new(vec![MessageItem::clickable(
++                    vec![
++                        MessageItem::keystroke(Keystroke {
++                            key: "/model".to_owned(),
++                            ..Default::default()
++                        }),
++                        MessageItem::text("switch model"),
++                    ],
++                    |ctx| {
++                        ctx.dispatch_typed_action(TerminalAction::OpenModelSelector);
++                    },
++                    state_handles.switch_model.clone(),
++                )]),
++                app,
++            ));
+ 
+             // Only show "escape to go back" if there's a parent terminal
+             if has_parent_terminal {
+diff --git a/app/src/features.rs b/app/src/features.rs
+index 99235d0..8b87987 100644
+--- a/app/src/features.rs
++++ b/app/src/features.rs
+@@ -6,6 +6,9 @@ use warp_features::*;
+ /// Mark all features which should be enabled on the current channel as enabled.
+ /// This sets global feature flag state and should never be called in a unit test.
+ pub fn init_feature_flags() {
++    // A build without Warp accounts fixes these flags off before anything can set them.
++    #[cfg(feature = "skip_login")]
++    lock_local_build_disabled_flags();
+     for flag in enabled_features() {
+         flag.set_enabled(true);
+     }
+diff --git a/app/src/terminal/input/models/data_source.rs b/app/src/terminal/input/models/data_source.rs
+index 51ce7c2..1ab72c9 100644
+--- a/app/src/terminal/input/models/data_source.rs
++++ b/app/src/terminal/input/models/data_source.rs
+@@ -28,9 +28,9 @@ use warpui::{
+ };
+ 
+ use super::model_spec_scores::{
+-    CUSTOM_MODEL_ROUTER_DESCRIPTION, CUSTOM_MODEL_ROUTER_TITLE, CostRow, MODEL_SPECS_DESCRIPTION,
+-    MODEL_SPECS_TITLE, ModelSpecScoresLayout, REASONING_LEVEL_DESCRIPTION, REASONING_LEVEL_TITLE,
+-    render_model_spec_header, render_model_spec_scores,
++    CUSTOM_MODEL_ROUTER_DESCRIPTION, CUSTOM_MODEL_ROUTER_TITLE, CostRow, MODEL_SPECS_TITLE,
++    ModelSpecScoresLayout, REASONING_LEVEL_TITLE, model_specs_description,
++    reasoning_level_description, render_model_spec_header, render_model_spec_scores,
+ };
+ use crate::ai::agent::conversation::AIConversation;
+ use crate::ai::blocklist::BlocklistAIHistoryModel;
+@@ -622,10 +622,19 @@ impl SearchItem for ModelSearchItem {
+             );
+         }
+ 
++        // A build without Warp accounts gets its figures from the user's server; when that
++        // sends none there is nothing to show beside the model's name.
++        if !crate::features::has_warp_accounts()
++            && self.spec.is_none()
++            && self.reasoning_level.is_none()
++        {
++            return None;
++        }
++
+         let (title, description) = if self.reasoning_level.is_some() {
+-            (REASONING_LEVEL_TITLE, REASONING_LEVEL_DESCRIPTION)
++            (REASONING_LEVEL_TITLE, reasoning_level_description())
+         } else {
+-            (MODEL_SPECS_TITLE, MODEL_SPECS_DESCRIPTION)
++            (MODEL_SPECS_TITLE, model_specs_description())
+         };
+         let header = render_model_spec_header(title, description, app);
+ 
+diff --git a/app/src/terminal/input/models/mod.rs b/app/src/terminal/input/models/mod.rs
+index 4763dc0..9a213ae 100644
+--- a/app/src/terminal/input/models/mod.rs
++++ b/app/src/terminal/input/models/mod.rs
+@@ -5,4 +5,5 @@ mod view;
+ pub use data_source::{
+     AcceptModel, ModelPickerChoice, ModelSelectorDataSource, query_model_picker_choices,
+ };
++pub use model_spec_scores::{model_specs_description, reasoning_level_description};
+ pub use view::{InlineModelSelectorEvent, InlineModelSelectorTab, InlineModelSelectorView};
+diff --git a/app/src/terminal/input/models/model_spec_scores.rs b/app/src/terminal/input/models/model_spec_scores.rs
+index 5c3950b..d49d6d4 100644
+--- a/app/src/terminal/input/models/model_spec_scores.rs
++++ b/app/src/terminal/input/models/model_spec_scores.rs
+@@ -16,10 +16,32 @@ const CORNER_RADIUS: f32 = 4.0;
+ const ROW_SPACING: f32 = 12.0;
+ 
+ pub const MODEL_SPECS_TITLE: &str = "Model Specs";
+-pub const MODEL_SPECS_DESCRIPTION: &str = "Warp's benchmarks for how well a model performs in our harness, the rate at which it consumes credits, and task speed.";
++const WARP_MODEL_SPECS_DESCRIPTION: &str = "Warp's benchmarks for how well a model performs in our harness, the rate at which it consumes credits, and task speed.";
++const LOCAL_MODEL_SPECS_DESCRIPTION: &str =
++    "Ratings your server reports for this model: quality, speed and cost.";
++
++/// The text under the "Model Specs" heading. A build without Warp accounts has no Warp
++/// benchmarks and no credits; its figures come from the user's own server.
++pub fn model_specs_description() -> &'static str {
++    if crate::features::has_warp_accounts() {
++        WARP_MODEL_SPECS_DESCRIPTION
++    } else {
++        LOCAL_MODEL_SPECS_DESCRIPTION
++    }
++}
+ 
+ pub const REASONING_LEVEL_TITLE: &str = "Reasoning level";
+-pub const REASONING_LEVEL_DESCRIPTION: &str = "Increased reasoning levels consume more credits and have higher latency, but higher performance for complicated tasks.";
++const WARP_REASONING_LEVEL_DESCRIPTION: &str = "Increased reasoning levels consume more credits and have higher latency, but higher performance for complicated tasks.";
++const LOCAL_REASONING_LEVEL_DESCRIPTION: &str = "Increased reasoning levels cost more and have higher latency, but higher performance for complicated tasks.";
++
++/// The text under the "Reasoning level" heading; see [`model_specs_description`].
++pub fn reasoning_level_description() -> &'static str {
++    if crate::features::has_warp_accounts() {
++        WARP_REASONING_LEVEL_DESCRIPTION
++    } else {
++        LOCAL_REASONING_LEVEL_DESCRIPTION
++    }
++}
+ 
+ pub const CUSTOM_MODEL_ROUTER_TITLE: &str = "Custom Model Router";
+ pub const CUSTOM_MODEL_ROUTER_DESCRIPTION: &str = "Routes each request to a concrete model based on your routing rules, rather than using a single fixed model.";
+diff --git a/app/src/terminal/profile_model_selector.rs b/app/src/terminal/profile_model_selector.rs
+index a8da9e5..b0b4cf0 100644
+--- a/app/src/terminal/profile_model_selector.rs
++++ b/app/src/terminal/profile_model_selector.rs
+@@ -61,6 +61,7 @@ use crate::context_chips::spacing;
+ use crate::menu::{Event as MenuEvent, Menu, MenuItem, MenuItemFields};
+ use crate::settings_view::SettingsSection;
+ use crate::terminal::TerminalModel;
++use crate::terminal::input::models::{model_specs_description, reasoning_level_description};
+ use crate::terminal::input::{MenuPositioning, MenuPositioningProvider};
+ use crate::terminal::view::ambient_agent::{AmbientAgentViewModel, AmbientAgentViewModelEvent};
+ use crate::view_components::action_button::{
+@@ -2157,7 +2158,7 @@ impl ProfileModelSelector {
+         let theme = appearance.theme();
+         let header = self.render_model_spec_header(
+             "Model Specs".to_string(),
+-            "Warp’s benchmarks for how well a model performs in our harness, the rate at which it consumes credits, and task speed.".to_string(),
++            model_specs_description().to_string(),
+             app,
+         );
+         let spec = self.render_all_model_spec_values(
+@@ -2199,10 +2200,7 @@ impl ProfileModelSelector {
+                 "Auto mode",
+                 "Auto will select the best model for the task. Cost-efficiency optimizes for cost, Responsiveness optimizes for response speed.",
+             ),
+-            ModelSpecSidecarKind::Reasoning => (
+-                "Reasoning level",
+-                "Increased reasoning levels consume more credits and have higher latency, but higher performance for complicated tasks.",
+-            ),
++            ModelSpecSidecarKind::Reasoning => ("Reasoning level", reasoning_level_description()),
+         };
+ 
+         let header = self.render_model_spec_header(title.to_string(), description.to_string(), app);
+diff --git a/app/src/terminal/view/zero_state_block.rs b/app/src/terminal/view/zero_state_block.rs
+index 41d60b9..5b646c5 100644
+--- a/app/src/terminal/view/zero_state_block.rs
++++ b/app/src/terminal/view/zero_state_block.rs
+@@ -21,6 +21,7 @@ use crate::WorkspaceAction;
+ use crate::ai::blocklist::agent_view::{
+     AgentViewController, AgentViewControllerEvent, AgentViewEntryOrigin,
+     ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE, ENTER_CLOUD_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE,
++    cloud_agent_conversations_available,
+ };
+ use crate::settings::{AISettings, AISettingsChangedEvent, InputModeSettings};
+ use crate::terminal::event::BlockType;
+@@ -179,25 +180,25 @@ impl View for TerminalViewZeroStateBlock {
+                     .finish(),
+             );
+ 
+-        let mut items = vec![
+-            render_standard_message(
+-                Message::new(vec![MessageItem::clickable(
+-                    vec![
+-                        MessageItem::keystroke(ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone()),
+-                        MessageItem::text("start a new agent conversation"),
+-                    ],
+-                    |ctx| {
+-                        ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
+-                            origin: AgentViewEntryOrigin::Input {
+-                                was_prompt_autodetected: false,
+-                            },
+-                        });
+-                    },
+-                    self.state_handles.start_new_conversation.clone(),
+-                )]),
+-                app,
+-            ),
+-            render_standard_message(
++        let mut items = vec![render_standard_message(
++            Message::new(vec![MessageItem::clickable(
++                vec![
++                    MessageItem::keystroke(ENTER_AGENT_VIEW_NEW_CONVERSATION_KEYSTROKE.clone()),
++                    MessageItem::text("start a new agent conversation"),
++                ],
++                |ctx| {
++                    ctx.dispatch_typed_action(TerminalAction::StartNewAgentConversation {
++                        origin: AgentViewEntryOrigin::Input {
++                            was_prompt_autodetected: false,
++                        },
++                    });
++                },
++                self.state_handles.start_new_conversation.clone(),
++            )]),
++            app,
++        )];
++        if cloud_agent_conversations_available() {
++            items.push(render_standard_message(
+                 Message::new(vec![MessageItem::clickable(
+                     vec![
+                         MessageItem::keystroke(
+@@ -211,24 +212,24 @@ impl View for TerminalViewZeroStateBlock {
+                     self.state_handles.start_cloud_conversation.clone(),
+                 )]),
+                 app,
+-            ),
+-            render_standard_message(
+-                Message::new(vec![MessageItem::clickable(
+-                    vec![
+-                        MessageItem::keystroke(Keystroke {
+-                            key: "up".to_owned(),
+-                            ..Default::default()
+-                        }),
+-                        MessageItem::text("cycle past commands and conversations"),
+-                    ],
+-                    |ctx| {
+-                        ctx.dispatch_typed_action(TerminalAction::OpenInlineHistoryMenu);
+-                    },
+-                    self.state_handles.open_history_menu.clone(),
+-                )]),
+-                app,
+-            ),
+-        ];
++            ));
++        }
++        items.push(render_standard_message(
++            Message::new(vec![MessageItem::clickable(
++                vec![
++                    MessageItem::keystroke(Keystroke {
++                        key: "up".to_owned(),
++                        ..Default::default()
++                    }),
++                    MessageItem::text("cycle past commands and conversations"),
++                ],
++                |ctx| {
++                    ctx.dispatch_typed_action(TerminalAction::OpenInlineHistoryMenu);
++                },
++                self.state_handles.open_history_menu.clone(),
++            )]),
++            app,
++        ));
+ 
+         if *TabSettings::as_ref(app).show_code_review_button
+             && let Some(keystroke) =
+diff --git a/app/src/workspaces/user_workspaces/mod.rs b/app/src/workspaces/user_workspaces/mod.rs
+index 7c5565f..750ba5e 100644
+--- a/app/src/workspaces/user_workspaces/mod.rs
++++ b/app/src/workspaces/user_workspaces/mod.rs
+@@ -1561,6 +1561,12 @@ impl UserWorkspaces {
+             return;
+         }
+ 
++        // A build without Warp accounts has no session sharing, whatever plan the server
++        // reports (and it reports none, which would otherwise count as "enabled").
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
++
+         // If we have experiment state to unconditionally enable / disable the feature,
+         // then we defer to that.
+         let server_experiments = ServerExperiments::as_ref(ctx);
+diff --git a/crates/warp_features/src/features_tests.rs b/crates/warp_features/src/features_tests.rs
+index 525a219..114fe6a 100644
+--- a/crates/warp_features/src/features_tests.rs
++++ b/crates/warp_features/src/features_tests.rs
+@@ -75,3 +75,17 @@ fn local_build_disables_features_that_need_warp_hosted_services() {
+         assert!(LOCAL_BUILD_DISABLED_FLAGS.contains(&flag), "{flag:?}");
+     }
+ }
++
++#[test]
++fn locked_flags_cannot_be_switched_back_on() {
++    lock_local_build_disabled_flags();
++
++    for flag in LOCAL_BUILD_DISABLED_FLAGS {
++        assert!(flag.is_locked_off(), "{flag:?}");
++        assert!(!flag.allowed_state(true), "{flag:?}");
++    }
++    // Flags outside the list are untouched.
++    assert!(!FeatureFlag::AgentMode.is_locked_off());
++    assert!(FeatureFlag::AgentMode.allowed_state(true));
++    assert!(!FeatureFlag::AgentMode.allowed_state(false));
++}
+diff --git a/crates/warp_features/src/lib.rs b/crates/warp_features/src/lib.rs
+index b27d7e4..a83f841 100644
+--- a/crates/warp_features/src/lib.rs
++++ b/crates/warp_features/src/lib.rs
+@@ -1206,6 +1206,20 @@ pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::ForceLogin,
+ ];
+ 
++/// Flags that can no longer be switched on for the rest of the process.
++static LOCKED_OFF: [AtomicBool; cardinality::<FeatureFlag>()] =
++    [const { AtomicBool::new(false) }; { cardinality::<FeatureFlag>() }];
++
++/// Switches every flag in [`LOCAL_BUILD_DISABLED_FLAGS`] off for good: later calls to
++/// [`FeatureFlag::set_enabled`], for example from a plan or experiment the server reports,
++/// cannot turn them back on.
++pub fn lock_local_build_disabled_flags() {
++    for flag in LOCAL_BUILD_DISABLED_FLAGS {
++        LOCKED_OFF[*flag as usize].store(true, Ordering::Relaxed);
++        FLAG_STATES[*flag as usize].store(false, Ordering::Relaxed);
++    }
++}
++
+ /// Removes every flag in [`LOCAL_BUILD_DISABLED_FLAGS`] from `flags`.
+ pub fn remove_local_build_disabled_flags(flags: &mut std::collections::HashSet<FeatureFlag>) {
+     for flag in LOCAL_BUILD_DISABLED_FLAGS {
+@@ -1233,6 +1247,16 @@ impl FeatureFlag {
+             .unwrap_or(false)
+     }
+ 
++    /// Whether this flag was switched off for good by [`lock_local_build_disabled_flags`].
++    pub fn is_locked_off(self) -> bool {
++        LOCKED_OFF[self as usize].load(Ordering::Relaxed)
++    }
++
++    /// The state a request to set this flag to `requested` results in.
++    fn allowed_state(self, requested: bool) -> bool {
++        requested && !self.is_locked_off()
++    }
++
+     #[allow(dead_code)]
+     pub fn set_enabled(self, enabled: bool) {
+         // Allow calling this in integration tests because we sometimes use it in the app
+@@ -1242,14 +1266,14 @@ impl FeatureFlag {
+                 "Tried to globally enable {self:?} in a test. Use FeatureFlag::{self:?}.override_enabled instead"
+             );
+         }
+-        FLAG_STATES[self as usize].store(enabled, Ordering::Relaxed);
++        FLAG_STATES[self as usize].store(self.allowed_state(enabled), Ordering::Relaxed);
+     }
+ 
+     /// Sets a user preference for this flag. User preferences take precedence
+     /// over the global feature flag state, and can be used to allow explicit opt-in
+     /// and explicit opt-out behavior.
+     pub fn set_user_preference(self, enabled: bool) {
+-        USER_PREFERENCE_MAP[self as usize].set(enabled);
++        USER_PREFERENCE_MAP[self as usize].set(self.allowed_state(enabled));
+     }
+ 
+     /// Sets a thread-local test override for this flag. The override lasts

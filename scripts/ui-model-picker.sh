@@ -2,7 +2,7 @@
 # Open a new agent conversation, open the model picker from the model chip in
 # the agent input, choose another model and send one prompt, taking a
 # screenshot after each step. Run through WARP_UI_SCRIPT of run-headless.sh.
-#   UI_PICKER_CHIP    x y of the model chip (default 1065 776, the chip in a
+#   UI_PICKER_CHIP    x y of the model chip (default 1177 776, the chip in a
 #                     1280x800 window)
 #   UI_PICKER_KEYS    keys pressed in the open picker to choose the model
 #                     (default "Down Return")
@@ -23,7 +23,7 @@ key ctrl+shift+Return
 sleep 1
 shot picker-0-input
 # shellcheck disable=SC2086
-click ${UI_PICKER_CHIP:-1065 776}
+click ${UI_PICKER_CHIP:-1177 776}
 sleep 1
 shot picker
 step=0
