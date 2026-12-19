@@ -21,6 +21,8 @@ struct Reply {
     chunks: Vec<Vec<u8>>,
     /// Keep the connection open without sending anything after the chunks.
     stall: bool,
+    /// A `Location` header to send.
+    location: Option<String>,
 }
 
 #[derive(Clone)]
@@ -61,11 +63,13 @@ async fn handle(State(state): State<ServerState>, headers: HeaderMap, body: Stri
     } else {
         Body::from_stream(chunks)
     };
-    Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::from_u16(reply.status).unwrap())
-        .header("content-type", "text/event-stream")
-        .body(body)
-        .unwrap()
+        .header("content-type", "text/event-stream");
+    if let Some(location) = reply.location {
+        response = response.header("location", location);
+    }
+    response.body(body).unwrap()
 }
 
 async fn serve(reply: Reply) -> TestServer {
@@ -102,6 +106,7 @@ fn ok(chunks: Vec<Vec<u8>>) -> Reply {
         status: 200,
         chunks,
         stall: false,
+        location: None,
     }
 }
 
@@ -345,6 +350,7 @@ async fn status_error(status: u16, body: &str) -> ProviderError {
         status,
         chunks: vec![body.as_bytes().to_vec()],
         stall: false,
+        location: None,
     })
     .await;
     let provider = OpenAiProvider::new(&config(&server.base_url, Some("k"))).unwrap();
@@ -477,6 +483,7 @@ async fn stalled_stream_ends_with_unavailable() {
         status: 200,
         chunks: vec![format!("data: {}\n\n", text_chunk("first")).into_bytes()],
         stall: true,
+        location: None,
     })
     .await;
     // After the first event the server goes quiet without closing the connection.
@@ -497,4 +504,68 @@ async fn stalled_stream_ends_with_unavailable() {
 #[test]
 fn the_default_idle_limit_is_120_seconds() {
     assert_eq!(DEFAULT_IDLE_TIMEOUT, Duration::from_secs(120));
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let target = serve(ok(vec![sse(&[text_chunk("elsewhere")])])).await;
+    let origin = serve(Reply {
+        status: 307,
+        chunks: Vec::new(),
+        stall: false,
+        location: Some(format!("{}/chat/completions", target.base_url)),
+    })
+    .await;
+    let provider = OpenAiProvider::new(&config(&origin.base_url, Some("k"))).unwrap();
+    match provider.stream(request()).await {
+        Err(ProviderError::Other(message)) => assert!(message.starts_with("307"), "{message}"),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    assert!(target.recorded.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stalled_error_body_does_not_hang_the_request() {
+    let server = serve(Reply {
+        status: 500,
+        chunks: vec![b"partial".to_vec()],
+        stall: true,
+        location: None,
+    })
+    .await;
+    let provider = OpenAiProvider::with_idle_timeout(
+        &config(&server.base_url, None),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), provider.stream(request()))
+        .await
+        .expect("the request must give up on its own");
+    assert!(matches!(result, Err(ProviderError::Unavailable(m)) if m.contains("500")));
+}
+
+#[tokio::test]
+async fn a_huge_error_body_is_read_only_in_part() {
+    let server = serve(Reply {
+        status: 418,
+        chunks: (0..64).map(|_| vec![b'x'; 64 * 1024]).collect(),
+        stall: false,
+        location: None,
+    })
+    .await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
+    match provider.stream(request()).await {
+        Err(ProviderError::Other(message)) => assert_eq!(message.len(), "418 I'm a teapot: ".len() + 300),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+#[tokio::test]
+async fn error_object_messages_are_cut_to_300_characters() {
+    let body = format!("data: {}\n\n", json!({"error": {"message": "é".repeat(1000)}}));
+    let got = events(ok(vec![body.into_bytes()])).await;
+    match &got[0] {
+        Err(ProviderError::Other(message)) => assert_eq!(message.chars().count(), 300),
+        other => panic!("{other:?}"),
+    }
 }

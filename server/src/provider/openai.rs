@@ -19,6 +19,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a response may stay silent before the stream is given up on.
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const ERROR_BODY_CHARS: usize = 300;
+/// Bytes of an error body that are read; enough for 300 characters of any width.
+const ERROR_BODY_BYTES: usize = ERROR_BODY_CHARS * 4;
 
 /// One configured OpenAI-compatible provider.
 pub struct OpenAiProvider {
@@ -54,6 +56,8 @@ impl OpenAiProvider {
     ) -> Result<Self, ConfigError> {
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            // A redirect would send the request to a host that is not a configured base URL.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| {
                 ConfigError::Invalid(format!(
@@ -150,6 +154,24 @@ fn mentions_context_limit(body: &str) -> bool {
         && (body.contains("length") || body.contains("window") || body.contains("token"))
 }
 
+/// The start of an error response body. Reading stops at a size cap, at the end of the
+/// body or when `limit` has passed, whichever comes first.
+async fn read_error_body(response: reqwest::Response, limit: Duration) -> String {
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    let read = async {
+        while body.len() < ERROR_BODY_BYTES {
+            match stream.next().await {
+                Some(Ok(bytes)) => body.extend_from_slice(&bytes),
+                _ => break,
+            }
+        }
+    };
+    // A timeout just means the body is used as far as it arrived.
+    let _ = tokio::time::timeout(limit, read).await;
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 #[async_trait]
 impl Provider for OpenAiProvider {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
@@ -174,7 +196,7 @@ impl Provider for OpenAiProvider {
         };
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
+            let body = read_error_body(response, self.idle_timeout).await;
             return Err(status_error(status, &body));
         }
         let state = StreamState {
@@ -276,7 +298,9 @@ impl StreamState {
             return;
         };
         if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-            self.fail(ProviderError::Other(error_message(error)));
+            self.fail(ProviderError::Other(
+                error_message(error).chars().take(ERROR_BODY_CHARS).collect(),
+            ));
             return;
         }
         let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
