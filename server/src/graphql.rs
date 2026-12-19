@@ -1,0 +1,88 @@
+//! Canned GraphQL answers. The terminal sends one named operation per request;
+//! the server answers the ones it can do harmlessly and leaves the rest to a 404.
+
+use serde_json::{json, Value};
+
+use crate::config::Config;
+
+const MODEL_CATEGORIES: [&str; 5] = ["agentMode", "planning", "coding", "cliAgent", "computerUseAgent"];
+
+/// The response body for `operation`, or `None` when the server does not answer it.
+///
+/// `GetUpdatedCloudObjects` and `GetWorkspacesMetadataForUser` are deliberately
+/// unanswered: a 200 would start the terminal's Drive sync, which this server does not serve.
+pub fn graphql_answer(config: &Config, operation: &str) -> Option<Value> {
+    match operation {
+        "GetConversationUsage" => Some(user_output(json!({"conversationUsage": []}))),
+        "GetRequestLimitInfo" => Some(request_limit_info()),
+        "GetAvailableHarnesses" => Some(user_output(json!({"availableHarnesses": {"harnesses": [
+            {"harness": "OZ", "displayName": "Warp", "enabled": true, "availableModels": []}]}}))),
+        "UserGithubInfo" => Some(json!({"data": {"userGithubInfo": {
+            "__typename": "GithubConnectedOutput", "username": null,
+            "installedRepos": [], "appInstallLink": ""}}})),
+        "GetReferralInfo" => Some(user_output(json!({"referrals": {
+            "referralCode": "", "numberClaimed": 0, "isReferred": false}}))),
+        "GetFeatureModelChoices" => Some(model_choices(config)),
+        _ => None,
+    }
+}
+
+fn user_output(user: Value) -> Value {
+    json!({"data": {"user": {"__typename": "UserOutput", "user": user}}})
+}
+
+// `isUnlimited: true` is read as "remaining == requestLimit", so the limit must be large.
+fn request_limit_info() -> Value {
+    user_output(json!({
+        "workspaces": [],
+        "requestLimitInfo": {
+            "isUnlimited": true, "nextRefreshTime": "2099-01-01T00:00:00Z", "requestLimit": 1000000,
+            "requestsUsedSinceLastRefresh": 0, "includedUsageCents": null,
+            "usageCentsUsedSinceLastRefresh": null, "requestLimitRefreshDuration": "MONTHLY",
+            "isUnlimitedVoice": true, "voiceRequestLimit": 1000000, "voiceRequestsUsedSinceLastRefresh": 0,
+            "isUnlimitedCodebaseIndices": true, "maxCodebaseIndices": 1000, "maxFilesPerRepo": 100000,
+            "embeddingGenerationBatchSize": 100},
+        "bonusGrants": []}))
+}
+
+fn model_choices(config: &Config) -> Value {
+    let choices: Vec<Value> = config
+        .providers
+        .iter()
+        .flat_map(|provider| {
+            provider.models.iter().map(move |model| {
+                let name = model.display_name.as_deref().unwrap_or(&model.id);
+                json!({
+                    "displayName": name,
+                    "baseModelName": name,
+                    "id": format!("{}/{}", provider.name, model.id),
+                    "reasoningLevel": null,
+                    "usageMetadata": {"creditMultiplier": null, "requestMultiplier": 1},
+                    "description": null,
+                    "disableReason": null,
+                    "visionSupported": model.vision,
+                    "spec": null,
+                    "provider": "UNKNOWN",
+                    "hostConfigs": [],
+                    "pricing": {"discountPercentage": null},
+                    "contextWindow": {"isConfigurable": false, "min": 0, "max": 0,
+                                      "default": model.context_window},
+                })
+            })
+        })
+        .collect();
+    let category = json!({
+        "defaultId": config.default_model,
+        "choices": choices,
+        "preferredCodexModelId": null,
+    });
+    let feature_model_choice: serde_json::Map<String, Value> = MODEL_CATEGORIES
+        .iter()
+        .map(|name| (name.to_string(), category.clone()))
+        .collect();
+    user_output(json!({"workspaces": [{"featureModelChoice": feature_model_choice}]}))
+}
+
+#[cfg(test)]
+#[path = "graphql_tests.rs"]
+mod tests;

@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 use warp_local_server::config::Config;
+use warp_local_server::http::{router, AppState, Providers};
 
 #[derive(Parser)]
 #[command(version, about = "Companion server for a patched Warp terminal")]
@@ -26,7 +28,8 @@ fn default_config_path() -> PathBuf {
     base.join("warp-local-server").join("config.toml")
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let args = Args::parse();
     let path = args.config.unwrap_or_else(default_config_path);
     let config = match Config::load(&path) {
@@ -53,5 +56,24 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
     tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
+    let listener = match tokio::net::TcpListener::bind(config.listen).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            tracing::error!("cannot bind {}: {err}", config.listen);
+            return ExitCode::from(1);
+        }
+    };
+    let app = router(AppState {
+        config: Arc::new(config),
+        providers: Arc::new(Providers),
+    });
+    match listener.local_addr() {
+        Ok(addr) => tracing::info!("listening on {addr}"),
+        Err(err) => tracing::warn!("listening, but the address is unknown: {err}"),
+    }
+    if let Err(err) = axum::serve(listener, app).await {
+        tracing::error!("server stopped: {err}");
+        return ExitCode::from(1);
+    }
     ExitCode::SUCCESS
 }
