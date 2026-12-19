@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sat, 19 Dec 2026 20:30:49 +0100
+Subject: [PATCH] Fetch the model list from the user's server and count LAN
+ connectivity as online
+
+In the login-free build with a configured server, ask the server for the
+model choices once at start. NetworkManager states 50, 60 and 70 now count
+as online, so a machine reaching only a LAN or localhost server still sends
+prompts.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ app/src/auth/auth_manager.rs                  |  9 +++++++++
+ .../team_workspace_settings.rs                |  2 +-
+ .../winit/linux/zbus/network_status.rs        | 19 ++++++++++++++-----
+ .../winit/linux/zbus/network_status_tests.rs  | 11 +++++++++++
+ 4 files changed, 35 insertions(+), 6 deletions(-)
+ create mode 100644 crates/warpui/src/windowing/winit/linux/zbus/network_status_tests.rs
+
+diff --git a/app/src/auth/auth_manager.rs b/app/src/auth/auth_manager.rs
+index 25caf3d..2c62f55 100644
+--- a/app/src/auth/auth_manager.rs
++++ b/app/src/auth/auth_manager.rs
+@@ -50,6 +50,8 @@ use crate::terminal::shared_session::manager::Manager as SharedSessionManager;
+ #[cfg(target_family = "wasm")]
+ use crate::uri::browser_url_handler::{parse_current_url, update_browser_url};
+ use crate::workspaces::team_tester::TeamTesterStatus;
++#[cfg(feature = "skip_login")]
++use crate::workspaces::user_workspaces::ResolvedTeamScope;
+ use crate::{
+     GlobalResourceHandlesProvider, TelemetryEvent, persistence, send_telemetry_sync_from_ctx,
+ };
+@@ -345,6 +347,13 @@ impl AuthManager {
+         AIRequestUsageModel::handle(ctx).update(ctx, |usage_model, ctx| {
+             usage_model.refresh_request_usage_async(ctx);
+         });
++        // Startup authentication runs before the model list is registered, so the fetch
++        // waits for the next turn of the event loop.
++        let _ = ctx.spawn(async {}, |_, (), ctx| {
++            LLMPreferences::handle(ctx).update(ctx, |prefs, ctx| {
++                prefs.refresh_available_models(&ResolvedTeamScope::teamless(), ctx);
++            });
++        });
+     }
+     /// Validates a startup API key without exposing it through shared auth state.
+     ///
+diff --git a/app/src/workspaces/user_workspaces/team_workspace_settings.rs b/app/src/workspaces/user_workspaces/team_workspace_settings.rs
+index d688e63..f4b77df 100644
+--- a/app/src/workspaces/user_workspaces/team_workspace_settings.rs
++++ b/app/src/workspaces/user_workspaces/team_workspace_settings.rs
+@@ -150,7 +150,7 @@ impl ResolvedTeamScope {
+         Self(scope.team_uid())
+     }
+ 
+-    #[cfg(feature = "agent_mode_evals")]
++    #[cfg(any(feature = "agent_mode_evals", feature = "skip_login"))]
+     pub(crate) fn teamless() -> Self {
+         Self(None)
+     }
+diff --git a/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs b/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
+index 9751473..cb46f5c 100644
+--- a/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
++++ b/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
+@@ -31,6 +31,15 @@ pub fn watch_network_status_changed(
+         .detach();
+ }
+ 
++/// Whether a `NetworkManager` state counts as online: `NM_STATE_CONNECTED_SITE` (50),
++/// `NM_STATE_CONNECTED_LOCAL` (60) or `NM_STATE_CONNECTED_GLOBAL` (70). Requiring full internet
++/// connectivity would make a machine that only reaches a server on its LAN or on localhost
++/// refuse every request. See
++/// https://developer-old.gnome.org/NetworkManager/stable/nm-dbus-types.html.
++fn is_connected(state: u32) -> bool {
++    state >= 50
++}
++
+ async fn watch_network_status_changed_internal(
+     event_proxy: EventLoopProxy<CustomEvent>,
+ ) -> zbus::Result<()> {
+@@ -39,11 +48,7 @@ async fn watch_network_status_changed_internal(
+     let mut state_changed_stream = network_manager_proxy.receive_state_changed().await?;
+     while let Some(msg) = state_changed_stream.next().await {
+         if let Ok(args) = msg.args() {
+-            // Only consider the internet as connected if it is equivalent to
+-            // `NM_STATE_CONNECTED_GLOBAL`, indicating there is "full network connectivity". See
+-            // https://developer-old.gnome.org/NetworkManager/stable/nm-dbus-types.html for more
+-            // information.
+-            if args.state == 70 {
++            if is_connected(args.state) {
+                 let _ = event_proxy.send_event(CustomEvent::InternetConnected);
+             } else {
+                 let _ = event_proxy.send_event(CustomEvent::InternetDisconnected);
+@@ -52,3 +57,7 @@ async fn watch_network_status_changed_internal(
+     }
+     Ok(())
+ }
++
++#[cfg(test)]
++#[path = "network_status_tests.rs"]
++mod tests;
+diff --git a/crates/warpui/src/windowing/winit/linux/zbus/network_status_tests.rs b/crates/warpui/src/windowing/winit/linux/zbus/network_status_tests.rs
+new file mode 100644
+index 0000000..22343bc
+--- /dev/null
++++ b/crates/warpui/src/windowing/winit/linux/zbus/network_status_tests.rs
+@@ -0,0 +1,11 @@
++use super::is_connected;
++
++#[test]
++fn connected_states() {
++    assert!(is_connected(70));
++    assert!(is_connected(60));
++    assert!(is_connected(50));
++    assert!(!is_connected(40));
++    assert!(!is_connected(20));
++    assert!(!is_connected(0));
++}

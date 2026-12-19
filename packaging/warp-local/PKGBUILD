@@ -109,6 +109,7 @@ check() {
     cargo test --frozen -p warp_server_client --features skip_login auth::
     cargo test --frozen -p warp_features
     cargo test --frozen -p warp_server_auth --features skip_login
+    cargo test --frozen -p warpui connected_states
 }
 
 package() {

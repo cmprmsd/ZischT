@@ -52,13 +52,36 @@ token:
 answer a 404 the client keeps polling at that pace and logged 123 lines in
 two minutes; there is no retry storm.
 
+## Observed with patch 0008 against the companion server
+
+Build with patches 0001-0008 (`skip_login`), companion server with a
+two-model scripted configuration, `scripts/e2e-agent.sh` (headless terminal,
+one agent prompt, about 60 s). Handled GraphQL operations are not logged by
+the server, so the operations were counted from the requests the server
+read, by running it under `strace -f -e trace=recvfrom,read` (the request
+line `POST /graphql/v2?op=<Name>`).
+
+| Count | Request | Belongs to |
+|---|---|---|
+| 1 | `POST /graphql/v2` `GetFeatureModelChoices` | Model list, once per start (`start_local_session`, patch 0008) |
+| 4 | `GetRequestLimitInfo` | Request quota |
+| 4 | `GetUpdatedCloudObjects` | Drive catch-up poll |
+| 4 | `GetWorkspacesMetadataForUser` | Workspace metadata poll |
+| 2 | `GetConversationUsage`, `UserGithubInfo` (each) | Usage display, GitHub link |
+| 1 | `GetAvailableHarnesses`, `GetReferralInfo` (each) | Harness list, referrals |
+
+The server log without strace shows no `unhandled ... GetFeatureModelChoices`
+and the terminal log has no `Failed to fetch LLMs from server`; the
+agent exchange of `e2e-agent.sh` still passes. The model request is sent
+one event-loop turn after startup authentication, because the model list
+is registered after that point.
+
 ## Still not seen, and why
 
 | Missing | Reason |
 |---|---|
 | `GetUser` | By design: the login-free build has no user to fetch. |
 | Drive websocket (`get_warp_drive_updates`) | `app/src/server/cloud_objects/listener.rs` opens it only once the user has at least one non-welcome Drive object or a team. With a stub that stores nothing it never opens. |
-| Model list (`GetFeatureModelChoices`) | No live caller in this build; the server plan adds a one-line client patch (see the plan). |
 | `/ai/multi-agent` | Needs a prompt. |
 
 ## Known from the source, not yet exercised
