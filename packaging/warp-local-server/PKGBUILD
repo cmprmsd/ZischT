@@ -1,0 +1,64 @@
+# Companion server for the warp-local terminal: speaks the terminal's wire
+# protocol and runs the agent on OpenAI-compatible providers.
+#
+# Build with scripts/make-server-package.sh, which copies server/ from the
+# repository next to this file first, as a tar archive (makepkg extracts it
+# to $srcdir/server).
+
+pkgname=warp-local-server
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Companion server for warp-local: runs the Warp agent on OpenAI-compatible providers"
+arch=('x86_64')
+url='https://github.com/warpdotdev/warp'
+# It links the terminal's multi-agent protocol crate (warp-proto-apis), whose
+# LICENSE.md and Cargo.toml say AGPL-3.0-only.
+license=('AGPL-3.0-only')
+depends=('glibc' 'gcc-libs')
+makedepends=('rustup' 'git' 'cmake' 'pkgconf' 'protobuf')
+options=('!lto' '!debug')
+
+source=('server-src.tar' 'warp-local-server.service')
+sha256sums=('SKIP' 'SKIP')
+
+_cargo_env() {
+    export CARGO_HOME="${CARGO_HOME:-${srcdir}/cargo-home}"
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    export CARGO_PROFILE_RELEASE_DEBUG=0
+    export RUSTFLAGS="-C symbol-mangling-version=v0 --remap-path-prefix=${srcdir}=/build"
+}
+
+prepare() {
+    cd "${srcdir}/server"
+    _cargo_env
+    # The toolchain version is pinned by rust-toolchain.toml.
+    rustup toolchain install
+    cargo fetch --locked
+}
+
+build() {
+    cd "${srcdir}/server"
+    _cargo_env
+    cargo build --release --frozen
+}
+
+check() {
+    cd "${srcdir}/server"
+    _cargo_env
+    cargo test --locked
+}
+
+package() {
+    cd "${srcdir}/server"
+
+    install -Dm755 "${srcdir}/target/release/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
+    install -Dm644 "${srcdir}/${pkgname}.service" \
+        "${pkgdir}/usr/lib/systemd/user/${pkgname}.service"
+
+    install -Dm644 config.example.toml "${pkgdir}/usr/share/doc/${pkgname}/config.example.toml"
+    # The built-in prompt, for copying into a prompts_dir and editing.
+    install -Dm644 prompts/system.md "${pkgdir}/usr/share/doc/${pkgname}/system.md"
+
+    # The AGPL text, staged next to the sources by scripts/make-server-package.sh.
+    install -Dm644 LICENSE-AGPL "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE-AGPL"
+}

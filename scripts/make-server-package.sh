@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the warp-local-server Arch package. Run inside the container (or on an
+# Arch machine): archives server/ next to the PKGBUILD and runs makepkg. The
+# package lands in packaging/warp-local-server/.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+pkgdir="$root/packaging/warp-local-server"
+
+# The sources only (no build output), plus the AGPL text for the package.
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/server"
+tar -C "$root/server" --exclude=./target -cf - . | tar -C "$stage/server" -xf -
+cp "$root/upstream/LICENSE-AGPL" "$stage/server/LICENSE-AGPL"
+tar -C "$stage" -cf "$pkgdir/server-src.tar" server
+
+cd "$pkgdir"
+makepkg -f --noconfirm "$@"

@@ -16,7 +16,12 @@ kind = "openai"                               # "openai" (default) or "scripted"
 base_url = "https://api.melious.ai/v1"
 api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key (or use `api_key`).
 
-# Replace these placeholder model ids with ids your Melious account offers.
+# Replace these placeholder model ids with ids your Melious account offers
+# (see docs/server.md: they come from the provider's /v1/models endpoint).
+#
+# A model id or display name containing "auto" is treated by the terminal as an
+# automatic-model entry: it is listed first and gets a different icon. Avoid
+# that word in names unless that is what you want.
 [[providers.models]]
 id = "model-one"
 display_name = "Model One"

@@ -1,0 +1,15 @@
+[Unit]
+Description=Companion server for the warp-local terminal
+Documentation=file:///usr/share/doc/warp-local-server/config.example.toml
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/warp-local-server
+# Provider keys, for example MELIOUS_API_KEY=... (the file is optional).
+EnvironmentFile=-%h/.config/warp-local-server/env
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
