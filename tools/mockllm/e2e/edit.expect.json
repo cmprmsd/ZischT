@@ -1,0 +1,43 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=edit_files( |$)",
+    "agent_request .*inputs=tool_call_result:apply_file_diffs( |$)",
+    "agent_finished .*reason=done .*tool_calls=read_files( |$)",
+    "agent_request .*inputs=tool_call_result:read_files( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "requests": 3,
+  "request": [
+    {
+      "n": 2,
+      "last_role": "tool",
+      "contains": [
+        "Updated files:",
+        "- /tmp/warp-home/proof.txt",
+        "- /tmp/warp-home/lines.txt"
+      ]
+    },
+    {
+      "n": 3,
+      "last_role": "tool",
+      "contains": [
+        "/tmp/warp-home/lines.txt (lines 2-3)\n2|two\n3|three"
+      ],
+      "excludes": [
+        "1|one",
+        "4|four"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "/tmp/warp-home/proof.txt",
+      "content": "proof"
+    }
+  ],
+  "show": [
+    2,
+    3
+  ]
+}

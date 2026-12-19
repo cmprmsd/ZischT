@@ -1,0 +1,4 @@
+[
+  {"text": "Searching.", "tool_calls": [{"name": "find_files", "arguments": {"patterns": ["*.conf"], "search_dir": "/etc/fonts"}}]},
+  {"text": "Done."}
+]

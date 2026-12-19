@@ -1,0 +1,17 @@
+# Companion server config for the end-to-end checks: one OpenAI-compatible
+# provider, the mock in tools/mockllm on 127.0.0.1:8899 (no key needed).
+listen = "127.0.0.1:8787"
+default_model = "mock/alpha"
+
+[[providers]]
+name = "mock"
+kind = "openai"
+base_url = "http://127.0.0.1:8899/v1"
+
+[[providers.models]]
+id = "alpha"
+display_name = "Mock Alpha"
+
+[[providers.models]]
+id = "beta"
+display_name = "Mock Beta"

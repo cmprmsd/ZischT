@@ -1,0 +1,21 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=grep( |$)",
+    "agent_request .*inputs=tool_call_result:grep( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "requests": 2,
+  "request": [
+    {
+      "n": 2,
+      "last_role": "tool",
+      "matches": [
+        "(^|\\n)/etc/passwd: [0-9]+(, [0-9]+)*($|\\n)"
+      ]
+    }
+  ],
+  "show": [
+    2
+  ]
+}

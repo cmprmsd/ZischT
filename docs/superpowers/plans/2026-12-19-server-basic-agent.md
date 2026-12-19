@@ -18,8 +18,19 @@ Read before Tasks 5-8; details and log lines in notes §1, §4 and §8 (U2, U4, 
 - **U2:** rejecting a command sends nothing; the next prompt sends `user_query` alone while the history keeps the tool call without a result. Task 5's `dangling_tool_call_gets_a_synthetic_result` is required as planned.
 - **U4:** no unhandled operation during a conversation; the terminal only adds `GetRequestLimitInfo` (already answered) after each response.
 - **U7:** a trailing slash on the server address is not trimmed (`//ai/multi-agent`); the server's slash collapsing must stay.
-- **Echoes:** without a server echo the terminal still shows the user's prompt (as `/agent <query>`) and the reply, tool block and follow-up render. Echoes are needed for the history the next request carries, not for the display.
+- **Echoes:** without a server echo the terminal still shows the user's prompt (as `/agent <query>`) and the reply, tool block and follow-up render, so echoes are not needed for the display. That they matter for the history the next request carries was an inference when this was written. It was observed in Task 5's run: without echoes the second request had `messages=2` (Task 4), and once the server echoed the inputs it had `messages=3`, the third being the echoed user query.
 - **Server log colours:** the log has ANSI colour codes even when written to a file, unless `NO_COLOR=1` is set; `e2e-agent.sh` sets it.
+
+## Findings from the OpenAI-compatible end-to-end runs (Task 10)
+
+Run with `scripts/in-container.sh scripts/e2e-openai.sh all`; details in notes §5.1 (U1), §5.2, §5.3, §5.5 and §8 (U4).
+
+- **Approvals:** the run-command block runs on `Return` (Task 4). The edit block (title is the `summary`, one tab per file) accepts on `Return` too: its hints are Accept `↵`, Refine `Ctrl C`, Edit `Ctrl Shift E`. `read_files`, `grep`, `find_files` and `wait_for_command` run without asking (the `find_files` block shows "Always allow file access for coding tasks" ticked). An `edit_files` that only creates an existing file is not shown for approval; it fails at once.
+- **Model picker:** clicking the model chip in the agent input (it shows the default model's display name, "Mock Alpha") opens the `/MODEL` panel listing both display names; `Down` then `Return` chooses the second, the chip then shows "Mock Beta", and the next request carries `model=mock/beta` (the provider got `beta`). The picker choice reaches the server, so no `default_model` workaround is needed.
+- **U1:** a root-task wait on a long command works with a clean UI (running dot, "Waiting for command to exit...", no extra block). The snapshot output contains the terminal's `<|cursor|>` marker.
+- **read_files range:** sending the inclusive `end_line` as `end + 1` is right; lines 2-3 came back as exactly those two lines.
+- **find_files:** in a directory tree with unreadable subdirectories the terminal returns an error with find's stderr and no paths.
+- **Provider down:** the block shows "Could not reach mock: error sending request" once, followed by the terminal's own "The LLM is currently unavailable."; one `agent_request`, no re-send.
 
 ## Global Constraints
 
@@ -71,9 +82,13 @@ server/
   tests/                         integration tests (one file per task that needs HTTP)
 tools/mockllm/mockllm.py         scripted OpenAI-compatible provider for end-to-end checks
 tools/mockllm/test_mockllm.py
+tools/mockllm/check_e2e.py       pass conditions of an end-to-end run (server log, mock log, files)
+tools/mockllm/e2e/               mock server config, per-scenario mock scripts and expectations
 scripts/build-server.sh          cargo build/test of server/ in the container
 scripts/e2e-agent.sh             terminal + server + mock provider, headless
+scripts/e2e-openai.sh            the end-to-end scenarios on the OpenAI-compatible path
 scripts/ui-agent-prompt.sh       xdotool steps: agent mode, prompt, approve
+scripts/ui-model-picker.sh       xdotool steps: open the model picker, choose, prompt
 packaging/warp-local-server/     PKGBUILD, systemd user unit
 docs/server.md                   setup and configuration
 ```

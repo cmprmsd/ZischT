@@ -1,0 +1,24 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=find_files( |$)",
+    "agent_request .*inputs=tool_call_result:file_glob_v2( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "requests": 2,
+  "request": [
+    {
+      "n": 2,
+      "last_role": "tool",
+      "contains": [
+        "/etc/fonts/fonts.conf"
+      ],
+      "excludes": [
+        "Error:"
+      ]
+    }
+  ],
+  "show": [
+    2
+  ]
+}

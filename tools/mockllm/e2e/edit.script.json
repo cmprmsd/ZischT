@@ -1,0 +1,11 @@
+[
+  {"text": "Creating files.", "tool_calls": [{"name": "edit_files", "arguments": {
+    "summary": "Create proof.txt and lines.txt",
+    "new_files": [
+      {"path": "/tmp/warp-home/proof.txt", "content": "proof"},
+      {"path": "/tmp/warp-home/lines.txt", "content": "one\ntwo\nthree\nfour\nfive\n"}
+    ]}}]},
+  {"text": "Reading lines 2-3.", "tool_calls": [{"name": "read_files", "arguments": {
+    "files": [{"path": "/tmp/warp-home/lines.txt", "start_line": 2, "end_line": 3}]}}]},
+  {"text": "Done."}
+]

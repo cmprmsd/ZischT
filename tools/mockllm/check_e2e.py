@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Checks an end-to-end run against an expectations file.
+
+Usage: check_e2e.py <expect.json> --server-log <path> --mock-log <path>
+
+The expectations file is a JSON object; every key is optional:
+
+  "server_log":        regexes that must match server.log lines in this order,
+                       each on a line after the previous match
+  "server_log_counts": {regex: n}, the exact number of matching lines
+  "requests":          the exact number of requests the mock received
+  "request":           list of checks on one logged mock request:
+                       {"n": 2, "model": "beta", "last_role": "tool",
+                        "contains": [text...], "excludes": [text...],
+                        "matches": [regex...], "contains_file": [path...]},
+                       applied to last_content; contains_file means the
+                       file's content (without its final newline) as read
+                       here, numbered as read_files renders it
+  "files":             list of {"path": ..., "content": ...}: the file exists
+                       with exactly this content
+  "show":              mock request numbers whose last message is printed,
+                       for recording what the model was given
+
+Prints one line per check and exits 1 if any failed.
+"""
+import argparse
+import json
+import re
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("expect")
+    parser.add_argument("--server-log", required=True)
+    parser.add_argument("--mock-log", required=True)
+    args = parser.parse_args()
+
+    with open(args.expect) as f:
+        expect = json.load(f)
+    with open(args.server_log, errors="replace") as f:
+        server_lines = f.read().splitlines()
+    try:
+        with open(args.mock_log) as f:
+            requests = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        requests = []
+    by_number = {request["n"]: request for request in requests}
+
+    failures = []
+
+    def check(ok, description):
+        print(("ok    " if ok else "FAIL  ") + description)
+        if not ok:
+            failures.append(description)
+
+    line = 0
+    for pattern in expect.get("server_log", []):
+        regex = re.compile(pattern)
+        found = next((i for i in range(line, len(server_lines)) if regex.search(server_lines[i])), None)
+        check(found is not None, f"server.log matches {pattern!r} after line {line}")
+        if found is None:
+            break
+        line = found + 1
+
+    for pattern, count in expect.get("server_log_counts", {}).items():
+        regex = re.compile(pattern)
+        actual = sum(1 for text in server_lines if regex.search(text))
+        check(actual == count, f"server.log has {count} line(s) matching {pattern!r} (found {actual})")
+
+    if "requests" in expect:
+        check(len(requests) == expect["requests"],
+              f"mock received {expect['requests']} request(s) (found {len(requests)})")
+
+    for spec in expect.get("request", []):
+        number = spec["n"]
+        request = by_number.get(number)
+        if request is None:
+            check(False, f"mock request {number} exists")
+            continue
+        content = request.get("last_content") or ""
+        if "model" in spec:
+            check(request.get("model") == spec["model"],
+                  f"request {number} model is {spec['model']!r} (found {request.get('model')!r})")
+        if "last_role" in spec:
+            check(request.get("last_role") == spec["last_role"],
+                  f"request {number} last message role is {spec['last_role']!r} "
+                  f"(found {request.get('last_role')!r})")
+        for text in spec.get("contains", []):
+            check(text in content, f"request {number} last message contains {text!r}")
+        for text in spec.get("excludes", []):
+            check(text not in content, f"request {number} last message does not contain {text!r}")
+        for path in spec.get("contains_file", []):
+            try:
+                with open(path) as f:
+                    lines = f.read().rstrip("\n").split("\n")
+            except OSError as err:
+                check(False, f"{path} is readable ({err})")
+                continue
+            numbered = "\n".join(f"{i}|{line}" for i, line in enumerate(lines, 1))
+            check(numbered in content, f"request {number} last message holds {path} as numbered lines")
+        for pattern in spec.get("matches", []):
+            check(re.search(pattern, content) is not None,
+                  f"request {number} last message matches {pattern!r}")
+
+    for spec in expect.get("files", []):
+        try:
+            with open(spec["path"]) as f:
+                actual = f.read()
+        except OSError as err:
+            check(False, f"{spec['path']} is readable ({err})")
+            continue
+        check(actual == spec["content"],
+              f"{spec['path']} holds {spec['content']!r} (found {actual!r})")
+
+    for number in expect.get("show", []):
+        request = by_number.get(number, {})
+        print(f"== request {number} last message ({request.get('last_role')}):")
+        print(request.get("last_content"))
+
+    if failures:
+        print(f"check_e2e: {len(failures)} check(s) failed", file=sys.stderr)
+        return 1
+    print("check_e2e: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

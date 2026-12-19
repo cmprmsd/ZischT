@@ -47,7 +47,7 @@ U7, observed 2026-12-19 (patched build 0001-0007, `scripts/e2e-agent.sh` with `W
 "POST //ai/multi-agent HTTP
 ```
 
-Because the server collapses repeated slashes before routing, the whole conversation still worked (both `agent_request` lines logged, `e2e-agent: ok`). The server must keep that normalisation.
+In that same run, because the server collapses repeated slashes before routing, the whole conversation still worked (both `agent_request` lines logged, `e2e-agent: ok`). The server must keep that normalisation. (That run's strace log, `build/server-strace.log`, was later overwritten by another experiment; the lines above and the Task 4 report are the remaining record.)
 
 **Method and body.** `lib.rs:71-75`: `.post(url).proto(request)`. `crates/http_client/src/lib.rs:517-532`:
 
@@ -406,6 +406,8 @@ A reasonable server policy: on a snapshot result, either let the model decide (e
 
 UNKNOWN: Warp's own server handles long-running commands by starting a "CLI subagent" subtask (`Subagent{ cli{ command_id } }`, `task.proto:934-950`; the client comment at `action_model.rs:1434-1436` says "the server can only spawn one CLI subagent"). The executor for `read_shell_command_output` looks the block up by id and has no dependency on a subtask (`shell_command.rs:478-552`), and the tool is declared for the main agent (`impl.rs:248`), so issuing it on the **root** task should work functionally. What is not settled by reading is how the block UI looks without the CLI-subagent subtask (the "agent is monitoring" indicator and the take-over controls). Experiment: answer a snapshot with a root-task `read_shell_command_output{ on_completion }` for `sleep 5; echo done` and check the block UI and the returned result.
 
+U1, observed 2026-12-19 (patched build 0001-0008, Task 10 run `scripts/e2e-openai.sh wait`: OpenAI-compatible mock provider, `run_shell_command` `sleep 5; echo late` approved with Return, then the model's `wait_for_command` with the `command_id` from the snapshot, which the server sends as root-task `read_shell_command_output{ on_completion }`): **it works and the UI is clean.** The terminal sent the snapshot result about two seconds into the command, the server issued the wait, and about 3.2 s later the terminal sent `read_shell_command_output` with `command_finished` (exit code 0, output `late`); the follow-up reply then rendered normally. The wait needed no approval and got no block of its own. While waiting, the command block shows a running dot instead of the check mark, the agent text above the input reads "Waiting for it." (the model's text), the status line above the input says "Waiting for command to exit..." with three key chips (`Ctrl Shift I`, `Ctrl Shift J`, `Ctrl C`), and the input placeholder is "Steer the running agent" (screenshot `build/e2e-openai/wait/agent-3-approved-1.png`, git-ignored). Afterwards the block shows a check mark like any finished command. The snapshot's output carried the terminal's cursor marker: the model was given `Output so far:\n\n<|cursor|>` (`CURSOR_MARKER`, `app/src/terminal/model/block/interaction_mode.rs:564`, inserted on purpose where the cursor sits).
+
 ### 5.2 Read files
 
 Call: `Message.ToolCall.ReadFiles` (`task.proto:730-737`), `read_files = 5`, `ToolType.READ_FILES = 2`.
@@ -417,6 +419,8 @@ Result: `ReadFilesResult` (`task.proto:1521-1544`). This client always answers w
 - `AnyFilesSuccess{ files[]: AnyFileContent, failed_reads[]: FailedRead{ path, message } }`; `AnyFileContent` is `text_content: FileContent{ file_path, content, line_range }` or `binary_content: BinaryFileContent{ file_path, data }` (`file_content.proto:19-37`).
 - `error = 2`: `Error{ message }` (no file could be read).
 - cancelled: no result.
+
+Range end, observed 2026-12-19 (Task 10 run `scripts/e2e-openai.sh edit`): the range above is not inclusive at the client. The server sends the model's inclusive `end_line` as `end + 1`; for `start_line 2, end_line 3` of a file whose lines are `one`..`five` (wire range `{2, 4}`), the model received exactly `lines.txt (lines 2-3)`, `2|two`, `3|three`, without lines 1 and 4. So the client reads `start..end` with an exclusive end, as its reader code says.
 
 ### 5.3 Edit files
 
@@ -436,6 +440,8 @@ Result: `ApplyFileDiffsResult` (`task.proto:1559-1584`):
 - `error = 2`: `Error{ message }` (the diff could not be applied; `action_result/convert.rs:437-445`).
 - cancelled/rejected: no result.
 
+Creating a file that already exists, observed 2026-12-19 (Task 10 run `scripts/e2e-openai.sh overwrite`; the server sends `new_files` with `allow_overwrite = false`): the first `edit_files` creating `exists.txt` (content `first`) was shown as a diff and accepted with Return. The second, creating the same path with `second`, was **not shown for approval**: the terminal failed it at once (the block reads "Create exists.txt again" with a cancelled icon) and returned `error{ message }`, which the model received as `Error: Could not create /tmp/warp-home/exists.txt because it already exists.` The file kept `first`.
+
 UNKNOWN: the exact matching rules for `search` (whitespace tolerance, multiple matches, line-number prefixes). They live in `crates/ai/src/diff_validation` and `app/src/ai/blocklist/action_model/execute/request_file_edits*`; read those before writing the tool description in the prompt.
 
 ### 5.4 Grep
@@ -453,6 +459,8 @@ The result has **no line text**. The model learns which files and line numbers m
 Call: `Message.ToolCall.FileGlobV2` (`task.proto:850-862`), `file_glob_v2 = 15`, `ToolType.FILE_GLOB_V2 = 12`: `patterns[] = 1` ("Supports ?, *, []"), `search_dir = 2`, `max_matches = 3`, `max_depth = 4`, `min_depth = 5`. This client reads only `patterns` and `search_dir` (`action/convert.rs:201-211`); the three limits are dropped.
 
 Result: `FileGlobV2Result` (`task.proto:1650-1670`): `success{ matched_files[]: FileGlobMatch{ file_path }, warnings }` or `error{ message }`; cancelled: no result.
+
+A directory with unreadable subdirectories fails the whole search, observed 2026-12-19 (Task 10 discovery run of `find_files` for `*.conf` in `/etc` inside the build container): `find` reported "Permission denied" for eight directories and exited non-zero (the same search as that user lists 55 files on stdout), and the terminal returned `error{ message }` holding only find's stderr, so the model got the permission errors and no paths; the block shows a red cross. The client keeps the matches only when the `FileGlobV2Warnings` feature flag is on (`app/src/ai/blocklist/action_model/execute/file_glob.rs:302-318`), which it is not in this build. Inside a git repository the client uses `git ls-files` instead and is not affected. The Task 10 check therefore searches `/etc/fonts`.
 
 The older `FileGlob` (`file_glob = 10`, deprecated, `task.proto:842-847`; result `matched_files` as one string) is also supported. Use V2.
 
@@ -624,23 +632,32 @@ Safe policy for any operation the server does not know: HTTP 404 (what the clien
 
 UNKNOWN: which further GraphQL operations fire during agent use (for example conversation title generation, conversation persistence, codebase-index sync). The audit only covered idle start plus typing one command. Experiment: run one agent conversation against the logging stub and diff the operation names; anything new that is answered 404 and logs only is fine.
 
-U4, observed 2026-12-19 (companion server, scripted provider, one prompt, one approved command, follow-up reply, then 30 s more observation; and one run with a rejected command and a second prompt): **no operation was logged as `unhandled` during or after the conversation.** The only `unhandled` lines are the start-up pollers and their retries, all before the first prompt (here 18:40:42-18:40:57, prompt at 18:41:05):
+U4, observed 2026-12-19 in the Task 4 runs (companion server, scripted provider): **no operation was logged as `unhandled` during or after a conversation.** What each run showed, as far as the Task 4 report records it:
 
-```
-WARN ... unhandled method=POST path=/graphql/v2 operation=GetUpdatedCloudObjects
-WARN ... unhandled method=POST path=/graphql/v2 operation=GetWorkspacesMetadataForUser
-```
+- *The 30-second run* (one prompt, one approved command, follow-up reply, then 30 s more observation through an experiment-only UI wrapper): nothing logged as `unhandled` during the conversation or in the 30 s after it. The report does not give this run's timestamps, nor whether it is the same run as the trailing-slash run below.
+- *A run the report does not identify* is the source of this sample: the only `unhandled` lines were the start-up pollers and their retries, all before the first prompt (18:40:42-18:40:57, prompt at 18:41:05). It is neither the rejection run (prompts at 18:39:57 and 18:40:05) nor the final gate run (prompt at 18:46:45).
 
-(four each: first try plus three retries, then "Retries exhausted" in the terminal's log). The full request sequence the server read in that run, in order:
+  ```
+  WARN ... unhandled method=POST path=/graphql/v2 operation=GetUpdatedCloudObjects
+  WARN ... unhandled method=POST path=/graphql/v2 operation=GetWorkspacesMetadataForUser
+  ```
 
-```
-GetRequestLimitInfo, GetAvailableHarnesses, GetReferralInfo, UserGithubInfo,
-GetConversationUsage x2, GetRequestLimitInfo, UserGithubInfo,            (start-up, all answered)
-GetUpdatedCloudObjects x4, GetWorkspacesMetadataForUser x4,              (start-up pollers, 404)
-//ai/multi-agent, GetRequestLimitInfo, //ai/multi-agent, GetRequestLimitInfo
-```
+  (four each: first try plus three retries, then "Retries exhausted" in the terminal's log).
+- *The trailing-slash run of section 1 (U7)*, with the server under strace: the only Task 4 run whose raw request lines were recorded; its agent requests carry the doubled slash because of the slash in the server address. The sequence the server read, in order:
+
+  ```
+  GetRequestLimitInfo, GetAvailableHarnesses, GetReferralInfo, UserGithubInfo,
+  GetConversationUsage x2, GetRequestLimitInfo, UserGithubInfo,            (start-up, all answered)
+  GetUpdatedCloudObjects x4, GetWorkspacesMetadataForUser x4,              (start-up pollers, 404)
+  //ai/multi-agent, GetRequestLimitInfo, //ai/multi-agent, GetRequestLimitInfo
+  ```
+
+- *The rejection run (U2)*: the report records its agent lines only (section 4), not its `unhandled` lines.
+- *The final gate run* (prompt at 18:46:45): the `unhandled` lines were the start-up pollers only, four of each, 18:46:21-18:46:36.
 
 So during agent use the terminal adds only `GetRequestLimitInfo` after each response, which the server answers; no title generation, persistence or passive-suggestion request was sent. This matches the addendum's point 5. Not exercised: thumbs up/down, the conversation list, long sessions.
+
+Confirmed 2026-12-19 in the Task 10 runs (patched build 0001-0008, OpenAI-compatible provider path with `tools/mockllm`, `scripts/e2e-openai.sh`, scenarios core, read, find, grep, edit, overwrite, wait, picker, down): in every run's `server.log` the `unhandled` lines are only `GetUpdatedCloudObjects` and `GetWorkspacesMetadataForUser`, all before the first `agent_request`; opening the model picker and choosing a model added none.
 
 ## 9. GraphQL transport
 
@@ -738,7 +755,7 @@ Ordered by how likely they are to cost a day.
 
 | # | Question | Experiment |
 |---|---|---|
-| U1 | Does root-task `read_shell_command_output{on_completion}` give a clean UI for a long command without a CLI subagent task? | `sleep 5; echo done`, answer the snapshot with that tool call |
+| U1 | Does root-task `read_shell_command_output{on_completion}` give a clean UI for a long command without a CLI subagent task? | **Settled 2026-12-19 (section 5.1):** yes; the block shows a running dot and "Waiting for command to exit...", no approval, no extra block, the result holds the final output |
 | U2 | Exact request after rejecting a tool call (expected: none until the next prompt, then results + query together) | **Settled 2026-12-19 (section 4):** no request on reject; next prompt sends `user_query` only, the rejected call has no result |
 | U3 | Is a missing JSON key for a nullable GraphQL field an error? | section 9 |
 | U4 | Which extra GraphQL/REST calls occur during an agent conversation | **Settled 2026-12-19 (section 8):** only `GetRequestLimitInfo` after each response; nothing unhandled |

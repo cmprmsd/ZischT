@@ -1,0 +1,4 @@
+[
+  {"text": "Searching.", "tool_calls": [{"name": "grep", "arguments": {"queries": ["root"], "path": "/etc/passwd"}}]},
+  {"text": "Done."}
+]

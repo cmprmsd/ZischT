@@ -1,0 +1,4 @@
+[
+  {"text": "Reading.", "tool_calls": [{"name": "read_files", "arguments": {"files": [{"path": "/etc/hostname"}]}}]},
+  {"text": "Done."}
+]

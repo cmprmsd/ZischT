@@ -1,0 +1,8 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=llm_unavailable( |$)"
+  ],
+  "server_log_counts": {"agent_request ": 1, "agent_finished ": 1},
+  "requests": 0
+}

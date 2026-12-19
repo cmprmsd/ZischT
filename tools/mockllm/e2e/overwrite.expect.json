@@ -1,0 +1,37 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=edit_files( |$)",
+    "agent_request .*inputs=tool_call_result:apply_file_diffs( |$)",
+    "agent_finished .*reason=done .*tool_calls=edit_files( |$)",
+    "agent_request .*inputs=tool_call_result:apply_file_diffs( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "requests": 3,
+  "request": [
+    {
+      "n": 2,
+      "last_role": "tool",
+      "contains": [
+        "- /tmp/warp-home/exists.txt"
+      ]
+    },
+    {
+      "n": 3,
+      "last_role": "tool",
+      "contains": [
+        "Error: Could not create /tmp/warp-home/exists.txt because it already exists."
+      ]
+    }
+  ],
+  "show": [
+    2,
+    3
+  ],
+  "files": [
+    {
+      "path": "/tmp/warp-home/exists.txt",
+      "content": "first"
+    }
+  ]
+}

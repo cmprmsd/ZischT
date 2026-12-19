@@ -1,0 +1,7 @@
+[
+  {"text": "Running a slow command.", "tool_calls": [{"name": "run_shell_command", "arguments": {
+    "command": "sleep 5; echo late", "is_read_only": true, "is_risky": false}}]},
+  {"text": "Waiting for it.", "tool_calls": [{"name": "wait_for_command", "arguments": {
+    "command_id": "{{command_id}}"}}]},
+  {"text": "Done."}
+]

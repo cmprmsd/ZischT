@@ -1,0 +1,10 @@
+{
+  "server_log": [
+    "agent_request .*model=mock/beta .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "requests": 1,
+  "request": [
+    {"n": 1, "model": "beta", "last_role": "user", "contains": ["which model is this"]}
+  ]
+}

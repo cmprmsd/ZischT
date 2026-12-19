@@ -1,0 +1,6 @@
+[
+  {"text": "Running the proof command.",
+   "tool_calls": [{"name": "run_shell_command",
+                   "arguments": {"command": "echo warp-local-proof", "is_read_only": true, "is_risky": false}}]},
+  {"text": "Done."}
+]
