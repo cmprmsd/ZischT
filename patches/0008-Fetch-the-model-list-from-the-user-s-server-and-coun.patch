@@ -59,15 +59,15 @@ index d688e63..f4b77df 100644
          Self(None)
      }
 diff --git a/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs b/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
-index 9751473..cb46f5c 100644
+index 9751473..3848445 100644
 --- a/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
 +++ b/crates/warpui/src/windowing/winit/linux/zbus/network_status.rs
 @@ -31,6 +31,15 @@ pub fn watch_network_status_changed(
          .detach();
  }
  
-+/// Whether a `NetworkManager` state counts as online: `NM_STATE_CONNECTED_SITE` (50),
-+/// `NM_STATE_CONNECTED_LOCAL` (60) or `NM_STATE_CONNECTED_GLOBAL` (70). Requiring full internet
++/// Whether a `NetworkManager` state counts as online: `NM_STATE_CONNECTED_LOCAL` (50),
++/// `NM_STATE_CONNECTED_SITE` (60) or `NM_STATE_CONNECTED_GLOBAL` (70). Requiring full internet
 +/// connectivity would make a machine that only reaches a server on its LAN or on localhost
 +/// refuse every request. See
 +/// https://developer-old.gnome.org/NetworkManager/stable/nm-dbus-types.html.
