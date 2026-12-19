@@ -1176,7 +1176,6 @@ dependencies = [
  "clap",
  "futures",
  "prost",
- "prost-reflect",
  "prost-types",
  "serde",
  "serde_json",

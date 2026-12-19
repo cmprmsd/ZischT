@@ -2,6 +2,7 @@
 //! back as server-sent events.
 
 pub mod events;
+pub mod history;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -12,24 +13,18 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use prost::Message as _;
-use prost_reflect::ReflectMessage;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
 use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
-use warp_multi_agent_api::request::input::tool_call_result;
-use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
-use warp_multi_agent_api::request::input::{ToolCallResult, Type};
-use warp_multi_agent_api::run_shell_command_result;
-use warp_multi_agent_api::{Request, ResponseEvent, Task};
+use warp_multi_agent_api::{Request, ResponseEvent};
 
 use crate::config::Config;
 use crate::http::AppState;
-use crate::provider::{
-    ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
-};
+use crate::provider::{ChatRequest, ProviderError, ProviderEvent, Providers, ToolCallRequest};
 use crate::sse::sse_frame;
 use events::FinishError;
+use history::{Turn, TurnKind, UuidIds};
 
 /// Events buffered between the turn task and the response body.
 const EVENT_BUFFER: usize = 16;
@@ -61,7 +56,7 @@ pub async fn passive_suggestions(body: Bytes) -> Response {
         Ok(request) => request,
         Err(response) => return response,
     };
-    let conversation_id = conversation_id(&request);
+    let conversation_id = history::conversation_id(&request).unwrap_or_else(events::new_id);
     let frames = [
         events::init(&conversation_id, &events::new_id()),
         events::finished_done(),
@@ -92,148 +87,6 @@ fn event_stream_response(body: Body) -> Response {
         body,
     )
         .into_response()
-}
-
-/// The conversation id from the request, or a new one on a first request.
-fn conversation_id(request: &Request) -> String {
-    request
-        .metadata
-        .as_ref()
-        .map(|metadata| metadata.conversation_id.clone())
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(events::new_id)
-}
-
-fn is_root(task: &Task) -> bool {
-    task.dependencies
-        .as_ref()
-        .is_none_or(|dependencies| dependencies.parent_task_id.is_empty())
-}
-
-/// The id of the conversation's root task: the task without a parent (or, if
-/// every task names one, the first). None on a first request, which has no tasks.
-fn root_task_id(request: &Request) -> Option<&str> {
-    let tasks = &request.task_context.as_ref()?.tasks;
-    tasks
-        .iter()
-        .find(|task| is_root(task))
-        .or(tasks.first())
-        .map(|task| task.id.as_str())
-}
-
-/// The name of the field set in `message`'s oneof `oneof`, read from the
-/// protocol descriptors.
-fn oneof_field_name<M: ReflectMessage>(message: &M, oneof: &str) -> Option<String> {
-    let dynamic = message.transcode_to_dynamic();
-    let descriptor = dynamic.descriptor();
-    let oneof = descriptor.oneofs().find(|o| o.name() == oneof)?;
-    let field = oneof.fields().find(|field| dynamic.has_field(field))?;
-    Some(field.name().to_owned())
-}
-
-/// The kind of input of the request, as its protocol field name.
-fn input_kind(request: &Request) -> String {
-    let Some(input) = request.input.as_ref() else {
-        return "no input".to_owned();
-    };
-    match &input.r#type {
-        None => "no input".to_owned(),
-        Some(Type::UserInputs(_)) => "user_inputs".to_owned(),
-        Some(Type::ResumeConversation(_)) => "resume_conversation".to_owned(),
-        Some(_) => oneof_field_name(input, "type").unwrap_or_else(|| "unknown".to_owned()),
-    }
-}
-
-fn result_tool_name(result: &ToolCallResult) -> String {
-    match &result.result {
-        None => "none".to_owned(),
-        Some(tool_call_result::Result::RunShellCommand(_)) => "run_shell_command".to_owned(),
-        Some(_) => oneof_field_name(result, "result").unwrap_or_else(|| "unknown".to_owned()),
-    }
-}
-
-fn user_input_name(input: &UserInput) -> String {
-    match &input.input {
-        None => "other:none".to_owned(),
-        Some(user_input::Input::UserQuery(_)) => "user_query".to_owned(),
-        Some(user_input::Input::ToolCallResult(result)) => {
-            format!("tool_call_result:{}", result_tool_name(result))
-        }
-        Some(_) => format!(
-            "other:{}",
-            oneof_field_name(input, "input").unwrap_or_else(|| "unknown".to_owned())
-        ),
-    }
-}
-
-/// The request's inputs for the log: kinds only, never contents.
-fn input_summary(request: &Request) -> String {
-    let names: Vec<String> = match request
-        .input
-        .as_ref()
-        .and_then(|input| input.r#type.as_ref())
-    {
-        None => Vec::new(),
-        Some(Type::UserInputs(inputs)) => inputs.inputs.iter().map(user_input_name).collect(),
-        Some(Type::ResumeConversation(_)) => vec!["resume".to_owned()],
-        Some(_) => vec![format!("other:{}", input_kind(request))],
-    };
-    if names.is_empty() {
-        "-".to_owned()
-    } else {
-        names.join(",")
-    }
-}
-
-/// The text the model sees for a tool result.
-fn render_result(result: &ToolCallResult) -> String {
-    use run_shell_command_result::Result as Shell;
-    match &result.result {
-        Some(tool_call_result::Result::RunShellCommand(run)) => match &run.result {
-            Some(Shell::CommandFinished(finished)) => finished.output.clone(),
-            Some(Shell::LongRunningCommandSnapshot(snapshot)) => snapshot.output.clone(),
-            Some(Shell::PermissionDenied(_)) => {
-                "The command was denied permission to run.".to_owned()
-            }
-            Some(Shell::TerminalBusy(_)) => "The terminal is busy with another command.".to_owned(),
-            None => String::new(),
-        },
-        _ => format!(
-            "The {} tool returned a result this server cannot read yet.",
-            result_tool_name(result)
-        ),
-    }
-}
-
-/// Chat messages for the request's new inputs: a user message per query and a
-/// tool message per tool result, in order.
-fn chat_messages(request: &Request) -> Vec<ChatMessage> {
-    let Some(Type::UserInputs(inputs)) = request
-        .input
-        .as_ref()
-        .and_then(|input| input.r#type.as_ref())
-    else {
-        return Vec::new();
-    };
-    inputs
-        .inputs
-        .iter()
-        .filter_map(|input| match &input.input {
-            Some(user_input::Input::UserQuery(query)) => Some(ChatMessage {
-                role: Role::User,
-                content: query.query.clone(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            }),
-            Some(user_input::Input::ToolCallResult(result)) => Some(ChatMessage {
-                role: Role::Tool,
-                content: render_result(result),
-                tool_calls: Vec::new(),
-                tool_call_id: Some(result.tool_call_id.clone()),
-            }),
-            _ => None,
-        })
-        .collect()
 }
 
 #[derive(Deserialize)]
@@ -346,47 +199,49 @@ async fn run_turn(
     request: Request,
     sender: mpsc::Sender<Bytes>,
 ) {
-    let conversation_id = conversation_id(&request);
-    let wire_model = request
-        .settings
-        .as_ref()
-        .and_then(|settings| settings.model_config.as_ref())
-        .map(|model| model.base.as_str())
-        .unwrap_or("");
+    let mut turn = history::read_request(&request, &mut UuidIds);
     let tasks = request
         .task_context
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={conversation_id} model={} inputs={} tasks={} messages={}",
-        if wire_model.is_empty() {
+        "agent_request conversation={} model={} inputs={} tasks={} messages={}",
+        turn.conversation_id,
+        if turn.wire_model.is_empty() {
             "-"
         } else {
-            wire_model
+            &turn.wire_model
         },
-        input_summary(&request),
+        history::input_summary(&request),
         tasks.len(),
         tasks.iter().map(|task| task.messages.len()).sum::<usize>()
     );
+    let echoes = std::mem::take(&mut turn.echoes);
 
-    let existing_task = root_task_id(&request).map(str::to_owned);
     let mut output = Output {
         sender,
-        request_id: events::new_id(),
-        task_id: existing_task.clone().unwrap_or_else(events::new_id),
+        request_id: turn.request_id.clone(),
+        task_id: turn.task_id.clone(),
         text_message_id: None,
         text_chars: 0,
         tool_names: Vec::new(),
     };
     let result = async {
         output
-            .send(events::init(&conversation_id, &output.request_id))
+            .send(events::init(&turn.conversation_id, &output.request_id))
             .await?;
         // Exactly once per conversation: a second root task breaks the terminal's store.
-        if existing_task.is_none() {
+        if turn.is_first {
             output.send(events::create_task(&output.task_id)).await?;
         }
-        let outcome = respond(&config, &providers, &request, wire_model, &mut output).await?;
+        // The terminal keeps only what the server sends, so the inputs go back
+        // into the task before any model output.
+        if !echoes.is_empty() {
+            output
+                .send(events::add_messages(&output.task_id, echoes))
+                .await?;
+        }
+        let outcome = respond(&config, &providers, &turn, &mut output).await?;
         let (event, reason) = match outcome {
             Ok(()) => (events::finished_done(), "done"),
             Err(error) => {
@@ -406,22 +261,19 @@ async fn run_turn(
 async fn respond(
     config: &Config,
     providers: &Providers,
-    request: &Request,
-    wire_model: &str,
+    turn: &Turn,
     output: &mut Output,
 ) -> Result<Result<(), FinishError>, Closed> {
-    let messages = chat_messages(request);
-    if messages.is_empty() {
+    if let TurnKind::Unsupported(name) = turn.kind {
         return Ok(Err(FinishError::Internal(format!(
-            "This build's server does not support \"{}\" yet.",
-            input_kind(request)
+            "This build's server does not support \"{name}\" yet."
         ))));
     }
-    let (provider_config, model) = config.resolve_model(wire_model);
+    let (provider_config, model) = config.resolve_model(&turn.wire_model);
     let provider = providers.get(&provider_config.name);
     let chat = ChatRequest {
         model: model.id.clone(),
-        messages,
+        messages: turn.history.clone(),
         tools: Vec::new(),
     };
     let map_error = |error: ProviderError| match error {

@@ -141,8 +141,13 @@ pub fn finished_error(error: FinishError) -> ResponseEvent {
 
 /// An empty message with a new id, its task, its request and the current time.
 pub fn new_message(task_id: &str, request_id: &str) -> Message {
+    message_with_id(new_id(), task_id, request_id)
+}
+
+/// An empty message with the given id, its task, its request and the current time.
+pub fn message_with_id(id: String, task_id: &str, request_id: &str) -> Message {
     Message {
-        id: new_id(),
+        id,
         task_id: task_id.to_owned(),
         request_id: request_id.to_owned(),
         timestamp: Some(prost_types::Timestamp::from(SystemTime::now())),

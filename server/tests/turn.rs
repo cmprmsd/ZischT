@@ -246,7 +246,10 @@ async fn first_request_creates_the_task_and_streams_text() {
         .iter()
         .filter(|e| matches!(e.r#type, Some(EventType::ClientActions(_))))
         .count();
-    assert_eq!(batches, 4, "create_task, first text, append, tool call");
+    assert_eq!(
+        batches, 5,
+        "create_task, input echo, first text, append, tool call"
+    );
     assert!(is_done(events.last().unwrap()));
     assert_eq!(
         events
@@ -394,6 +397,89 @@ async fn input_without_a_query_finishes_with_an_internal_error() {
         error.message.contains("init_project_rules"),
         "{}",
         error.message
+    );
+}
+
+/// Position of the first event that satisfies `test`.
+fn position(events: &[ResponseEvent], test: impl Fn(&Action) -> bool) -> Option<usize> {
+    events.iter().position(|event| match &event.r#type {
+        Some(EventType::ClientActions(batch)) => batch
+            .actions
+            .iter()
+            .filter_map(|a| a.action.as_ref())
+            .any(&test),
+        _ => false,
+    })
+}
+
+fn adds(action: &Action, test: impl Fn(&message::Message) -> bool) -> bool {
+    matches!(action, Action::AddMessagesToTask(add)
+        if add.messages.iter().any(|m| m.message.as_ref().is_some_and(&test)))
+}
+
+#[tokio::test]
+async fn inputs_are_echoed_before_model_output() {
+    let events = post_agent(&app(), request_with(vec![user_query("hi")], vec![], "")).await;
+    let create = position(&events, |a| matches!(a, Action::CreateTask(_))).expect("create_task");
+    let echo = position(&events, |a| {
+        adds(
+            a,
+            |m| matches!(m, message::Message::UserQuery(q) if q.query == "hi"),
+        )
+    })
+    .expect("user query echo");
+    let output = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::AgentOutput(_)))
+    })
+    .expect("agent output");
+    assert!(create < echo && echo < output, "{create} {echo} {output}");
+
+    let result = user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: "K".to_owned(),
+        result: Some(tool_call_result::Result::RunShellCommand(
+            RunShellCommandResult::default(),
+        )),
+    });
+    let task = Task {
+        id: "T".to_owned(),
+        ..Default::default()
+    };
+    let events = post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
+    let echo = position(&events, |a| {
+        adds(
+            a,
+            |m| matches!(m, message::Message::ToolCallResult(r) if r.tool_call_id == "K"),
+        )
+    })
+    .expect("tool result echo");
+    let output = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::AgentOutput(_)))
+    })
+    .expect("agent output");
+    assert!(echo < output, "{echo} {output}");
+}
+
+#[tokio::test]
+async fn unsupported_input_finishes_with_a_message() {
+    let request = Request {
+        input: Some(Input {
+            context: None,
+            r#type: Some(Type::InitProjectRules(Default::default())),
+        }),
+        ..Default::default()
+    };
+    let events = post_agent(&app(), request).await;
+    assert!(matches!(events[0].r#type, Some(EventType::Init(_))));
+    assert!(added_messages(&events).is_empty());
+    let Some(EventType::Finished(finished)) = &events.last().unwrap().r#type else {
+        panic!("no finished")
+    };
+    let Some(stream_finished::Reason::InternalError(error)) = &finished.reason else {
+        panic!("{finished:?}")
+    };
+    assert_eq!(
+        error.message,
+        "This build's server does not support \"init_project_rules\" yet."
     );
 }
 

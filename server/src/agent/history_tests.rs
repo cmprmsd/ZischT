@@ -1,0 +1,589 @@
+use super::*;
+use std::collections::HashMap;
+use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
+use warp_multi_agent_api::message::{
+    AgentOutput, AgentReasoning, ModelUsed, ServerEvent, ToolCall,
+};
+use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
+use warp_multi_agent_api::request::input::{
+    tool_call_result, QueryWithCannedResponse, ToolCallResult, Type, UserInputs, UserQuery,
+};
+use warp_multi_agent_api::request::settings::ModelConfig;
+use warp_multi_agent_api::request::{Input, Settings, TaskContext};
+use warp_multi_agent_api::{
+    run_shell_command_result, ApplyFileDiffsResult, Attachment, FileGlobV2Result, GrepResult,
+    InputContext, LongRunningShellCommandSnapshot, ReadFilesResult, ReadShellCommandOutputResult,
+    RunShellCommandResult, ShellCommandFinished, Task, UserQueryMode,
+};
+
+/// Ids "id-1", "id-2", ... in order.
+#[derive(Default)]
+struct Counter(usize);
+
+impl IdSource for Counter {
+    fn next(&mut self) -> String {
+        self.0 += 1;
+        format!("id-{}", self.0)
+    }
+}
+
+fn read(request: &Request) -> Turn {
+    read_request(request, &mut Counter::default())
+}
+
+fn request_of(r#type: Type) -> Request {
+    Request {
+        input: Some(Input {
+            context: None,
+            r#type: Some(r#type),
+        }),
+        ..Default::default()
+    }
+}
+
+fn inputs(list: Vec<user_input::Input>) -> Request {
+    request_of(Type::UserInputs(UserInputs {
+        inputs: list
+            .into_iter()
+            .map(|input| UserInput { input: Some(input) })
+            .collect(),
+    }))
+}
+
+fn resume() -> Request {
+    request_of(Type::ResumeConversation(Default::default()))
+}
+
+/// `request` with one root task "T" holding `messages`.
+fn with_history(mut request: Request, messages: Vec<message::Message>) -> Request {
+    let messages = messages
+        .into_iter()
+        .enumerate()
+        .map(|(i, message)| Message {
+            id: format!("m{i}"),
+            task_id: "T".into(),
+            message: Some(message),
+            ..Default::default()
+        })
+        .collect();
+    request.task_context = Some(TaskContext {
+        tasks: vec![Task {
+            id: "T".into(),
+            messages,
+            ..Default::default()
+        }],
+    });
+    request
+}
+
+fn query(text: &str) -> user_input::Input {
+    user_input::Input::UserQuery(UserQuery {
+        query: text.into(),
+        ..Default::default()
+    })
+}
+
+fn input_result(id: &str, result: tool_call_result::Result) -> user_input::Input {
+    user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: id.into(),
+        result: Some(result),
+    })
+}
+
+fn shell_result(id: &str, result: run_shell_command_result::Result) -> user_input::Input {
+    input_result(
+        id,
+        tool_call_result::Result::RunShellCommand(RunShellCommandResult {
+            command: "c".into(),
+            result: Some(result),
+            ..Default::default()
+        }),
+    )
+}
+
+fn finished(output: &str) -> run_shell_command_result::Result {
+    run_shell_command_result::Result::CommandFinished(ShellCommandFinished {
+        output: output.into(),
+        ..Default::default()
+    })
+}
+
+fn history_query(text: &str) -> message::Message {
+    message::Message::UserQuery(message::UserQuery {
+        query: text.into(),
+        ..Default::default()
+    })
+}
+
+fn history_text(text: &str) -> message::Message {
+    message::Message::AgentOutput(AgentOutput { text: text.into() })
+}
+
+fn history_call(id: &str, command: &str) -> message::Message {
+    message::Message::ToolCall(ToolCall {
+        tool_call_id: id.into(),
+        tool: Some(Tool::RunShellCommand(RunShellCommand {
+            command: command.into(),
+            ..Default::default()
+        })),
+    })
+}
+
+fn history_result(id: &str, result: message::tool_call_result::Result) -> message::Message {
+    message::Message::ToolCallResult(message::ToolCallResult {
+        tool_call_id: id.into(),
+        context: None,
+        result: Some(result),
+    })
+}
+
+fn history_shell_result(id: &str, output: &str) -> message::Message {
+    history_result(
+        id,
+        message::tool_call_result::Result::RunShellCommand(RunShellCommandResult {
+            command: "c".into(),
+            result: Some(finished(output)),
+            ..Default::default()
+        }),
+    )
+}
+
+fn roles(turn: &Turn) -> Vec<Role> {
+    turn.history.iter().map(|m| m.role).collect()
+}
+
+const CANCELLED: &str = "The user cancelled this tool call.";
+
+#[test]
+fn history_maps_message_kinds() {
+    let request = with_history(
+        resume(),
+        vec![
+            history_query("a"),
+            history_text("b"),
+            history_call("K", "ls"),
+            history_shell_result("K", "out"),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::Tool]);
+    assert_eq!(turn.history[0].content, "a");
+    let assistant = &turn.history[1];
+    assert_eq!(assistant.content, "b");
+    assert_eq!(assistant.tool_calls.len(), 1);
+    assert_eq!(assistant.tool_calls[0].id, "K");
+    assert_eq!(assistant.tool_calls[0].name, "run_shell_command");
+    let arguments: serde_json::Value =
+        serde_json::from_str(&assistant.tool_calls[0].arguments).unwrap();
+    assert_eq!(arguments["command"], "ls");
+    assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K"));
+    assert_eq!(turn.history[2].content, "out");
+}
+
+#[test]
+fn consecutive_tool_calls_merge_into_one_assistant_message() {
+    let request = with_history(
+        resume(),
+        vec![
+            history_query("a"),
+            history_call("K1", "ls"),
+            history_call("K2", "pwd"),
+            history_shell_result("K1", "x"),
+            history_shell_result("K2", "y"),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(
+        roles(&turn),
+        vec![Role::User, Role::Assistant, Role::Tool, Role::Tool]
+    );
+    let ids: Vec<_> = turn.history[1]
+        .tool_calls
+        .iter()
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["K1", "K2"]);
+    assert_eq!(turn.history[1].content, "");
+}
+
+#[test]
+fn new_inputs_follow_history_in_order() {
+    let request = with_history(
+        inputs(vec![shell_result("K2", finished("done\n")), query("next")]),
+        vec![history_query("a"), history_call("K2", "ls")],
+    );
+    let turn = read(&request);
+    assert_eq!(
+        roles(&turn),
+        vec![Role::User, Role::Assistant, Role::Tool, Role::User]
+    );
+    assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K2"));
+    assert_eq!(turn.history[2].content, "done\n");
+    assert_eq!(turn.history[3].content, "next");
+    assert!(matches!(turn.kind, TurnKind::Inputs));
+}
+
+#[test]
+fn queries_and_tool_results_become_chat_messages_in_order() {
+    let snapshot = run_shell_command_result::Result::LongRunningCommandSnapshot(
+        LongRunningShellCommandSnapshot {
+            output: "so far".into(),
+            ..Default::default()
+        },
+    );
+    let request = inputs(vec![
+        shell_result("K1", finished("out\n")),
+        shell_result("K2", snapshot),
+        query("next"),
+        user_input::Input::CliAgentUserQuery(Default::default()),
+    ]);
+    let turn = read(&request);
+    let summary: Vec<_> = turn
+        .history
+        .iter()
+        .map(|m| (m.role, m.content.as_str(), m.tool_call_id.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (Role::Tool, "out\n", Some("K1")),
+            (Role::Tool, "so far", Some("K2")),
+            (Role::User, "next", None),
+        ]
+    );
+}
+
+#[test]
+fn dangling_tool_call_gets_a_synthetic_result() {
+    let request = with_history(
+        inputs(vec![query("again")]),
+        vec![
+            history_query("a"),
+            history_text("b"),
+            history_call("K", "ls"),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(
+        roles(&turn),
+        vec![Role::User, Role::Assistant, Role::Tool, Role::User]
+    );
+    assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K"));
+    assert_eq!(turn.history[2].content, CANCELLED);
+}
+
+#[test]
+fn partly_answered_tool_calls_get_results_for_the_missing_ones() {
+    let request = with_history(
+        inputs(vec![shell_result("K1", finished("x")), query("again")]),
+        vec![
+            history_query("a"),
+            history_call("K1", "ls"),
+            history_call("K2", "pwd"),
+        ],
+    );
+    let turn = read(&request);
+    let tools: Vec<_> = turn
+        .history
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| (m.tool_call_id.as_deref(), m.content.as_str()))
+        .collect();
+    assert_eq!(tools, vec![(Some("K2"), CANCELLED), (Some("K1"), "x")]);
+    assert_eq!(turn.history.last().unwrap().role, Role::User);
+}
+
+#[test]
+fn cancel_result_in_history_is_rendered_as_cancelled() {
+    let request = with_history(
+        resume(),
+        vec![
+            history_query("a"),
+            history_call("K", "ls"),
+            history_result("K", message::tool_call_result::Result::Cancel(())),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::Tool]);
+    assert_eq!(turn.history[2].content, CANCELLED);
+    assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("K"));
+}
+
+#[test]
+fn reasoning_and_bookkeeping_messages_are_skipped() {
+    let request = with_history(
+        resume(),
+        vec![
+            history_query("a"),
+            message::Message::AgentReasoning(AgentReasoning::default()),
+            message::Message::ModelUsed(ModelUsed::default()),
+            message::Message::ServerEvent(ServerEvent::default()),
+            history_text("b"),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant]);
+}
+
+fn context() -> InputContext {
+    InputContext {
+        directory: Some(Default::default()),
+        ..Default::default()
+    }
+}
+
+fn with_context(mut request: Request) -> Request {
+    request.input.as_mut().unwrap().context = Some(context());
+    request
+}
+
+#[test]
+fn echoes_rewrap_inputs_as_history_messages() {
+    let mut attachments = HashMap::new();
+    attachments.insert("a1".to_owned(), Attachment::default());
+    let user_query = UserQuery {
+        query: "hello".into(),
+        referenced_attachments: attachments.clone(),
+        mode: Some(UserQueryMode::default()),
+        ..Default::default()
+    };
+    let request = with_context(inputs(vec![
+        user_input::Input::UserQuery(user_query),
+        input_result(
+            "K",
+            tool_call_result::Result::ReadFiles(ReadFilesResult::default()),
+        ),
+    ]));
+    let turn = read(&request);
+    assert_eq!(turn.echoes.len(), 2);
+
+    let Some(message::Message::UserQuery(echo)) = &turn.echoes[0].message else {
+        panic!("not a user query: {:?}", turn.echoes[0])
+    };
+    assert_eq!(echo.query, "hello");
+    assert_eq!(echo.referenced_attachments, attachments);
+    assert_eq!(echo.mode, Some(UserQueryMode::default()));
+    assert_eq!(echo.context, Some(context()));
+
+    let Some(message::Message::ToolCallResult(echo)) = &turn.echoes[1].message else {
+        panic!("not a tool result: {:?}", turn.echoes[1])
+    };
+    assert_eq!(echo.tool_call_id, "K");
+    assert!(matches!(
+        echo.result,
+        Some(message::tool_call_result::Result::ReadFiles(_))
+    ));
+}
+
+#[test]
+fn echoes_rewrap_every_result_variant_of_the_core_tools() {
+    use message::tool_call_result::Result as History;
+    use tool_call_result::Result as Input;
+    let cases: Vec<(Input, fn(&History) -> bool)> = vec![
+        (Input::RunShellCommand(Default::default()), |r| {
+            matches!(r, History::RunShellCommand(_))
+        }),
+        (Input::ReadFiles(ReadFilesResult::default()), |r| {
+            matches!(r, History::ReadFiles(_))
+        }),
+        (
+            Input::ApplyFileDiffs(ApplyFileDiffsResult::default()),
+            |r| matches!(r, History::ApplyFileDiffs(_)),
+        ),
+        (Input::Grep(GrepResult::default()), |r| {
+            matches!(r, History::Grep(_))
+        }),
+        (Input::FileGlobV2(FileGlobV2Result::default()), |r| {
+            matches!(r, History::FileGlobV2(_))
+        }),
+        (
+            Input::ReadShellCommandOutput(ReadShellCommandOutputResult::default()),
+            |r| matches!(r, History::ReadShellCommandOutput(_)),
+        ),
+    ];
+    for (input, is_expected) in cases {
+        let name = format!("{input:?}");
+        let turn = read(&with_context(inputs(vec![input_result("K", input)])));
+        assert_eq!(turn.echoes.len(), 1, "{name}");
+        let Some(message::Message::ToolCallResult(echo)) = &turn.echoes[0].message else {
+            panic!("not a tool result: {name}")
+        };
+        assert_eq!(echo.tool_call_id, "K", "{name}");
+        assert_eq!(echo.context, Some(context()), "{name}");
+        assert!(echo.result.as_ref().is_some_and(is_expected), "{name}");
+    }
+}
+
+#[test]
+fn echoes_carry_ids_task_request_and_timestamp() {
+    let request = with_history(inputs(vec![query("q")]), vec![history_query("a")]);
+    let turn = read(&request);
+    assert_eq!(turn.echoes.len(), 1);
+    let echo = &turn.echoes[0];
+    assert!(echo.id.starts_with("id-"));
+    assert_eq!(echo.task_id, "T");
+    assert_eq!(echo.request_id, turn.request_id);
+    assert!(!turn.request_id.is_empty());
+    assert!(echo.timestamp.is_some());
+}
+
+#[test]
+fn first_request_gets_new_conversation_and_task_ids() {
+    let turn = read(&inputs(vec![query("q")]));
+    assert!(turn.is_first);
+    let ids = [
+        turn.conversation_id.as_str(),
+        turn.request_id.as_str(),
+        turn.task_id.as_str(),
+        turn.echoes[0].id.as_str(),
+    ];
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), 4, "{ids:?}");
+    assert!(ids.iter().all(|id| id.starts_with("id-")));
+    assert_eq!(turn.echoes[0].task_id, turn.task_id);
+}
+
+#[test]
+fn root_task_is_the_one_without_a_parent() {
+    let child = Task {
+        id: "child".into(),
+        dependencies: Some(warp_multi_agent_api::task::Dependencies {
+            parent_task_id: "root".into(),
+        }),
+        messages: vec![Message {
+            message: Some(history_query("from the child")),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let root = Task {
+        id: "root".into(),
+        messages: vec![Message {
+            message: Some(history_query("from the root")),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut request = resume();
+    request.task_context = Some(TaskContext {
+        tasks: vec![child, root],
+    });
+    let turn = read(&request);
+    assert_eq!(turn.task_id, "root");
+    assert!(!turn.is_first);
+    assert_eq!(turn.history.len(), 1);
+    assert_eq!(turn.history[0].content, "from the root");
+}
+
+#[test]
+fn model_and_tools_are_read_from_settings() {
+    let mut request = inputs(vec![query("q")]);
+    request.settings = Some(Settings {
+        model_config: Some(ModelConfig {
+            base: "local/m".into(),
+            ..Default::default()
+        }),
+        supported_tools: vec![ToolType::RunShellCommand as i32, ToolType::Grep as i32],
+        ..Default::default()
+    });
+    let turn = read(&request);
+    assert_eq!(turn.wire_model, "local/m");
+    assert_eq!(
+        turn.supported_tools,
+        vec![ToolType::RunShellCommand, ToolType::Grep]
+    );
+    assert_eq!(read(&inputs(vec![query("q")])).wire_model, "");
+}
+
+#[test]
+fn resume_and_other_inputs_are_classified() {
+    let history = vec![history_query("a"), history_text("b")];
+    let turn = read(&with_history(resume(), history));
+    assert!(matches!(turn.kind, TurnKind::Resume));
+    assert!(turn.echoes.is_empty());
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant]);
+
+    let canned = request_of(Type::QueryWithCannedResponse(QueryWithCannedResponse {
+        query: "install it".into(),
+        r#type: None,
+    }));
+    let turn = read(&canned);
+    assert!(matches!(turn.kind, TurnKind::Inputs));
+    assert_eq!(roles(&turn), vec![Role::User]);
+    assert_eq!(turn.history[0].content, "install it");
+    let Some(message::Message::UserQuery(echo)) = &turn.echoes[0].message else {
+        panic!("not a user query echo")
+    };
+    assert_eq!(echo.query, "install it");
+
+    let turn = read(&request_of(Type::InitProjectRules(Default::default())));
+    assert!(matches!(
+        turn.kind,
+        TurnKind::Unsupported("init_project_rules")
+    ));
+    assert!(turn.echoes.is_empty());
+}
+
+#[test]
+fn inputs_without_a_usable_entry_name_the_inner_kind() {
+    let turn = read(&inputs(vec![user_input::Input::CliAgentUserQuery(
+        Default::default(),
+    )]));
+    assert!(matches!(
+        turn.kind,
+        TurnKind::Unsupported("cli_agent_user_query")
+    ));
+    assert!(turn.echoes.is_empty());
+    assert!(matches!(
+        read(&inputs(vec![])).kind,
+        TurnKind::Unsupported("user_inputs")
+    ));
+    assert!(matches!(
+        read(&Request::default()).kind,
+        TurnKind::Unsupported("no input")
+    ));
+}
+
+#[test]
+fn inputs_are_summarised_by_kind() {
+    let grep = input_result("G", tool_call_result::Result::Grep(GrepResult::default()));
+    let cli = user_input::Input::CliAgentUserQuery(Default::default());
+    let request = inputs(vec![
+        query("secret words"),
+        shell_result("K", finished("x")),
+        grep,
+        cli,
+    ]);
+    assert_eq!(
+        input_summary(&request),
+        "user_query,tool_call_result:run_shell_command,tool_call_result:grep,other:cli_agent_user_query"
+    );
+    assert_eq!(input_summary(&resume()), "resume");
+    assert_eq!(
+        input_summary(&request_of(Type::InitProjectRules(Default::default()))),
+        "other:init_project_rules"
+    );
+    assert_eq!(input_summary(&Request::default()), "-");
+}
+
+#[test]
+fn input_kind_names_the_input_type() {
+    assert_eq!(
+        input_kind(&request_of(Type::InitProjectRules(Default::default()))),
+        "init_project_rules"
+    );
+    assert_eq!(input_kind(&inputs(vec![])), "user_inputs");
+    assert_eq!(input_kind(&Request::default()), "no input");
+}
+
+#[test]
+fn unreadable_results_name_their_tool() {
+    let request = inputs(vec![input_result(
+        "G",
+        tool_call_result::Result::Grep(GrepResult::default()),
+    )]);
+    assert_eq!(
+        read(&request).history[0].content,
+        "The grep tool returned a result this server cannot read yet."
+    );
+}
