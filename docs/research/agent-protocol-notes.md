@@ -40,6 +40,15 @@ format!("{}/{}/{}", ChannelState::server_root_url(),
 
 So `POST {server_root}/ai/multi-agent`, and `POST {server_root}/ai/passive-suggestions` when `request.input.type` is `GeneratePassiveSuggestions` (`lib.rs:143-150`). Same body and response format for both. The root URL is concatenated as is (`crates/warp_core/src/channel/state.rs:381-389`); I found no trailing-slash trimming, so tolerate `//ai/multi-agent`.
 
+U7, observed 2026-12-19 (patched build 0001-0007, `scripts/e2e-agent.sh` with `WARP_SERVER_ROOT_URL=http://127.0.0.1:8787/`, server run under `strace -e trace=recvfrom,read`): **the trailing slash is not trimmed.** Every request line the server read had a doubled slash, the agent endpoint and GraphQL alike:
+
+```
+"POST //graphql/v2?op=GetRequestLimitInfo HTTP
+"POST //ai/multi-agent HTTP
+```
+
+Because the server collapses repeated slashes before routing, the whole conversation still worked (both `agent_request` lines logged, `e2e-agent: ok`). The server must keep that normalisation.
+
 **Method and body.** `lib.rs:71-75`: `.post(url).proto(request)`. `crates/http_client/src/lib.rs:517-532`:
 
 ```rust
@@ -321,7 +330,18 @@ Take the root task (the one whose `dependencies.parent_task_id` is empty; with o
 
 Then append the new inputs from `Request.input.user_inputs.inputs` in order (they are not in the history yet): `user_query` as `user`, `tool_call_result` as `tool`.
 
-**Dangling tool calls.** A cancelled or rejected tool call yields no result: every `...Result::Cancelled` conversion returns `ConvertToAPITypeError::Ignore` (`crates/ai/src/agent/action_result/convert.rs:193-195`, `:330`, `:446`, `:523`, `:577`), and ignored inputs are dropped (`convert_to.rs:270-276`). The request-side `ToolCallResult` has no cancel variant at all. So history may contain `tool_call K` followed by a user query with no result for `K`. The server must insert a synthetic tool message ("cancelled") before calling the provider. (The client does the same thing itself only when forking a conversation, `history_model.rs:3624-3712`.) When tool calls finish, the client sends the follow-up request only if at least one result "should trigger a request upon completion" (`app/src/ai/blocklist/controller.rs:584-594`); if every call was cancelled the conversation is marked cancelled and nothing is sent (`app/src/ai/blocklist/action_model.rs:1488-1503`). When the user then types a new prompt, any finished results not yet sent are prepended to that request's inputs, before the `user_query` (`controller.rs:948-973`). So one request can carry `[tool_call_result..., user_query]`, with cancelled calls simply missing. Not run; confirm by rejecting a command and logging the next request.
+**Dangling tool calls.** A cancelled or rejected tool call yields no result: every `...Result::Cancelled` conversion returns `ConvertToAPITypeError::Ignore` (`crates/ai/src/agent/action_result/convert.rs:193-195`, `:330`, `:446`, `:523`, `:577`), and ignored inputs are dropped (`convert_to.rs:270-276`). The request-side `ToolCallResult` has no cancel variant at all. So history may contain `tool_call K` followed by a user query with no result for `K`. The server must insert a synthetic tool message ("cancelled") before calling the provider. (The client does the same thing itself only when forking a conversation, `history_model.rs:3624-3712`.) When tool calls finish, the client sends the follow-up request only if at least one result "should trigger a request upon completion" (`app/src/ai/blocklist/controller.rs:584-594`); if every call was cancelled the conversation is marked cancelled and nothing is sent (`app/src/ai/blocklist/action_model.rs:1488-1503`). When the user then types a new prompt, any finished results not yet sent are prepended to that request's inputs, before the `user_query` (`controller.rs:948-973`). So one request can carry `[tool_call_result..., user_query]`, with cancelled calls simply missing.
+
+U2, observed 2026-12-19 (scripted provider, `UI_AGENT_REJECT=1 scripts/e2e-agent.sh`; the block's Reject key is `ctrl+c`): rejecting the only proposed command sends **no request** at rejection time. The UI marks the command with a "cancelled" icon and offers "ctrl alt R to resume conversation". The next prompt in the same conversation sends a request whose inputs are the user query alone; the rejected call has no result at all, while the task history still holds the call:
+
+```
+18:39:57.082373 agent_request conversation=568f185e-... model=auto inputs=user_query tasks=0 messages=0
+18:39:57.082438 agent_finished request=e14b23d9-... reason=done text_chars=15 tool_calls=run_shell_command
+   (command rejected with ctrl+c about 5 s later; nothing logged)
+18:40:05.640822 agent_request conversation=568f185e-... model=auto inputs=user_query tasks=1 messages=2
+```
+
+`messages=2` is the server's own text message and tool-call message, so the history has `tool_call` with no result before the new query: the dangling call this section predicts. Only the one-command case was run; "finished results prepended to the next query" (several calls, some run, some rejected) was not exercised.
 
 `Message.server_message_data` (`task.proto:335`) and `Task.server_data` (`task.proto:58`) are opaque strings the client round-trips. A stateless server can use them to keep per-message data (for example the provider's raw tool-call JSON or reasoning signature).
 
@@ -604,6 +624,24 @@ Safe policy for any operation the server does not know: HTTP 404 (what the clien
 
 UNKNOWN: which further GraphQL operations fire during agent use (for example conversation title generation, conversation persistence, codebase-index sync). The audit only covered idle start plus typing one command. Experiment: run one agent conversation against the logging stub and diff the operation names; anything new that is answered 404 and logs only is fine.
 
+U4, observed 2026-12-19 (companion server, scripted provider, one prompt, one approved command, follow-up reply, then 30 s more observation; and one run with a rejected command and a second prompt): **no operation was logged as `unhandled` during or after the conversation.** The only `unhandled` lines are the start-up pollers and their retries, all before the first prompt (here 18:40:42-18:40:57, prompt at 18:41:05):
+
+```
+WARN ... unhandled method=POST path=/graphql/v2 operation=GetUpdatedCloudObjects
+WARN ... unhandled method=POST path=/graphql/v2 operation=GetWorkspacesMetadataForUser
+```
+
+(four each: first try plus three retries, then "Retries exhausted" in the terminal's log). The full request sequence the server read in that run, in order:
+
+```
+GetRequestLimitInfo, GetAvailableHarnesses, GetReferralInfo, UserGithubInfo,
+GetConversationUsage x2, GetRequestLimitInfo, UserGithubInfo,            (start-up, all answered)
+GetUpdatedCloudObjects x4, GetWorkspacesMetadataForUser x4,              (start-up pollers, 404)
+//ai/multi-agent, GetRequestLimitInfo, //ai/multi-agent, GetRequestLimitInfo
+```
+
+So during agent use the terminal adds only `GetRequestLimitInfo` after each response, which the server answers; no title generation, persistence or passive-suggestion request was sent. This matches the addendum's point 5. Not exercised: thumbs up/down, the conversation list, long sessions.
+
 ## 9. GraphQL transport
 
 - `POST {server_root}/graphql/v2?op=<OperationName>` (`crates/graphql/src/client.rs:120-129`), JSON body `{"query": "...", "variables": {...}, "operationName": "..."}` (cynic `Operation`), `Authorization: Bearer <token>`. One operation per request; the full query text every time.
@@ -701,12 +739,12 @@ Ordered by how likely they are to cost a day.
 | # | Question | Experiment |
 |---|---|---|
 | U1 | Does root-task `read_shell_command_output{on_completion}` give a clean UI for a long command without a CLI subagent task? | `sleep 5; echo done`, answer the snapshot with that tool call |
-| U2 | Exact request after rejecting a tool call (expected: none until the next prompt, then results + query together) | reject one of two commands, log requests |
+| U2 | Exact request after rejecting a tool call (expected: none until the next prompt, then results + query together) | **Settled 2026-12-19 (section 4):** no request on reject; next prompt sends `user_query` only, the rejected call has no result |
 | U3 | Is a missing JSON key for a nullable GraphQL field an error? | section 9 |
-| U4 | Which extra GraphQL/REST calls occur during an agent conversation | run one conversation against the logging stub |
+| U4 | Which extra GraphQL/REST calls occur during an agent conversation | **Settled 2026-12-19 (section 8):** only `GetRequestLimitInfo` after each response; nothing unhandled |
 | U5 | `search` matching rules of `apply_file_diffs`; regex or literal for `grep.queries` | read `crates/ai/src/diff_validation` and `grep.rs::run_ripgrep`, or try |
 | U6 | Does an empty `most_likely_action` show anything | section 10 |
-| U7 | Is a trailing slash in the server URL trimmed | set the URL with a trailing slash and read the stub log |
+| U7 | Is a trailing slash in the server URL trimmed | **Settled 2026-12-19 (section 1):** not trimmed; requests arrive as `//ai/multi-agent`, `//graphql/v2` |
 | U8 | Byte-exact GraphQL query formatting (only matters if the server parses queries) | compare with stub captures if bodies are recorded |
 | U9 | `GetWorkspacesMetadataForUser` response shape, if route (b) of section 7 is ever wanted | reconstruct from the 298-line struct file |
 

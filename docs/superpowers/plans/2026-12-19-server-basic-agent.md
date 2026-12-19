@@ -10,6 +10,17 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-13-warp-local-design.md` (build order step 2). Wire facts: `docs/research/agent-protocol-notes.md` (cited below as *notes §N*) and `docs/research/graphql-notes.md`. Read notes §0 and §11 before any task.
 
+## Findings from the first run in the real terminal (Task 4)
+
+Read before Tasks 5-8; details and log lines in notes §1, §4 and §8 (U2, U4, U7).
+
+- **Agent input key:** this build has the AgentView feature on, so `ctrl+shift+i` is not bound outside an agent view and does nothing. `scripts/ui-agent-prompt.sh` opens a new agent conversation with `ctrl+shift+Return`. The proposed-command block runs on `Return` and rejects on `ctrl+c` (its key hints). Later UI scripts use these keys.
+- **U2:** rejecting a command sends nothing; the next prompt sends `user_query` alone while the history keeps the tool call without a result. Task 5's `dangling_tool_call_gets_a_synthetic_result` is required as planned.
+- **U4:** no unhandled operation during a conversation; the terminal only adds `GetRequestLimitInfo` (already answered) after each response.
+- **U7:** a trailing slash on the server address is not trimmed (`//ai/multi-agent`); the server's slash collapsing must stay.
+- **Echoes:** without a server echo the terminal still shows the user's prompt (as `/agent <query>`) and the reply, tool block and follow-up render. Echoes are needed for the history the next request carries, not for the display.
+- **Server log colours:** the log has ANSI colour codes even when written to a file, unless `NO_COLOR=1` is set; `e2e-agent.sh` sets it.
+
 ## Global Constraints
 
 - One binary, `warp-local-server`, and one TOML config file. No database in this plan.
