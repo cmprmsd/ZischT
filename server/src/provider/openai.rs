@@ -16,8 +16,6 @@ use super::{
 use crate::config::{ConfigError, ProviderConfig};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a response may stay silent before the stream is given up on.
-const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const ERROR_BODY_CHARS: usize = 300;
 /// Bytes of an error body that are read; enough for 300 characters of any width.
 const ERROR_BODY_BYTES: usize = ERROR_BODY_CHARS * 4;
@@ -68,7 +66,7 @@ impl fmt::Debug for OpenAiProvider {
 
 impl OpenAiProvider {
     pub fn new(config: &ProviderConfig) -> Result<Self, ConfigError> {
-        Self::with_idle_timeout(config, DEFAULT_IDLE_TIMEOUT)
+        Self::with_idle_timeout(config, config.idle_timeout)
     }
 
     /// Like `new`, with a custom limit for how long a response may stay silent.
@@ -146,7 +144,13 @@ fn message_json(message: &ChatMessage) -> Value {
         Role::Assistant => "assistant",
         Role::Tool => "tool",
     };
-    let mut value = json!({"role": role, "content": message.content});
+    // Strict providers want no text as null, not "", beside tool calls.
+    let content = if message.content.is_empty() && !message.tool_calls.is_empty() {
+        Value::Null
+    } else {
+        json!(message.content)
+    };
+    let mut value = json!({"role": role, "content": content});
     if !message.tool_calls.is_empty() {
         value["tool_calls"] = message
             .tool_calls

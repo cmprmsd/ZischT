@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 fn collapsed(text: &str) -> String {
     let uri: Uri = text.parse().unwrap();
@@ -34,4 +35,16 @@ fn log_fields_are_cut_to_100_characters() {
     let shown = log_field(&escapes);
     assert!(shown.trim_end_matches('…').ends_with("\\n"), "{shown}");
     assert!(shown.chars().count() <= 101, "{shown}");
+}
+
+#[test]
+fn a_rejected_token_is_reported_at_most_once_a_minute() {
+    let limiter = Throttle::new(Duration::from_secs(60));
+    let start = Instant::now();
+    assert!(limiter.due(start));
+    assert!(!limiter.due(start + Duration::from_secs(1)));
+    assert!(!limiter.due(start + Duration::from_secs(59)));
+    assert!(limiter.due(start + Duration::from_secs(60)));
+    assert!(!limiter.due(start + Duration::from_secs(61)));
+    assert!(limiter.due(start + Duration::from_secs(125)));
 }

@@ -127,6 +127,7 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
             context_window: 1000,
             vision: false,
         }],
+        idle_timeout: Duration::from_secs(120),
     }
 }
 
@@ -521,11 +522,6 @@ async fn stalled_stream_ends_with_unavailable() {
     );
 }
 
-#[test]
-fn the_default_idle_limit_is_120_seconds() {
-    assert_eq!(DEFAULT_IDLE_TIMEOUT, Duration::from_secs(120));
-}
-
 #[tokio::test]
 async fn redirects_are_not_followed() {
     let target = serve(ok(vec![sse(&[text_chunk("elsewhere")])])).await;
@@ -764,4 +760,34 @@ fn the_default_stream_limits() {
     assert_eq!(limits.line_bytes, 8 * 1024 * 1024);
     assert_eq!(limits.argument_bytes, 8 * 1024 * 1024);
     assert_eq!(limits.tool_calls, 64);
+}
+
+#[test]
+fn an_assistant_message_with_only_tool_calls_has_null_content() {
+    let message = ChatMessage {
+        role: Role::Assistant,
+        content: String::new(),
+        tool_calls: vec![ToolCallRequest {
+            id: "c".into(),
+            name: "grep".into(),
+            arguments: "{}".into(),
+        }],
+        tool_call_id: None,
+    };
+    assert_eq!(message_json(&message)["content"], Value::Null);
+    let with_text = ChatMessage {
+        content: "Looking.".into(),
+        ..message.clone()
+    };
+    assert_eq!(message_json(&with_text)["content"], "Looking.");
+    // Other messages keep an empty string.
+    assert_eq!(message_json(&user(""))["content"], "");
+}
+
+#[test]
+fn the_idle_limit_comes_from_the_config() {
+    let mut cfg = config("http://127.0.0.1:1/v1", None);
+    cfg.idle_timeout = Duration::from_secs(300);
+    let provider = OpenAiProvider::new(&cfg).unwrap();
+    assert_eq!(provider.idle_timeout, Duration::from_secs(300));
 }

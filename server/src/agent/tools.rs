@@ -217,7 +217,7 @@ fn spec(name: &str) -> ToolSpec {
                 &["queries"],
             ),
         ),
-        _ => (
+        "find_files" => (
             "Find files by name under search_dir, recursively. Patterns are globs matched \
              against file names and support ?, * and [...], for example `*.rs` or \
              `Cargo.toml`. Returns the matching paths.",
@@ -237,6 +237,7 @@ fn spec(name: &str) -> ToolSpec {
                 &["patterns"],
             ),
         ),
+        other => unreachable!("catalogue entry {other} has no schema"),
     };
     ToolSpec {
         name: name.to_owned(),
@@ -342,7 +343,8 @@ pub fn parse_call(call: &ToolCallRequest, supported: &[ToolType]) -> Result<Tool
         "read_files" => read_call(read_arguments(name, arguments)?)?,
         "edit_files" => edit_call(read_arguments(name, arguments)?)?,
         "grep" => grep_call(read_arguments(name, arguments)?)?,
-        _ => find_call(read_arguments(name, arguments)?)?,
+        "find_files" => find_call(read_arguments(name, arguments)?)?,
+        other => return Err(format!("The tool {other} cannot be used in this build.")),
     };
     let tool_call_id = if call.id.is_empty() {
         events::new_id()

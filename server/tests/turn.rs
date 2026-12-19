@@ -1201,3 +1201,105 @@ async fn a_failure_that_is_not_the_providers_is_logged_too() {
         warnings[0]
     );
 }
+
+#[tokio::test]
+async fn an_empty_provider_response_is_reported() {
+    let (app, _) = scripted(vec![Ok(Vec::new())]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert_eq!(internal_error(&events), "local returned an empty response");
+    assert!(streamed_text(&events).is_empty());
+}
+
+fn call_with_id(id: &str, name: &str, arguments: &str) -> ProviderEvent {
+    ProviderEvent::ToolCall(ToolCallRequest {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        arguments: arguments.to_owned(),
+    })
+}
+
+#[tokio::test]
+async fn a_repair_round_that_no_longer_fits_is_not_sent() {
+    // The tiny model's budget is 1600 estimated tokens, about 4800 characters.
+    let huge = format!(r#"{{"queries":["{}"#, "x".repeat(6000));
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("c1", "grep", &huge))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let request = with_model(
+        request_with(vec![user_query("q")], vec![], ""),
+        "local/tiny",
+        &[ToolType::Grep],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::ContextWindowExceeded(_)
+    ));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_repair_round_answers_every_call_of_the_failed_round() {
+    let (app, seen) = scripted(vec![
+        Ok(vec![
+            Ok(call_with_id("good", "grep", r#"{"queries":["fn main"]}"#)),
+            Ok(call_with_id("bad", "grep", "{not json")),
+        ]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("Done.".to_owned()))]),
+    ]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    // Nothing from the failed round reaches the terminal.
+    assert!(tool_calls(&events).is_empty(), "{:?}", tool_calls(&events));
+    assert_eq!(streamed_text(&events), "Done.");
+    assert!(is_done(events.last().unwrap()));
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let messages = &seen[1].messages;
+    let tail = &messages[messages.len() - 3..];
+    assert_eq!(tail[0].role, Role::Assistant);
+    let call_ids: Vec<&str> = tail[0].tool_calls.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(call_ids, ["good", "bad"]);
+    assert_eq!(tail[1].role, Role::Tool);
+    assert_eq!(tail[1].tool_call_id.as_deref(), Some("good"));
+    assert!(tail[1].content.starts_with("Not run"), "{}", tail[1].content);
+    assert_eq!(tail[2].role, Role::Tool);
+    assert_eq!(tail[2].tool_call_id.as_deref(), Some("bad"));
+    assert!(
+        tail[2].content.starts_with("Arguments were not valid JSON"),
+        "{}",
+        tail[2].content
+    );
+}
+
+#[tokio::test]
+async fn client_strings_in_the_request_log_cannot_forge_lines() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let request = with_model(
+        request_with(
+            vec![user_query("hi")],
+            vec![Task {
+                id: "T".to_owned(),
+                ..Default::default()
+            }],
+            "C\nINFO agent_finished request=forged reason=done",
+        ),
+        "m\nINFO forged",
+        &[],
+    );
+    post_agent(&app(), request).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines().all(|line| !line.starts_with("INFO")),
+        "{text}"
+    );
+    assert!(text.contains("conversation=C\\nINFO agent_finished"), "{text}");
+    assert!(text.contains("model=m\\nINFO forged"), "{text}");
+}

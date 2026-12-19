@@ -21,7 +21,7 @@ use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
 use warp_multi_agent_api::{Message, Request, ResponseEvent, ToolType};
 
 use crate::config::{Config, ModelConfig, ProviderConfig};
-use crate::http::AppState;
+use crate::http::{log_field, AppState};
 use crate::provider::{
     ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
 };
@@ -214,11 +214,11 @@ async fn run_turn(
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
         "agent_request conversation={} model={} inputs={} tasks={} messages={}",
-        turn.conversation_id,
+        log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
-            "-"
+            "-".to_owned()
         } else {
-            &turn.wire_model
+            log_field(&turn.wire_model)
         },
         history::input_summary(&request),
         tasks.len(),
@@ -374,7 +374,15 @@ async fn respond(
     };
 
     let mut last_error = String::new();
-    for _ in 0..=MAX_REPAIR_ROUNDS {
+    for round_number in 0..=MAX_REPAIR_ROUNDS {
+        // A repair round adds the failed round and its answers to the chat.
+        if round_number > 0 && budget::fit(&mut chat.messages, model.context_window).is_err() {
+            return Ok(Err(Failure::new(
+                FinishError::ContextWindowExceeded,
+                "context_budget",
+                provider_config,
+            )));
+        }
         output.start_round();
         let round = match provider_round(providers, provider_config, &chat, output).await? {
             Ok(round) => round,
@@ -388,6 +396,16 @@ async fn respond(
                 .await?))
             }
         };
+        if round.text.is_empty() && round.calls.is_empty() {
+            return Ok(Err(Failure::new(
+                FinishError::Internal(format!(
+                    "{} returned an empty response",
+                    provider_config.name
+                )),
+                "empty_response",
+                provider_config,
+            )));
+        }
         match round
             .calls
             .iter()

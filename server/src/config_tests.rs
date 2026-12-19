@@ -33,9 +33,79 @@ fn non_loopback_listen_requires_a_token() {
 }
 
 #[test]
-fn blank_token_counts_as_missing() {
-    let err = Config::from_toml(&with_top("listen = \"0.0.0.0:8787\"\ntoken = \"  \"")).unwrap_err();
+fn an_empty_token_counts_as_missing() {
+    let err = Config::from_toml(&with_top("listen = \"0.0.0.0:8787\"\ntoken = \"\"")).unwrap_err();
     assert!(matches!(err, ConfigError::TokenRequired));
+}
+
+#[test]
+fn a_token_must_be_visible_ascii_without_surrounding_space() {
+    for token in ["  ", " s3cr", "s3cr ", "s3cr\\t", "s3 cr", "s3cör", "s3cr\\u0007"] {
+        let text = with_top(&format!("token = \"{token}\""));
+        let err = Config::from_toml(&text).map(|_| ()).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{token:?}: {err}");
+        // The message names the problem, not the token.
+        assert!(err.to_string().contains("token"), "{err}");
+        assert!(!err.to_string().contains("s3c"), "{err}");
+    }
+    let config = Config::from_toml(&with_top("token = \"Abc-123_~!\"")).unwrap();
+    assert_eq!(config.token.as_deref(), Some("Abc-123_~!"));
+}
+
+#[test]
+fn blank_api_key_settings_are_rejected() {
+    for line in ["api_key = \"\"", "api_key = \"  \"", "api_key_env = \"\"", "api_key_env = \" \""] {
+        let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
+        let err = Config::from_toml(&text).map(|_| ()).unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{line}: {err}");
+    }
+}
+
+#[test]
+fn a_key_from_the_environment_is_trimmed_and_an_empty_one_is_missing() {
+    let var = "WARP_LOCAL_SERVER_TEST_PADDED_KEY";
+    let text = MINIMAL.replace(
+        "[[providers.models]]",
+        &format!("api_key_env = \"{var}\"\n[[providers.models]]"),
+    );
+    let config = Config::from_toml(&text).unwrap();
+    std::env::set_var(var, "  key-1\n");
+    assert_eq!(config.providers[0].resolved_api_key().unwrap().as_deref(), Some("key-1"));
+    std::env::set_var(var, " \n");
+    let err = config.providers[0].resolved_api_key().unwrap_err();
+    assert!(matches!(err, ConfigError::MissingEnv(_)), "{err}");
+}
+
+#[test]
+fn a_parse_error_names_line_and_column_but_not_the_text() {
+    let text = format!("{MINIMAL}api_key = \"sk-very-secret-123\n");
+    let shown = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    assert!(!shown.contains("sk-very-secret"), "{shown}");
+    assert!(shown.contains("line 8"), "{shown}");
+    assert!(shown.contains("column"), "{shown}");
+    // A value of the wrong type is not quoted either.
+    let text = MINIMAL.replace("id = \"glm-5.3\"", "id = \"glm-5.3\"\ncontext_window = \"sk-very-secret-456\"");
+    let shown = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    assert!(!shown.contains("sk-very-secret"), "{shown}");
+    assert!(shown.contains("line 8"), "{shown}");
+    assert!(shown.contains("expected u32"), "{shown}");
+}
+
+#[test]
+fn the_idle_limit_defaults_to_120_seconds_and_is_at_least_5() {
+    let config = Config::from_toml(MINIMAL).unwrap();
+    assert_eq!(config.providers[0].idle_timeout, std::time::Duration::from_secs(120));
+    let with = |secs: &str| {
+        MINIMAL.replace(
+            "[[providers.models]]",
+            &format!("idle_timeout_secs = {secs}\n[[providers.models]]"),
+        )
+    };
+    let config = Config::from_toml(&with("600")).unwrap();
+    assert_eq!(config.providers[0].idle_timeout, std::time::Duration::from_secs(600));
+    Config::from_toml(&with("5")).unwrap();
+    let err = Config::from_toml(&with("4")).map(|_| ()).unwrap_err();
+    assert!(err.to_string().contains("idle_timeout_secs"), "{err}");
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! HTTP router: authentication, path normalisation and endpoint dispatch.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, Request, State};
@@ -117,6 +118,9 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .unwrap_or("");
             if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
+                if TOKEN_REJECTIONS.due(Instant::now()) {
+                    tracing::warn!("rejected: bad or missing token (reported at most once a minute)");
+                }
                 return StatusCode::UNAUTHORIZED.into_response();
             }
         }
@@ -155,6 +159,37 @@ fn host_is_loopback(headers: &HeaderMap) -> bool {
     name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
 }
 
+/// Lets an event through at most once per period.
+pub(crate) struct Throttle {
+    period: Duration,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Throttle {
+    pub(crate) const fn new(period: Duration) -> Throttle {
+        Throttle {
+            period,
+            last: Mutex::new(None),
+        }
+    }
+
+    /// True when the event at `now` should be reported.
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match *last {
+            Some(previous) if now.saturating_duration_since(previous) < self.period => false,
+            _ => {
+                *last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+/// Reports of rejected tokens; a client retrying with a wrong token would
+/// otherwise fill the log.
+static TOKEN_REJECTIONS: Throttle = Throttle::new(Duration::from_secs(60));
+
 /// A client-supplied string made safe for a log line: control characters
 /// (newlines included) escaped, and cut to 100 characters.
 pub(crate) fn log_field(text: &str) -> String {
@@ -190,7 +225,7 @@ async fn graphql_handler(
     match graphql::graphql_answer(&state.config, &operation) {
         Some(answer) => Json(answer).into_response(),
         None => {
-            let shown = if operation.is_empty() { "-" } else { operation.as_str() };
+            let shown = if operation.is_empty() { "-".to_owned() } else { log_field(&operation) };
             tracing::warn!("unhandled method=POST path=/graphql/v2 operation={shown}");
             StatusCode::NOT_FOUND.into_response()
         }
@@ -200,8 +235,8 @@ async fn graphql_handler(
 async fn unhandled(request: Request) -> StatusCode {
     tracing::warn!(
         "unhandled method={} path={} operation=-",
-        request.method(),
-        request.uri().path()
+        log_field(request.method().as_str()),
+        log_field(request.uri().path())
     );
     StatusCode::NOT_FOUND
 }

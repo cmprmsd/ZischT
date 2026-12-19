@@ -714,3 +714,33 @@ fn long_output_is_cut_in_the_middle() {
     )));
     assert!(!short.contains("omitted"));
 }
+
+#[test]
+fn every_catalogue_entry_has_its_own_schema_and_parser() {
+    let minimal = |name: &str| match name {
+        "run_shell_command" => r#"{"command":"ls"}"#,
+        "wait_for_command" => r#"{"command_id":"c"}"#,
+        "read_files" => r#"{"files":[{"path":"a"}]}"#,
+        "edit_files" => r#"{"summary":"s","deleted_files":["a"]}"#,
+        "grep" => r#"{"queries":["q"]}"#,
+        "find_files" => r#"{"patterns":["*"]}"#,
+        other => panic!("no minimal arguments for {other}"),
+    };
+    let mut schemas = Vec::new();
+    for (name, tool_type) in CATALOGUE {
+        let spec = spec(name);
+        assert!(!schemas.contains(&spec.parameters), "{name} shares a schema");
+        schemas.push(spec.parameters);
+        let tool = parse(name, minimal(name));
+        let parsed_type = match tool {
+            Tool::RunShellCommand(_) => ToolType::RunShellCommand,
+            Tool::ReadShellCommandOutput(_) => ToolType::ReadShellCommandOutput,
+            Tool::ReadFiles(_) => ToolType::ReadFiles,
+            Tool::ApplyFileDiffs(_) => ToolType::ApplyFileDiffs,
+            Tool::Grep(_) => ToolType::Grep,
+            Tool::FileGlobV2(_) => ToolType::FileGlobV2,
+            other => panic!("{name} parsed as {other:?}"),
+        };
+        assert_eq!(parsed_type, tool_type, "{name}");
+    }
+}

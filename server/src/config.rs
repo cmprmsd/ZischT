@@ -3,11 +3,14 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
+const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 120;
+const MIN_IDLE_TIMEOUT_SECS: u64 = 5;
 /// Wire ids the terminal sends when the user has not picked a concrete model.
 const AUTO_MODEL_IDS: [&str; 3] = ["auto", "", "cli-agent-auto"];
 
@@ -18,8 +21,9 @@ pub enum ConfigError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// Where the file is wrong and why, without its text, which may hold a secret.
     #[error("invalid TOML: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(String),
     #[error("a token is required when listening on a non-loopback address")]
     TokenRequired,
     #[error("default model {0:?} is not one of the configured models")]
@@ -28,7 +32,7 @@ pub enum ConfigError {
     Duplicate(String),
     #[error("{0}")]
     Invalid(String),
-    #[error("environment variable {0} is not set")]
+    #[error("environment variable {0} is not set or empty")]
     MissingEnv(String),
 }
 
@@ -55,6 +59,8 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     pub api_key_env: Option<String>,
     pub models: Vec<ModelConfig>,
+    /// How long a provider response may stay silent before it is given up on.
+    pub idle_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -80,6 +86,7 @@ impl fmt::Debug for ProviderConfig {
             .field("api_key", &redact(&self.api_key))
             .field("api_key_env", &self.api_key_env)
             .field("models", &self.models)
+            .field("idle_timeout", &self.idle_timeout)
             .finish()
     }
 }
@@ -115,6 +122,7 @@ struct RawProvider {
     base_url: Option<String>,
     api_key: Option<String>,
     api_key_env: Option<String>,
+    idle_timeout_secs: Option<u64>,
     #[serde(default)]
     models: Vec<RawModel>,
 }
@@ -139,15 +147,24 @@ impl Config {
     }
 
     pub fn from_toml(text: &str) -> Result<Config, ConfigError> {
-        let raw: RawConfig = toml::from_str(text)?;
+        let raw: RawConfig =
+            toml::from_str(text).map_err(|error| ConfigError::Parse(parse_error(text, &error)))?;
         let listen = match raw.listen {
             Some(addr) => addr,
             None => DEFAULT_LISTEN
                 .parse()
                 .map_err(|_| ConfigError::Invalid("bad default listen address".into()))?,
         };
-        // A blank token is the same as none.
-        let token = raw.token.filter(|t| !t.trim().is_empty());
+        // An empty token is the same as none.
+        let token = raw.token.filter(|t| !t.is_empty());
+        if let Some(token) = &token {
+            // Checked here so a pasted newline or space cannot make every request fail.
+            if !token.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(ConfigError::Invalid(
+                    "token must be visible ASCII characters only, without spaces".into(),
+                ));
+            }
+        }
         if token.is_none() && !listen.ip().is_loopback() {
             return Err(ConfigError::TokenRequired);
         }
@@ -229,6 +246,19 @@ impl ProviderConfig {
                 "provider {name:?}: base_url must start with http:// or https://"
             )));
         }
+        for (key, value) in [("api_key", &raw.api_key), ("api_key_env", &raw.api_key_env)] {
+            if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: {key} must not be blank; leave it out instead"
+                )));
+            }
+        }
+        let idle_timeout_secs = raw.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS);
+        if idle_timeout_secs < MIN_IDLE_TIMEOUT_SECS {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?}: idle_timeout_secs must be at least {MIN_IDLE_TIMEOUT_SECS}"
+            )));
+        }
         if raw.api_key.is_some() && raw.api_key_env.is_some() {
             return Err(ConfigError::Invalid(format!(
                 "provider {name:?}: set api_key or api_key_env, not both"
@@ -266,6 +296,7 @@ impl ProviderConfig {
             api_key: raw.api_key,
             api_key_env: raw.api_key_env,
             models,
+            idle_timeout: Duration::from_secs(idle_timeout_secs),
         })
     }
 
@@ -277,12 +308,41 @@ impl ProviderConfig {
         }
         match &self.api_key_env {
             Some(var) => match std::env::var(var) {
-                Ok(value) => Ok(Some(value)),
-                Err(_) => Err(ConfigError::MissingEnv(var.clone())),
+                Ok(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
+                _ => Err(ConfigError::MissingEnv(var.clone())),
             },
             None => Ok(None),
         }
     }
+}
+
+/// A TOML error as its line, column and message, never the offending text.
+fn parse_error(text: &str, error: &toml::de::Error) -> String {
+    let message = without_quoted_value(error.message());
+    match error.span() {
+        Some(span) => {
+            let before = &text[..span.start.min(text.len())];
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            format!("line {line}, column {column}: {message}")
+        }
+        None => message,
+    }
+}
+
+/// A serde type or value error names the value it got ("invalid type:
+/// string \"...\", expected u32"); that value may be a secret in the wrong
+/// place, so only what was expected is kept.
+fn without_quoted_value(message: &str) -> String {
+    for prefix in ["invalid type", "invalid value", "invalid length"] {
+        if let Some(rest) = message.strip_prefix(prefix) {
+            if let Some((_, expected)) = rest.split_once(", expected ") {
+                return format!("{prefix}, expected {expected}");
+            }
+            return prefix.to_owned();
+        }
+    }
+    message.to_owned()
 }
 
 #[cfg(test)]
