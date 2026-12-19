@@ -43,12 +43,11 @@ that would reach Warp services were removed separately (patches 0003 and
 | `releases.warp.dev` update check | Timer | `app/src/autoupdate/` | `autoupdate_config` is `None`; flags forced off in patch 0003; the version fetch itself stopped by patch 0004. Confirmed gone. |
 | `api.github.com` | Installing a language server; verifying agent commits | `crates/lsp/src/install.rs`, `app/src/ai/agent_sdk/verified_commit.rs` | User-initiated only. Confirmed: no lookup at start-up. |
 | `sts.googleapis.com`, `iamcredentials.googleapis.com` | Google credential federation (staging proxy, Gemini enterprise) | `crates/warp_server_client/src/iap.rs`, `app/src/ai/geap_credentials.rs` | Only with configuration we never set (`iap_config` is `None`). |
-| `auth.x.ai`, `chatgpt.com` | Linking a Grok or ChatGPT subscription | `crates/ai/src/grok_subscription/oauth.rs`, `app/src/ai/llms.rs` | User-initiated. **Open (deferred to the server plans):** the entry points are still in the AI settings; models will come from the companion server. |
+| `auth.x.ai`, `chatgpt.com` | Linking a Grok or ChatGPT subscription | `crates/ai/src/grok_subscription/oauth.rs`, `app/src/ai/llms.rs` | Entry points removed by patch 0007 (`SuperGrok`, `ChatGPTSubscription`, own API keys and Gemini Enterprise are switched off); confirmed on the AI settings page. |
 | `warp.dev`, `docs.warp.dev`, `github.com/warpdotdev`, typeform | Help and legal links | many | Open a browser on click only. Kept. |
 
 ## Still open
 
-- Grok/ChatGPT subscription linking entry points (row above).
 - Fetches that need a click and were not exercised: MCP gallery, skills,
   changelog ("What's new" is removed from the menu by patch 0005, the
   command may remain), asset downloads. To be walked through once the

@@ -36,6 +36,18 @@ xdotool type --delay 30 "open settings"
 shot tour-3-settings-pages
 key Escape
 
+# AI settings page, where subscription and key entry points would show.
+key ctrl+shift+p
+sleep 1
+xdotool type --delay 30 "Open Settings: AI"
+sleep 1
+key Return
+shot tour-3-settings-ai
+xdotool mousemove 800 500
+for _ in 1 2 3 4 5 6 7 8; do xdotool click 5; done
+shot tour-3-settings-ai-scrolled
+key Escape
+
 # Warp Drive panel (left panel button, top left).
 click 32 17
 shot tour-4-left-panel

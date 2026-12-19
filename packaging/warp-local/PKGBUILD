@@ -105,10 +105,10 @@ build() {
 check() {
     cd "${srcdir}/warp"
     _cargo_env
-    cargo test --frozen -p warp_core channel::
+    cargo test --frozen -p warp_core --lib
     cargo test --frozen -p warp_server_client --features skip_login auth::
     cargo test --frozen -p warp_features
-    cargo test --frozen -p warp_server_auth local_user
+    cargo test --frozen -p warp_server_auth --features skip_login
 }
 
 package() {
@@ -123,21 +123,23 @@ package() {
     SKIP_SETTINGS_SCHEMA=1 \
         ./script/prepare_bundled_resources "${pkgdir}${opt_dir}/resources" oss
 
+    # Named after the application id, so Wayland compositors match windows to it.
     install -Dm644 "${srcdir}/warp-local.desktop" \
-        "${pkgdir}/usr/share/applications/warp-local.desktop"
+        "${pkgdir}/usr/share/applications/org.warplocal.WarpLocal.desktop"
     install -Dm644 "app/channels/oss/icon/no-padding/512x512.png" \
         "${pkgdir}/usr/share/icons/hicolor/512x512/apps/warp-local.png"
 
     # Launcher. Arguments come from warp-local-flags.conf (one or more per
-    # line, lines starting with # ignored); WARP_LOCAL_TOKEN and other
-    # variables from warp-local.env.
+    # line, quoting allowed, lines starting with # ignored); WARP_LOCAL_TOKEN
+    # and other variables from warp-local.env.
     install -d "${pkgdir}/usr/bin"
     cat > "${pkgdir}/usr/bin/${pkgname}" <<LAUNCHER
 #!/bin/bash
 config_home="\${XDG_CONFIG_HOME:-\$HOME/.config}"
 flags=()
 if [[ -f "\$config_home/${pkgname}-flags.conf" ]]; then
-    read -r -d '' -a flags < <(grep -v '^[[:space:]]*#' "\$config_home/${pkgname}-flags.conf")
+    # xargs splits like a shell does, so values may be quoted.
+    mapfile -t flags < <(grep -v '^[[:space:]]*#' "\$config_home/${pkgname}-flags.conf" | xargs -r printf '%s\n')
 fi
 if [[ -f "\$config_home/${pkgname}.env" ]]; then
     set -a

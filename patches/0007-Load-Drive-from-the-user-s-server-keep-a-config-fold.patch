@@ -1,0 +1,552 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sat, 19 Dec 2026 13:23:38 +0100
+Subject: [PATCH] Load Drive from the user's server, keep a config folder of
+ its own, and close the remaining account-era entry points
+
+Without a login nothing started the Drive, settings-sync and usage loading
+that normally follows a user fetch; the login-free build now starts it
+itself once a server is configured. A renamed open-source build gets its
+own home config folder and GUI app id instead of sharing the stock ones.
+Subscription linking, own API keys, Warp-hosted MCP servers and the SSH
+remote-server download are switched off, server experiments can no longer
+re-enable removed features, Drive link/share/team controls are left out,
+the placeholder credentials carry the shared token on every path, the
+sandbox control address goes through the same host check, and a refused
+server address is shown in the window instead of only in the log.
+---
+ app/src/auth/auth_manager.rs                  | 30 ++++++++++++
+ app/src/cloud_object/mod.rs                   |  3 +-
+ app/src/drive/index.rs                        |  4 +-
+ app/src/lib.rs                                | 18 ++++++-
+ .../pane_group/pane/view/header/sharing.rs    |  3 +-
+ app/src/server/experiments/mod.rs             |  5 ++
+ app/src/workspace/view.rs                     |  6 +++
+ crates/warp_core/src/channel/state.rs         |  6 +--
+ crates/warp_core/src/channel/state_tests.rs   |  9 ++++
+ crates/warp_core/src/paths.rs                 | 26 ++++++++--
+ crates/warp_core/src/paths_tests.rs           | 24 ++++++++++
+ crates/warp_features/src/features_tests.rs    | 18 +++++++
+ crates/warp_features/src/lib.rs               | 10 ++++
+ crates/warp_server_auth/src/credentials.rs    | 12 ++++-
+ crates/warp_server_auth/src/lib.rs            |  2 +
+ crates/warp_server_auth/src/local_token.rs    | 47 +++++++++++++++++++
+ .../warp_server_auth/src/local_token_tests.rs | 19 ++++++++
+ crates/warp_server_client/src/auth/session.rs | 40 ++--------------
+ 18 files changed, 233 insertions(+), 49 deletions(-)
+ create mode 100644 crates/warp_server_auth/src/local_token.rs
+ create mode 100644 crates/warp_server_auth/src/local_token_tests.rs
+
+diff --git a/app/src/auth/auth_manager.rs b/app/src/auth/auth_manager.rs
+index 456a625..25caf3d 100644
+--- a/app/src/auth/auth_manager.rs
++++ b/app/src/auth/auth_manager.rs
+@@ -306,6 +306,11 @@ impl AuthManager {
+         };
+ 
+         let Some(token) = credentials.login_token() else {
++            #[cfg(feature = "skip_login")]
++            if matches!(credentials, Credentials::Test) {
++                self.start_local_session(ctx);
++                return;
++            }
+             log::info!("Attempted to refresh a user with no login token, skipping");
+             return;
+         };
+@@ -316,6 +321,31 @@ impl AuthManager {
+             Self::on_user_fetched,
+         );
+     }
++
++    /// Starts the work that normally follows a login, for the build without accounts: there
++    /// is no user to fetch, but Drive content, synced settings and usage still load from the
++    /// user's own server. Does nothing until a server is configured.
++    #[cfg(feature = "skip_login")]
++    fn start_local_session(&self, ctx: &mut ModelContext<Self>) {
++        if !ChannelState::is_server_configured() {
++            log::info!("warp-local: no server configured, not loading Drive or synced settings");
++            return;
++        }
++        log::info!("warp-local: loading Drive and synced settings from the configured server");
++
++        SettingsInitializer::handle(ctx).update(ctx, |initializer, ctx| {
++            initializer.handle_user_fetched(self.auth_state.clone(), ctx);
++        });
++        TeamTesterStatus::handle(ctx).update(ctx, |model, ctx| {
++            model.initiate_data_pollers(false, ctx);
++        });
++        CloudPreferencesSyncer::handle(ctx).update(ctx, |model, ctx| {
++            model.handle_user_fetched(self.auth_state.clone(), ctx)
++        });
++        AIRequestUsageModel::handle(ctx).update(ctx, |usage_model, ctx| {
++            usage_model.refresh_request_usage_async(ctx);
++        });
++    }
+     /// Validates a startup API key without exposing it through shared auth state.
+     ///
+     /// [`Self::on_user_fetched`] promotes the returned user and credentials only
+diff --git a/app/src/cloud_object/mod.rs b/app/src/cloud_object/mod.rs
+index 40ba227..6f8fcb7 100644
+--- a/app/src/cloud_object/mod.rs
++++ b/app/src/cloud_object/mod.rs
+@@ -696,7 +696,8 @@ where
+     }
+ 
+     fn object_link(&self) -> Option<String> {
+-        if !self.model().supports_linking() {
++        // Links point at Warp's hosted web app, which a build without accounts never uses.
++        if !self.model().supports_linking() || !crate::features::has_warp_accounts() {
+             return None;
+         }
+ 
+diff --git a/app/src/drive/index.rs b/app/src/drive/index.rs
+index d93f0f2..f7bf665 100644
+--- a/app/src/drive/index.rs
++++ b/app/src/drive/index.rs
+@@ -730,7 +730,7 @@ impl DriveIndex {
+         current_workspace: Option<&Workspace>,
+         num_joinable_teams: usize,
+     ) -> Vec<DriveIndexSection> {
+-        if has_teams {
++        if has_teams || !crate::features::has_warp_accounts() {
+             return Vec::new();
+         }
+         let is_native_workspace =
+@@ -4799,7 +4799,7 @@ impl DriveIndex {
+                                     .into_item(),
+                             );
+                         }
+-                        if editability.can_edit() {
++                        if editability.can_edit() && crate::features::has_warp_accounts() {
+                             menu_items.push(
+                                 MenuItemFields::new("Share")
+                                     .with_on_select_action(DriveIndexAction::ToggleShareDialog {
+diff --git a/app/src/lib.rs b/app/src/lib.rs
+index f577252..2c96ab2 100644
+--- a/app/src/lib.rs
++++ b/app/src/lib.rs
+@@ -771,13 +771,28 @@ fn apply_scroll_multiplier(event: &mut Event, app: &AppContext) {
+ lazy_static::lazy_static! {
+     /// Server URL overrides that were refused before logging was initialized.
+     static ref REJECTED_SERVER_URLS: parking_lot::Mutex<Vec<String>> = Default::default();
++    /// What the first window tells the user about refused server addresses.
++    static ref SERVER_ADDRESS_NOTICE: parking_lot::Mutex<Option<String>> = Default::default();
++}
++
++/// The message to show about server addresses that were refused at startup. Returns it once,
++/// so only the first window shows it.
++pub(crate) fn take_server_address_notice() -> Option<String> {
++    SERVER_ADDRESS_NOTICE.lock().take()
+ }
+ 
+ /// Logs which server this build talks to, or why it talks to none.
+ fn log_server_configuration() {
+-    for rejected in REJECTED_SERVER_URLS.lock().drain(..) {
++    let rejected: Vec<String> = REJECTED_SERVER_URLS.lock().drain(..).collect();
++    for rejected in &rejected {
+         log::error!("warp-local: ignoring {rejected}");
+     }
++    if !rejected.is_empty() {
++        *SERVER_ADDRESS_NOTICE.lock() = Some(format!(
++            "Server address ignored, so AI and Drive sync are off: {}",
++            rejected.join("; ")
++        ));
++    }
+     if !ChannelState::is_server_configured() {
+         log::warn!(
+             "warp-local: no companion server configured; AI features are off. Set \
+@@ -837,6 +852,7 @@ pub fn run() -> Result<()> {
+             && let Err(e) = ChannelState::override_session_sharing_server_url(url.to_owned())
+         {
+             eprintln!("Error: Invalid session sharing server URL: {e:#}");
++            rejected_server_urls.push(format!("session sharing server URL {url:?}: {e}"));
+         }
+     }
+     *REJECTED_SERVER_URLS.lock() = rejected_server_urls;
+diff --git a/app/src/pane_group/pane/view/header/sharing.rs b/app/src/pane_group/pane/view/header/sharing.rs
+index fafba9b..7e791ca 100644
+--- a/app/src/pane_group/pane/view/header/sharing.rs
++++ b/app/src/pane_group/pane/view/header/sharing.rs
+@@ -76,7 +76,8 @@ impl<P: BackingView> PaneHeader<P> {
+     }
+ 
+     pub fn is_sharing_dialog_enabled<C: warpui::ViewAsRef>(&self, ctx: &C) -> bool {
+-        let sharing_enabled = self.has_shareable_object(ctx);
++        let sharing_enabled =
++            self.has_shareable_object(ctx) && crate::features::has_warp_accounts();
+         if self.has_shareable_shared_session(ctx) {
+             sharing_enabled && FeatureFlag::SessionSharingAcls.is_enabled()
+         } else {
+diff --git a/app/src/server/experiments/mod.rs b/app/src/server/experiments/mod.rs
+index 40279ca..5326028 100644
+--- a/app/src/server/experiments/mod.rs
++++ b/app/src/server/experiments/mod.rs
+@@ -65,6 +65,11 @@ impl ServerExperiment {
+     //    That way, this method would not be called until after all other singletons
+     //    have been initialized and can thus be referenced.
+     fn on_added_to(&self, _ctx: &mut AppContext) {
++        // A build without Warp accounts has a fixed feature set: a server must not be able
++        // to switch on what the build removed.
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
+         match self {
+             Self::SessionSharingExperiment => {
+                 FeatureFlag::CreatingSharedSessions.set_enabled(true);
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index 41bb012..c2d07ad 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -3277,6 +3277,12 @@ impl Workspace {
+ 
+         let toast_stack =
+             ctx.add_typed_action_view(|_| DismissibleToastStack::new(Duration::from_secs(4)));
++        // A refused server address is otherwise only visible in the log.
++        if let Some(notice) = crate::take_server_address_notice() {
++            toast_stack.update(ctx, |toast_stack, ctx| {
++                toast_stack.add_persistent_toast(DismissibleToast::error(notice), ctx);
++            });
++        }
+ 
+         let agent_toast_stack =
+             ctx.add_typed_action_view(|ctx| AgentToastStack::new(Duration::from_secs(4), ctx));
+diff --git a/crates/warp_core/src/channel/state.rs b/crates/warp_core/src/channel/state.rs
+index 4c26ea7..1e691dd 100644
+--- a/crates/warp_core/src/channel/state.rs
++++ b/crates/warp_core/src/channel/state.rs
+@@ -3,7 +3,7 @@ use std::collections::HashSet;
+ 
+ use lazy_static::lazy_static;
+ use parking_lot::Mutex;
+-use url::{Origin, ParseError, Url};
++use url::{Origin, Url};
+ use warp_features::FeatureFlag;
+ 
+ use super::Channel;
+@@ -390,9 +390,9 @@ impl ChannelState {
+ 
+     pub fn override_prewarmed_sandbox_control_url(
+         url: impl Into<Cow<'static, str>>,
+-    ) -> Result<(), ParseError> {
++    ) -> Result<(), ServerUrlError> {
+         let url = url.into();
+-        Url::parse(&url)?;
++        validate_server_url(&url, &["http", "https"])?;
+         CHANNEL_STATE
+             .lock()
+             .config
+diff --git a/crates/warp_core/src/channel/state_tests.rs b/crates/warp_core/src/channel/state_tests.rs
+index f80ad55..8b8be3f 100644
+--- a/crates/warp_core/src/channel/state_tests.rs
++++ b/crates/warp_core/src/channel/state_tests.rs
+@@ -111,6 +111,15 @@ fn server_is_configured_only_after_a_valid_override() {
+         "ws://192.168.1.10:8787/graphql/v2"
+     );
+ 
++    // Every other address override goes through the same check.
++    assert!(
++        ChannelState::override_prewarmed_sandbox_control_url("https://app.warp.dev".to_owned())
++            .is_err()
++    );
++    assert!(ChannelState::override_prewarmed_sandbox_control_url("nonsense".to_owned()).is_err());
++    ChannelState::override_prewarmed_sandbox_control_url("http://box.lan:9000".to_owned())
++        .unwrap();
++
+     ChannelState::set(ChannelState::init());
+ }
+ 
+diff --git a/crates/warp_core/src/paths.rs b/crates/warp_core/src/paths.rs
+index edc37d4..efbc7da 100644
+--- a/crates/warp_core/src/paths.rs
++++ b/crates/warp_core/src/paths.rs
+@@ -32,12 +32,29 @@ pub const WARP_CONFIG_DIR: &str = ".warp";
+ /// This is currently only used on Windows to maintain backwards compatibility.
+ pub const WARP_LOGS_DIR: &str = "logs";
+ 
++/// The home config directory of an open-source build. A build that renamed itself gets a
++/// directory of its own ("WarpLocal" uses `.warp-local`), so its skills and MCP servers are
++/// not shared with a stock open-source install.
++fn oss_config_dir_name(app_id: &AppId) -> String {
++    let name = app_id.application_name();
++    if is_stock_oss_app_name(name) {
++        return format!("{WARP_CONFIG_DIR}-oss");
++    }
++    let suffix = name.strip_prefix("Warp").unwrap_or(name).to_ascii_lowercase();
++    format!("{WARP_CONFIG_DIR}-{suffix}")
++}
++
++/// Whether `name` is one of the application names upstream ships for the open-source channel.
++fn is_stock_oss_app_name(name: &str) -> bool {
++    matches!(name, "WarpOss" | "WarpTui")
++}
++
+ fn base_warp_config_dir_name() -> String {
+     match ChannelState::channel() {
+         // Preview shares the same directory as Stable for backward
+         // compatibility — existing users already have config in `.warp`.
+         Channel::Stable | Channel::Preview => WARP_CONFIG_DIR.to_owned(),
+-        Channel::Oss => format!("{WARP_CONFIG_DIR}-oss"),
++        Channel::Oss => oss_config_dir_name(&ChannelState::app_id()),
+         Channel::Dev => format!("{WARP_CONFIG_DIR}-dev"),
+         Channel::Integration => format!("{WARP_CONFIG_DIR}-integration"),
+         Channel::Local => format!("{WARP_CONFIG_DIR}-local"),
+@@ -136,8 +153,11 @@ pub fn data_dir() -> PathBuf {
+ #[cfg(any(not(target_os = "macos"), test))]
+ fn gui_app_id_for_channel(channel: Channel, current_app_id: AppId) -> AppId {
+     match channel {
+-        Channel::Oss => AppId::new("dev", "warp", "WarpOss"),
+-        Channel::Stable
++        Channel::Oss if is_stock_oss_app_name(current_app_id.application_name()) => {
++            AppId::new("dev", "warp", "WarpOss")
++        }
++        Channel::Oss
++        | Channel::Stable
+         | Channel::Preview
+         | Channel::Dev
+         | Channel::Integration
+diff --git a/crates/warp_core/src/paths_tests.rs b/crates/warp_core/src/paths_tests.rs
+index 3fc57c1..d5ae821 100644
+--- a/crates/warp_core/src/paths_tests.rs
++++ b/crates/warp_core/src/paths_tests.rs
+@@ -221,3 +221,27 @@ fn test_project_path_for_oss_app_id() {
+         }
+     }
+ }
++
++#[test]
++fn test_oss_config_dir_is_separate_for_a_renamed_build() {
++    assert_eq!(
++        oss_config_dir_name(&AppId::new("dev", "warp", "WarpOss")),
++        ".warp-oss"
++    );
++    assert_eq!(
++        oss_config_dir_name(&AppId::new("dev", "warp", "WarpTui")),
++        ".warp-oss"
++    );
++    assert_eq!(
++        oss_config_dir_name(&AppId::new("org", "warplocal", "WarpLocal")),
++        ".warp-local"
++    );
++}
++
++#[test]
++fn test_gui_app_id_keeps_a_renamed_oss_build() {
++    let gui_app_id =
++        gui_app_id_for_channel(Channel::Oss, AppId::new("org", "warplocal", "WarpLocal"));
++
++    assert_eq!(gui_app_id.to_string(), "org.warplocal.WarpLocal");
++}
+diff --git a/crates/warp_features/src/features_tests.rs b/crates/warp_features/src/features_tests.rs
+index 2a2c7a5..525a219 100644
+--- a/crates/warp_features/src/features_tests.rs
++++ b/crates/warp_features/src/features_tests.rs
+@@ -57,3 +57,21 @@ fn removing_local_build_disabled_flags_leaves_everything_else() {
+             .collect()
+     );
+ }
++
++#[test]
++fn local_build_disables_features_that_need_warp_hosted_services() {
++    for flag in [
++        // Downloads a helper binary from the configured server onto remote hosts.
++        FeatureFlag::SshRemoteServer,
++        // Subscriptions and keys are configured on the companion server instead.
++        FeatureFlag::SuperGrok,
++        FeatureFlag::ChatGPTSubscription,
++        FeatureFlag::SoloUserByok,
++        FeatureFlag::GeminiEnterprise,
++        // MCP servers hosted by Warp's backend.
++        FeatureFlag::FactoryMcp,
++        FeatureFlag::PreviewUrlsMcp,
++    ] {
++        assert!(LOCAL_BUILD_DISABLED_FLAGS.contains(&flag), "{flag:?}");
++    }
++}
+diff --git a/crates/warp_features/src/lib.rs b/crates/warp_features/src/lib.rs
+index 189953f..b27d7e4 100644
+--- a/crates/warp_features/src/lib.rs
++++ b/crates/warp_features/src/lib.rs
+@@ -1187,6 +1187,16 @@ pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::CreditEquivalentBillingUsage,
+     FeatureFlag::BuildPlanAutoReloadBannerToggle,
+     FeatureFlag::BuildPlanAutoReloadPostPurchaseModal,
++    // Subscriptions and keys: models come from the user's own server.
++    FeatureFlag::SuperGrok,
++    FeatureFlag::ChatGPTSubscription,
++    FeatureFlag::SoloUserByok,
++    FeatureFlag::GeminiEnterprise,
++    // Services hosted by Warp's backend: its MCP servers, and the helper binary that the
++    // SSH remote server downloads from the configured server onto remote hosts.
++    FeatureFlag::FactoryMcp,
++    FeatureFlag::PreviewUrlsMcp,
++    FeatureFlag::SshRemoteServer,
+     // Updates, crash reports and account onboarding.
+     FeatureFlag::Autoupdate,
+     FeatureFlag::AutoupdateUIRevamp,
+diff --git a/crates/warp_server_auth/src/credentials.rs b/crates/warp_server_auth/src/credentials.rs
+index 5730499..8130ecb 100644
+--- a/crates/warp_server_auth/src/credentials.rs
++++ b/crates/warp_server_auth/src/credentials.rs
+@@ -89,7 +89,17 @@ impl Credentials {
+             Credentials::Bearer(token) => AuthToken::Bearer(token.clone()),
+             Credentials::SessionCookie => AuthToken::NoAuth,
+             #[cfg(any(test, feature = "integration_tests", feature = "skip_login"))]
+-            Credentials::Test => AuthToken::NoAuth,
++            Credentials::Test => {
++                // The login-free build sends the shared token of the user's own server.
++                #[cfg(feature = "skip_login")]
++                {
++                    crate::local_token::auth_token()
++                }
++                #[cfg(not(feature = "skip_login"))]
++                {
++                    AuthToken::NoAuth
++                }
++            }
+         }
+     }
+     /// Returns whether these credentials are externally managed and should not trigger local token
+diff --git a/crates/warp_server_auth/src/lib.rs b/crates/warp_server_auth/src/lib.rs
+index a4a7c80..fa14027 100644
+--- a/crates/warp_server_auth/src/lib.rs
++++ b/crates/warp_server_auth/src/lib.rs
+@@ -1,6 +1,8 @@
+ pub mod anonymous_id;
+ pub mod auth_state;
+ pub mod credentials;
++#[cfg(feature = "skip_login")]
++pub mod local_token;
+ pub mod user;
+ pub mod user_uid;
+ 
+diff --git a/crates/warp_server_auth/src/local_token.rs b/crates/warp_server_auth/src/local_token.rs
+new file mode 100644
+index 0000000..9101917
+--- /dev/null
++++ b/crates/warp_server_auth/src/local_token.rs
+@@ -0,0 +1,47 @@
++//! The shared token a login-free build sends to the user's own server.
++
++use crate::credentials::AuthToken;
++
++/// Environment variable holding the shared token the local build sends to its server.
++const LOCAL_TOKEN_ENV: &str = "WARP_LOCAL_TOKEN";
++
++/// The token taken out of the environment by [`capture_local_token`].
++static CAPTURED_LOCAL_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
++
++/// Reads the shared token and removes it from the process environment, so shells and other
++/// programs started from the terminal do not inherit it. Call once at startup, before any
++/// other thread exists.
++pub fn capture_local_token() {
++    CAPTURED_LOCAL_TOKEN.get_or_init(|| {
++        let token = std::env::var(LOCAL_TOKEN_ENV).ok();
++        // SAFETY: called at the start of `main`, before any other thread exists.
++        unsafe { std::env::remove_var(LOCAL_TOKEN_ENV) };
++        token
++    });
++}
++
++/// The shared token: the captured one, or the environment when nothing was captured.
++pub fn current_local_token() -> Option<String> {
++    match CAPTURED_LOCAL_TOKEN.get() {
++        Some(token) => token.clone(),
++        None => std::env::var(LOCAL_TOKEN_ENV).ok(),
++    }
++}
++
++/// Maps the configured local token to the credential sent with each request: a bearer token
++/// when one is set, no authentication otherwise.
++pub fn local_auth_token(token: Option<String>) -> AuthToken {
++    match token.as_deref().map(str::trim) {
++        Some(token) if !token.is_empty() => AuthToken::Bearer(token.to_owned()),
++        _ => AuthToken::NoAuth,
++    }
++}
++
++/// The credential the placeholder account sends with a request.
++pub fn auth_token() -> AuthToken {
++    local_auth_token(current_local_token())
++}
++
++#[cfg(test)]
++#[path = "local_token_tests.rs"]
++mod tests;
+diff --git a/crates/warp_server_auth/src/local_token_tests.rs b/crates/warp_server_auth/src/local_token_tests.rs
+new file mode 100644
+index 0000000..f40cedd
+--- /dev/null
++++ b/crates/warp_server_auth/src/local_token_tests.rs
+@@ -0,0 +1,19 @@
++use super::*;
++use crate::credentials::Credentials;
++
++// The token is process-wide state, so the steps share one test.
++#[test]
++fn placeholder_credentials_carry_the_shared_token() {
++    // SAFETY: no other test in this crate reads or writes this variable.
++    unsafe { std::env::remove_var("WARP_LOCAL_TOKEN") };
++    assert!(matches!(Credentials::Test.bearer_token(), AuthToken::NoAuth));
++
++    unsafe { std::env::set_var("WARP_LOCAL_TOKEN", "s3cret") };
++    assert!(matches!(
++        Credentials::Test.bearer_token(),
++        AuthToken::Bearer(token) if token == "s3cret"
++    ));
++    assert!(matches!(auth_token(), AuthToken::Bearer(token) if token == "s3cret"));
++
++    unsafe { std::env::remove_var("WARP_LOCAL_TOKEN") };
++}
+diff --git a/crates/warp_server_client/src/auth/session.rs b/crates/warp_server_client/src/auth/session.rs
+index adc5042..c53c8a2 100644
+--- a/crates/warp_server_client/src/auth/session.rs
++++ b/crates/warp_server_client/src/auth/session.rs
+@@ -189,45 +189,11 @@ type OAuth2Client = oauth2::basic::BasicClient<
+     oauth2::EndpointSet,
+ >;
+ 
+-/// Environment variable holding the shared token the local build sends to its server.
++// The shared token of the local build lives next to the credentials it belongs to.
+ #[cfg(feature = "skip_login")]
+-const LOCAL_TOKEN_ENV: &str = "WARP_LOCAL_TOKEN";
+-
+-/// The token taken out of the environment by [`capture_local_token`].
+-#[cfg(feature = "skip_login")]
+-static CAPTURED_LOCAL_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+-
+-/// Reads the shared token and removes it from the process environment, so shells and other
+-/// programs started from the terminal do not inherit it. Call once at startup, before any
+-/// other thread exists.
+-#[cfg(feature = "skip_login")]
+-pub fn capture_local_token() {
+-    CAPTURED_LOCAL_TOKEN.get_or_init(|| {
+-        let token = std::env::var(LOCAL_TOKEN_ENV).ok();
+-        // SAFETY: called at the start of `main`, before any other thread exists.
+-        unsafe { std::env::remove_var(LOCAL_TOKEN_ENV) };
+-        token
+-    });
+-}
+-
+-/// The shared token: the captured one, or the environment when nothing was captured.
++pub use warp_server_auth::local_token::capture_local_token;
+ #[cfg(feature = "skip_login")]
+-pub(crate) fn current_local_token() -> Option<String> {
+-    match CAPTURED_LOCAL_TOKEN.get() {
+-        Some(token) => token.clone(),
+-        None => std::env::var(LOCAL_TOKEN_ENV).ok(),
+-    }
+-}
+-
+-/// Maps the configured local token to the credential sent with each request: a bearer token
+-/// when one is set, no authentication otherwise.
+-#[cfg(feature = "skip_login")]
+-pub(crate) fn local_auth_token(token: Option<String>) -> AuthToken {
+-    match token.as_deref().map(str::trim) {
+-        Some(token) if !token.is_empty() => AuthToken::Bearer(token.to_owned()),
+-        _ => AuthToken::NoAuth,
+-    }
+-}
++pub(crate) use warp_server_auth::local_token::{current_local_token, local_auth_token};
+ 
+ /// Reusable authentication-session mechanics for server clients.
+ ///

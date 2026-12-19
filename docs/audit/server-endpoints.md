@@ -36,31 +36,30 @@ into the input and run:
 Both carried the token. They are the first two `/ai/*` endpoints the
 companion server has to answer.
 
-## Expected but not seen, and why
+## Observed since patch 0007 (Drive start-up)
+
+Patch 0007 starts the work that normally follows a login once a server is
+configured. In a 120 s idle run the terminal then also sent, all with the
+token:
+
+| Count | Request | Belongs to |
+|---|---|---|
+| 4 | `POST /graphql/v2` `GetUpdatedCloudObjects` | Drive catch-up poll (about every 30 s) |
+| 4 | `POST /graphql/v2` `GetWorkspacesMetadataForUser` | Workspace, team and model metadata poll |
+| 2 | `POST /graphql/v2` `GetRequestLimitInfo` | now refreshed once more at start |
+
+`GetChatGPTConnection` is gone (the feature is switched off). With every
+answer a 404 the client keeps polling at that pace and logged 123 lines in
+two minutes; there is no retry storm.
+
+## Still not seen, and why
 
 | Missing | Reason |
 |---|---|
-| `GetUser` | `AuthManager::refresh_user` (`app/src/auth/auth_manager.rs`) returns early for the placeholder credentials: "Attempted to refresh a user with no login token, skipping". The log line appears once per start. |
-| Drive object fetch (`fetch_changed_objects`), workspace/team metadata | Started by `TeamTesterStatus::initiate_data_pollers`, which is only called from `AuthManager::on_user_fetched`. No user fetch, so no pollers. |
-| Synced settings (`CloudPreferencesSyncer`), `SettingsInitializer::handle_user_fetched` | Same cause. |
-| Drive websocket (`get_warp_drive_updates` on the rtc address) | `app/src/server/cloud_objects/listener.rs` opens it only once the user has at least one non-welcome Drive object or a team. Nothing was loaded, so it never opens. |
-| Model list (`get_feature_model_choices`), `/ai/multi-agent` | Need interaction (opening the model picker, sending a prompt). |
-
-**Consequence for the Drive plan:** the terminal needs one more client
-patch so that a login-free build runs the post-login start-up work
-(`on_user_fetched` or its equivalent) when a server is configured. Two
-ways, to be decided with a server to test against:
-
-1. Let the placeholder credentials perform the user fetch against the
-   companion server, which answers `GetUser` with the local user. Keeps
-   the upstream flow intact; needs care that a failed fetch (server down)
-   does not log the user out.
-2. Skip the fetch and call the start-up work directly.
-
-Also to check there: `Credentials::Test` maps to `AuthToken::NoAuth` in
-`Credentials::auth_token` (`crates/warp_server_auth/src/credentials.rs`),
-a second path beside the one patch 0002 fixed. Whichever code uses it (the
-websocket is the likely one) would not send the shared token.
+| `GetUser` | By design: the login-free build has no user to fetch. |
+| Drive websocket (`get_warp_drive_updates`) | `app/src/server/cloud_objects/listener.rs` opens it only once the user has at least one non-welcome Drive object or a team. With a stub that stores nothing it never opens. |
+| Model list (`GetFeatureModelChoices`) | No live caller in this build; the server plan adds a one-line client patch (see the plan). |
+| `/ai/multi-agent` | Needs a prompt. |
 
 ## Known from the source, not yet exercised
 
