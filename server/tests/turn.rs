@@ -13,7 +13,8 @@ use tower::ServiceExt;
 use warp_local_server::config::Config;
 use warp_local_server::http::{router, AppState};
 use warp_local_server::provider::{
-    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, ToolCallRequest,
+    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
+    ToolCallRequest,
 };
 use warp_multi_agent_api::client_action::Action;
 use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
@@ -31,7 +32,18 @@ use warp_multi_agent_api::{
 };
 
 fn app_with(provider: Option<Arc<dyn Provider>>) -> Router {
-    let text = "default_model = \"local/m\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n";
+    let text = r#"
+default_model = "local/m"
+[[providers]]
+name = "local"
+kind = "scripted"
+[[providers.models]]
+id = "m"
+display_name = "Model M"
+[[providers.models]]
+id = "tiny"
+context_window = 2000
+"#;
     let config = Config::from_toml(text).unwrap();
     let mut providers = Providers::from_config(&config);
     if let Some(provider) = provider {
@@ -247,8 +259,8 @@ async fn first_request_creates_the_task_and_streams_text() {
         .filter(|e| matches!(e.r#type, Some(EventType::ClientActions(_))))
         .count();
     assert_eq!(
-        batches, 5,
-        "create_task, input echo, first text, append, tool call"
+        batches, 6,
+        "create_task, input echo, first text, append, tool call, title"
     );
     assert!(is_done(events.last().unwrap()));
     assert_eq!(
@@ -347,21 +359,9 @@ async fn tool_result_request_gets_the_follow_up_text() {
             },
         )),
     });
-    let call = Message {
-        id: "m1".to_owned(),
-        task_id: "T".to_owned(),
-        message: Some(message::Message::ToolCall(ToolCall {
-            tool_call_id: "K".to_owned(),
-            tool: Some(Tool::RunShellCommand(RunShellCommand {
-                command: "echo warp-local-proof".to_owned(),
-                ..Default::default()
-            })),
-        })),
-        ..Default::default()
-    };
     let task = Task {
         id: "T".to_owned(),
-        messages: vec![call],
+        messages: vec![history_call("K")],
         ..Default::default()
     };
     let events = post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
@@ -431,6 +431,7 @@ async fn inputs_are_echoed_before_model_output() {
     });
     let task = Task {
         id: "T".to_owned(),
+        messages: vec![history_call("K")],
         ..Default::default()
     };
     let events = post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
@@ -518,7 +519,7 @@ impl Provider for Hanging {
 }
 
 #[tokio::test]
-async fn dropping_the_response_stops_the_turn() {
+async fn dropping_the_response_cancels_the_provider_stream() {
     let dropped = Arc::new(AtomicBool::new(false));
     let app = app_with(Some(Arc::new(Hanging(Arc::clone(&dropped)))));
     let request = HttpRequest::builder()
@@ -541,27 +542,37 @@ async fn dropping_the_response_stops_the_turn() {
     .expect("the provider stream is dropped within a second");
 }
 
-/// Answers every request with fixed events and records the requests.
+/// Answers request `i` with round `i` of its script (the last round repeats)
+/// and records the requests.
 struct Recording {
-    events: Vec<ProviderEvent>,
+    rounds: Vec<Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>>,
     seen: Arc<Mutex<Vec<ChatRequest>>>,
 }
 
 #[async_trait::async_trait]
 impl Provider for Recording {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        self.seen.lock().unwrap().push(request);
-        Ok(futures::stream::iter(self.events.clone().into_iter().map(Ok)).boxed())
+        let mut seen = self.seen.lock().unwrap();
+        let round = self.rounds[seen.len().min(self.rounds.len() - 1)].clone();
+        seen.push(request);
+        Ok(futures::stream::iter(round?).boxed())
     }
 }
 
-fn recording(events: Vec<ProviderEvent>) -> (Router, Arc<Mutex<Vec<ChatRequest>>>) {
+fn scripted(
+    rounds: Vec<Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>>,
+) -> (Router, Arc<Mutex<Vec<ChatRequest>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let provider = Recording {
-        events,
+        rounds,
         seen: Arc::clone(&seen),
     };
     (app_with(Some(Arc::new(provider))), seen)
+}
+
+/// A provider that answers every request with `events`.
+fn recording(events: Vec<ProviderEvent>) -> (Router, Arc<Mutex<Vec<ChatRequest>>>) {
+    scripted(vec![Ok(events.into_iter().map(Ok).collect())])
 }
 
 fn provider_call(name: &str, arguments: &str) -> ProviderEvent {
@@ -600,24 +611,401 @@ async fn supported_tools_are_offered_and_calls_reach_the_terminal() {
     assert!(is_done(events.last().unwrap()));
 }
 
-#[tokio::test]
-async fn an_unusable_tool_call_finishes_with_an_internal_error() {
-    let (app, _) = recording(vec![
-        ProviderEvent::TextDelta("Looking.".to_owned()),
-        provider_call("grep", "{not json"),
-    ]);
-    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
-    assert_eq!(streamed_text(&events), "Looking.");
-    assert!(tool_calls(&events).is_empty());
+/// A run_shell_command call `id` as the terminal keeps it in the task.
+fn history_call(id: &str) -> Message {
+    Message {
+        id: format!("call-message-{id}"),
+        task_id: "T".to_owned(),
+        message: Some(message::Message::ToolCall(ToolCall {
+            tool_call_id: id.to_owned(),
+            tool: Some(Tool::RunShellCommand(RunShellCommand {
+                command: "echo warp-local-proof".to_owned(),
+                ..Default::default()
+            })),
+        })),
+        ..Default::default()
+    }
+}
+
+/// The reason of the last event, which must be `finished`.
+fn finish_reason(events: &[ResponseEvent]) -> &stream_finished::Reason {
     let Some(EventType::Finished(finished)) = &events.last().unwrap().r#type else {
-        panic!("no finished")
+        panic!("last event is not finished: {:?}", events.last())
     };
-    let Some(stream_finished::Reason::InternalError(error)) = &finished.reason else {
-        panic!("{finished:?}")
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.r#type, Some(EventType::Finished(_))))
+            .count(),
+        1
+    );
+    finished.reason.as_ref().expect("a reason")
+}
+
+fn internal_error(events: &[ResponseEvent]) -> String {
+    match finish_reason(events) {
+        stream_finished::Reason::InternalError(error) => error.message.clone(),
+        other => panic!("not internal_error: {other:?}"),
+    }
+}
+
+fn with_model(mut request: Request, model: &str, tools: &[ToolType]) -> Request {
+    request.settings = Some(Settings {
+        model_config: Some(warp_multi_agent_api::request::settings::ModelConfig {
+            base: model.to_owned(),
+            ..Default::default()
+        }),
+        supported_tools: tools.iter().map(|&tool| tool as i32).collect(),
+        ..Default::default()
+    });
+    request
+}
+
+#[tokio::test]
+async fn provider_failure_is_reported_in_band() {
+    let (app, _) = scripted(vec![Err(ProviderError::Unavailable(
+        "connection refused".to_owned(),
+    ))]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(matches!(events[0].r#type, Some(EventType::Init(_))));
+    let create = position(&events, |a| matches!(a, Action::CreateTask(_))).expect("create_task");
+    let echo = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::UserQuery(_)))
+    })
+    .expect("echo");
+    let notice = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::AgentOutput(_)))
+    })
+    .expect("notice");
+    assert!(create < echo && echo < notice, "{create} {echo} {notice}");
+    let text = streamed_text(&events);
+    assert!(text.contains("Could not reach"), "{text}");
+    assert!(text.contains("local"), "{text}");
+    assert!(text.contains("connection refused"), "{text}");
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::LlmUnavailable(_)
+    ));
+
+    let (app, _) = scripted(vec![Err(ProviderError::InvalidApiKey)]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(matches!(events[0].r#type, Some(EventType::Init(_))));
+    let stream_finished::Reason::InvalidApiKey(invalid) = finish_reason(&events) else {
+        panic!("{:?}", events.last())
     };
     assert!(
-        error.message.contains("Arguments were not valid JSON"),
+        invalid.model_name.contains("local"),
         "{}",
-        error.message
+        invalid.model_name
     );
+    assert!(invalid.model_name.contains('m'), "{}", invalid.model_name);
+    assert_eq!(invalid.model_name, "local/m");
+
+    let (app, _) = scripted(vec![Err(ProviderError::ContextWindowExceeded)]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::ContextWindowExceeded(_)
+    ));
+
+    let (app, _) = scripted(vec![Err(ProviderError::Other(
+        "environment variable KEY_VAR is not set".to_owned(),
+    ))]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(internal_error(&events).contains("KEY_VAR"));
+
+    // An error after streamed text still ends the stream in-band, and the
+    // text stays.
+    let (app, _) = scripted(vec![Ok(vec![
+        Ok(ProviderEvent::TextDelta("Partial answer".to_owned())),
+        Err(ProviderError::Unavailable("stream reset".to_owned())),
+    ])]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    let text = streamed_text(&events);
+    assert!(text.starts_with("Partial answer"), "{text}");
+    assert!(
+        text.contains("Could not reach local: stream reset"),
+        "{text}"
+    );
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::LlmUnavailable(_)
+    ));
+}
+
+#[tokio::test]
+async fn bad_tool_arguments_are_repaired_without_reaching_the_terminal() {
+    let (app, seen) = scripted(vec![
+        Ok(vec![
+            Ok(ProviderEvent::TextDelta("Looking.".to_owned())),
+            Ok(provider_call("grep", "{not json")),
+        ]),
+        Ok(vec![
+            Ok(ProviderEvent::TextDelta("Searching now.".to_owned())),
+            Ok(provider_call("grep", r#"{"queries":["fn main"]}"#)),
+        ]),
+    ]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(matches!(&calls[0].tool, Some(Tool::Grep(grep)) if grep.queries == ["fn main"]));
+    // Both rounds' text form one message, without repeating the first.
+    assert_eq!(streamed_text(&events), "Looking.\n\nSearching now.");
+    let text_messages = added_messages(&events)
+        .into_iter()
+        .filter(|m| matches!(m.message, Some(message::Message::AgentOutput(_))))
+        .count();
+    assert_eq!(text_messages, 1);
+    assert!(is_done(events.last().unwrap()));
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let repair = &seen[1].messages;
+    let assistant = &repair[repair.len() - 2];
+    assert_eq!(assistant.role, Role::Assistant);
+    assert_eq!(assistant.content, "Looking.");
+    assert_eq!(assistant.tool_calls[0].arguments, "{not json");
+    let tool = repair.last().unwrap();
+    assert_eq!(tool.role, Role::Tool);
+    assert_eq!(
+        tool.tool_call_id.as_deref(),
+        Some(assistant.tool_calls[0].id.as_str())
+    );
+    assert!(
+        tool.content.starts_with("Arguments were not valid JSON"),
+        "{}",
+        tool.content
+    );
+    drop(seen);
+
+    let (app, seen) = scripted(vec![Ok(vec![Ok(provider_call("grep", "{not json"))])]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    assert!(tool_calls(&events).is_empty());
+    let message = internal_error(&events);
+    assert!(
+        message.starts_with(
+            "The model kept producing invalid tool calls: Arguments were not valid JSON"
+        ),
+        "{message}"
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn system_message_and_history_reach_the_provider() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let history = |id: &str, payload| Message {
+        id: id.to_owned(),
+        task_id: "T".to_owned(),
+        message: Some(payload),
+        ..Default::default()
+    };
+    let task = Task {
+        id: "T".to_owned(),
+        messages: vec![
+            history(
+                "h1",
+                message::Message::UserQuery(message::UserQuery {
+                    query: "first".to_owned(),
+                    ..Default::default()
+                }),
+            ),
+            history(
+                "h2",
+                message::Message::AgentOutput(message::AgentOutput {
+                    text: "answer".to_owned(),
+                }),
+            ),
+        ],
+        ..Default::default()
+    };
+    let mut request = with_model(
+        request_with(vec![user_query("second")], vec![task], "C"),
+        "local/m",
+        &[ToolType::Grep, ToolType::RunShellCommand],
+    );
+    request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
+        directory: Some(warp_multi_agent_api::input_context::Directory {
+            pwd: "/work/project".to_owned(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()));
+
+    let seen = seen.lock().unwrap();
+    let chat = &seen[0];
+    assert_eq!(chat.model, "m");
+    let roles: Vec<Role> = chat.messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![Role::System, Role::User, Role::Assistant, Role::User]
+    );
+    assert!(chat.messages[0].content.contains("`run_shell_command`"));
+    assert!(chat.messages[0]
+        .content
+        .contains("Working directory: /work/project"));
+    let contents: Vec<&str> = chat.messages[1..]
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(contents, vec!["first", "answer", "second"]);
+    let names: Vec<&str> = chat.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["run_shell_command", "grep"]);
+}
+
+/// The description of every update_task_description action, with its task.
+fn titles(events: &[ResponseEvent]) -> Vec<(String, String)> {
+    actions(events)
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::UpdateTaskDescription(update) => {
+                Some((update.task_id.clone(), update.description.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn first_request_sets_a_title() {
+    let events = post_agent(
+        &app(),
+        request_with(vec![user_query("  Fix the build\nsecond line")], vec![], ""),
+    )
+    .await;
+    let task_id = actions(&events)
+        .into_iter()
+        .find_map(|a| match a {
+            Action::CreateTask(create) => create.task.as_ref().map(|t| t.id.clone()),
+            _ => None,
+        })
+        .expect("create_task");
+    assert_eq!(titles(&events), vec![(task_id, "Fix the build".to_owned())]);
+    // After all output, right before finished.
+    let title = position(&events, |a| matches!(a, Action::UpdateTaskDescription(_))).unwrap();
+    assert_eq!(title, events.len() - 2);
+    assert!(is_done(events.last().unwrap()));
+
+    let long = "é".repeat(100);
+    let events = post_agent(&app(), request_with(vec![user_query(&long)], vec![], "")).await;
+    assert_eq!(titles(&events)[0].1, "é".repeat(60));
+
+    let task = Task {
+        id: "T".to_owned(),
+        ..Default::default()
+    };
+    let events = post_agent(
+        &app(),
+        request_with(vec![user_query("again")], vec![task], "C"),
+    )
+    .await;
+    assert!(titles(&events).is_empty());
+}
+
+#[tokio::test]
+async fn model_used_is_announced() {
+    let events = post_agent(&app(), request_with(vec![user_query("hi")], vec![], "")).await;
+    let used: Vec<&message::ModelUsed> = added_messages(&events)
+        .into_iter()
+        .filter_map(|m| match &m.message {
+            Some(message::Message::ModelUsed(used)) => Some(used),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(used.len(), 1, "{used:?}");
+    assert_eq!(used[0].model_id, "local/m");
+    assert_eq!(used[0].model_display_name, "Model M");
+    assert!(!used[0].is_fallback);
+    let announced = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::ModelUsed(_)))
+    })
+    .unwrap();
+    let output = position(&events, |a| {
+        adds(a, |m| matches!(m, message::Message::AgentOutput(_)))
+    })
+    .unwrap();
+    assert_eq!(announced, output, "announced with the first output");
+
+    // A model without a display name is shown by its id.
+    let request = with_model(
+        request_with(vec![user_query("hi")], vec![], ""),
+        "local/tiny",
+        &[],
+    );
+    let events = post_agent(&app(), request).await;
+    let name = added_messages(&events)
+        .into_iter()
+        .find_map(|m| match &m.message {
+            Some(message::Message::ModelUsed(used)) => Some(used.model_display_name.clone()),
+            _ => None,
+        })
+        .expect("model_used");
+    assert_eq!(name, "tiny");
+}
+
+#[tokio::test]
+async fn tools_missing_from_supported_tools_are_not_offered() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let request = with_model(
+        request_with(vec![user_query("q")], vec![], ""),
+        "auto",
+        &[
+            ToolType::RunShellCommand,
+            ToolType::ReadShellCommandOutput,
+            ToolType::Grep,
+            ToolType::FileGlobV2,
+        ],
+    );
+    post_agent(&app, request).await;
+    let seen = seen.lock().unwrap();
+    let names: Vec<&str> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(!names.contains(&"read_files"), "{names:?}");
+    assert!(!names.contains(&"edit_files"), "{names:?}");
+    assert_eq!(
+        names,
+        vec![
+            "run_shell_command",
+            "wait_for_command",
+            "grep",
+            "find_files"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_with_nothing_to_answer_is_not_sent_to_the_provider() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let result = user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: "unknown".to_owned(),
+        result: Some(tool_call_result::Result::RunShellCommand(
+            RunShellCommandResult::default(),
+        )),
+    });
+    let task = Task {
+        id: "T".to_owned(),
+        ..Default::default()
+    };
+    let events = post_agent(&app, request_with(vec![result], vec![task], "C")).await;
+    let message = internal_error(&events);
+    assert!(message.contains("nothing"), "{message}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_too_large_for_the_model_is_not_sent() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let request = with_model(
+        request_with(vec![user_query(&"word ".repeat(2000))], vec![], ""),
+        "local/tiny",
+        &[],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(position(&events, |a| matches!(a, Action::CreateTask(_))).is_some());
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::ContextWindowExceeded(_)
+    ));
+    assert!(seen.lock().unwrap().is_empty());
 }

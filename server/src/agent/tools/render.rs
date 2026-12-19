@@ -10,7 +10,7 @@ use warp_multi_agent_api::{
     LongRunningShellCommandSnapshot, ShellCommandFinished,
 };
 
-use crate::agent::history::result_name;
+use super::results::result_name;
 
 /// What the model is told for a tool call the user cancelled or rejected.
 pub const CANCELLED: &str = "The user cancelled this tool call.";

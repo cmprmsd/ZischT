@@ -3,6 +3,7 @@
 //! model sees for each tool result.
 
 mod render;
+mod results;
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -20,6 +21,7 @@ use super::events;
 use crate::provider::{ToolCallRequest, ToolSpec};
 
 pub use render::{render_result, CANCELLED};
+pub use results::{input_result_name, rewrap_result};
 
 /// The longest wait `wait_for_command` asks for; the terminal caps waits there too.
 const MAX_WAIT_SECONDS: i64 = 120;
@@ -87,9 +89,10 @@ fn spec(name: &str) -> ToolSpec {
         ),
         "wait_for_command" => (
             "Wait for a command that run_shell_command reported as still running, and return \
-             its output. With seconds, wait that long and return the output so far; without \
-             it, wait until the command finishes (at most 120 seconds, after which the output \
-             so far is returned).",
+             its output. With seconds, wait at most that long: the result is the output so far, \
+             or the final result if the command finishes sooner. Without seconds, wait until \
+             the command finishes (at most 120 seconds, after which the output so far is \
+             returned).",
             object(
                 json!({
                     "command_id": {
@@ -195,8 +198,9 @@ fn spec(name: &str) -> ToolSpec {
              lines matching any of the queries. Queries are regular expressions (extended \
              syntax, case-sensitive): escape characters such as . ( [ { * + ? to match them \
              literally. Results are file paths and line numbers only, without the matching \
-             text; use read_files to see the lines. Inside a git repository, files ignored by \
-             git are skipped.",
+             text; use read_files to see the lines. Hidden files and files ignored by git may \
+             be skipped. The search engine differs between sessions, so stick to basic \
+             extended syntax: no \\d, \\w or lookaround.",
             object(
                 json!({
                     "queries": {
@@ -579,6 +583,19 @@ pub fn call_name_and_arguments(call: &message::ToolCall) -> Option<(String, Stri
         _ => return None,
     };
     Some((name.to_owned(), arguments.to_string()))
+}
+
+/// The function name of a tool call in the catalogue; None for other tools.
+pub fn call_name(call: &message::ToolCall) -> Option<&'static str> {
+    Some(match call.tool.as_ref()? {
+        Tool::RunShellCommand(_) => "run_shell_command",
+        Tool::ReadShellCommandOutput(_) => "wait_for_command",
+        Tool::ReadFiles(_) => "read_files",
+        Tool::ApplyFileDiffs(_) => "edit_files",
+        Tool::Grep(_) => "grep",
+        Tool::FileGlobV2(_) => "find_files",
+        _ => return None,
+    })
 }
 
 /// The protocol field name of a tool call's tool, "unknown" when unset.

@@ -1,0 +1,167 @@
+use super::*;
+use crate::provider::{Role, ToolCallRequest};
+
+fn plain(role: Role, content: &str) -> ChatMessage {
+    ChatMessage {
+        role,
+        content: content.to_owned(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    }
+}
+
+fn call(id: &str) -> ChatMessage {
+    ChatMessage {
+        tool_calls: vec![ToolCallRequest {
+            id: id.to_owned(),
+            name: "grep".to_owned(),
+            arguments: "{}".to_owned(),
+        }],
+        ..plain(Role::Assistant, "")
+    }
+}
+
+fn result(id: &str, content: &str) -> ChatMessage {
+    ChatMessage {
+        tool_call_id: Some(id.to_owned()),
+        ..plain(Role::Tool, content)
+    }
+}
+
+/// A string of `tokens` estimated tokens.
+fn text(tokens: usize) -> String {
+    "x".repeat(tokens * 3)
+}
+
+/// A context window whose budget (80 %) is `tokens`.
+fn window(tokens: u32) -> u32 {
+    tokens * 5 / 4
+}
+
+#[test]
+fn under_budget_is_untouched() {
+    let mut messages = vec![
+        plain(Role::System, &text(100)),
+        plain(Role::User, &text(100)),
+        call("a"),
+        result("a", &text(100)),
+        plain(Role::Assistant, &text(100)),
+    ];
+    let before = messages.clone();
+    assert_eq!(fit(&mut messages, window(1_000)), Ok(()));
+    assert_eq!(messages, before);
+}
+
+#[test]
+fn oldest_tool_outputs_go_first() {
+    let mut messages = vec![
+        plain(Role::System, "s"),
+        plain(Role::User, "q1"),
+        call("a"),
+        result("a", &text(400)),
+        call("b"),
+        result("b", &text(400)),
+        plain(Role::User, "q2"),
+        call("c"),
+        result("c", &text(400)),
+        plain(Role::Assistant, "done"),
+    ];
+    // Removing one output is enough.
+    assert_eq!(fit(&mut messages, window(1_000)), Ok(()));
+    assert_eq!(messages.len(), 10, "no message is dropped");
+    assert_eq!(messages[3].content, OUTPUT_REMOVED);
+    assert_eq!(messages[3].tool_call_id.as_deref(), Some("a"));
+    assert_eq!(messages[5].content, text(400));
+    assert_eq!(messages[8].content, text(400));
+
+    // Outputs among the last four messages are kept even when over budget,
+    // and the conversation is shortened instead.
+    let mut messages = vec![
+        plain(Role::System, "s"),
+        plain(Role::User, &text(100)),
+        call("a"),
+        result("a", &text(400)),
+        plain(Role::User, "q2"),
+        call("b"),
+        result("b", &text(400)),
+        plain(Role::Assistant, "done"),
+    ];
+    assert_eq!(fit(&mut messages, window(450)), Ok(()));
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[1].content, "q2");
+    assert_eq!(messages[3].content, text(400));
+}
+
+#[test]
+fn tool_calls_and_results_are_dropped_together() {
+    let mut messages = vec![
+        plain(Role::System, "s"),
+        plain(Role::User, &text(300)),
+        call("a"),
+        result("a", "short"),
+        plain(Role::Assistant, &text(300)),
+        plain(Role::User, &text(300)),
+        call("b"),
+        result("b", "short"),
+        plain(Role::User, "q3"),
+        plain(Role::Assistant, "a3"),
+    ];
+    assert_eq!(fit(&mut messages, window(800)), Ok(()));
+    // The first span (q1 and everything up to q2) goes as a whole.
+    let roles: Vec<Role> = messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::Tool,
+            Role::User,
+            Role::Assistant
+        ]
+    );
+    assert_eq!(messages[2].tool_calls[0].id, "b");
+    assert_eq!(messages[3].tool_call_id.as_deref(), Some("b"));
+    // Every remaining call still has its result right after it.
+    for (index, message) in messages.iter().enumerate() {
+        for call in &message.tool_calls {
+            assert_eq!(
+                messages[index + 1].tool_call_id.as_deref(),
+                Some(call.id.as_str())
+            );
+        }
+    }
+}
+
+#[test]
+fn too_large_when_the_last_turn_alone_exceeds_the_budget() {
+    let mut messages = vec![
+        plain(Role::System, "s"),
+        plain(Role::User, "q1"),
+        plain(Role::Assistant, "a1"),
+        plain(Role::User, &text(2_000)),
+    ];
+    assert_eq!(fit(&mut messages, window(1_000)), Err(TooLarge));
+
+    // The system message counts too.
+    let mut messages = vec![
+        plain(Role::System, &text(900)),
+        plain(Role::User, &text(200)),
+    ];
+    assert_eq!(fit(&mut messages, window(1_000)), Err(TooLarge));
+}
+
+#[test]
+fn system_message_is_never_removed() {
+    let mut messages = vec![
+        plain(Role::System, &text(500)),
+        plain(Role::User, &text(400)),
+        plain(Role::Assistant, &text(400)),
+        plain(Role::User, "q2"),
+    ];
+    assert_eq!(fit(&mut messages, window(1_000)), Ok(()));
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, Role::System);
+    assert_eq!(messages[0].content, text(500));
+    assert_eq!(messages[1].content, "q2");
+}

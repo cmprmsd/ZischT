@@ -4,9 +4,9 @@ use std::time::SystemTime;
 
 use prost_types::FieldMask;
 use warp_multi_agent_api::client_action::{
-    Action, AddMessagesToTask, AppendToMessageContent, CreateTask,
+    Action, AddMessagesToTask, AppendToMessageContent, CreateTask, UpdateTaskDescription,
 };
-use warp_multi_agent_api::message::{self, AgentOutput};
+use warp_multi_agent_api::message::{self, AgentOutput, ModelUsed};
 use warp_multi_agent_api::response_event::stream_finished::{
     ContextWindowExceeded, Done, InternalError, InvalidApiKey, LlmUnavailable, Reason,
 };
@@ -107,6 +107,25 @@ pub fn append_text(task_id: &str, message_id: &str, delta: &str) -> ResponseEven
             }),
         },
     )])
+}
+
+/// Sets the task's description, which the terminal shows as the conversation title.
+pub fn update_task_description(task_id: &str, description: &str) -> ResponseEvent {
+    actions(vec![Action::UpdateTaskDescription(UpdateTaskDescription {
+        task_id: task_id.to_owned(),
+        description: description.to_owned(),
+    })])
+}
+
+/// The message that tells the terminal which model answered.
+pub fn model_used(task_id: &str, request_id: &str, model_id: &str, display_name: &str) -> Message {
+    let mut message = new_message(task_id, request_id);
+    message.message = Some(message::Message::ModelUsed(ModelUsed {
+        model_id: model_id.to_owned(),
+        model_display_name: display_name.to_owned(),
+        ..Default::default()
+    }));
+    message
 }
 
 fn finished(reason: Reason) -> ResponseEvent {

@@ -319,13 +319,14 @@ fn bad_calls_are_explained() {
     );
 
     let missing = parse_err("run_shell_command", r#"{"is_risky":true}"#);
-    assert!(missing.contains("command"), "{missing}");
-    assert!(parse_err("run_shell_command", r#"{"command":"  "}"#).contains("command"));
+    assert!(missing.contains("missing field `command`"), "{missing}");
+    let blank = parse_err("run_shell_command", r#"{"command":"  "}"#);
+    assert!(blank.starts_with("The command is empty"), "{blank}");
 
     let nothing = parse_err("edit_files", r#"{"summary":"Nothing"}"#);
-    assert!(nothing.contains("edits"), "{nothing}");
+    assert!(nothing.starts_with("Nothing to do"), "{nothing}");
     let empty = parse_err("edit_files", r#"{"summary":"s","edits":[],"new_files":[]}"#);
-    assert!(empty.contains("edits"), "{empty}");
+    assert!(empty.starts_with("Nothing to do"), "{empty}");
 
     let unavailable = parse_call(
         &call("read_files", r#"{"files":[{"path":"a"}]}"#),
@@ -368,6 +369,7 @@ fn call_name_and_arguments_round_trips() {
         let first = parse_call(&call(name, arguments), &[]).unwrap();
         let (round_name, round_arguments) = call_name_and_arguments(&first).unwrap();
         assert_eq!(round_name, name);
+        assert_eq!(call_name(&first), Some(name));
         let second = parse_call(&call(&round_name, &round_arguments), &[]).unwrap();
         assert_eq!(first, second, "{name} {round_arguments}");
     }
@@ -377,6 +379,7 @@ fn call_name_and_arguments_round_trips() {
         tool: Some(Tool::SearchCodebase(Default::default())),
     };
     assert_eq!(call_name_and_arguments(&other), None);
+    assert_eq!(call_name(&other), None);
 }
 
 #[test]

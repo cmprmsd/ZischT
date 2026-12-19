@@ -731,3 +731,35 @@ fn input_results_are_rendered_for_the_model() {
     );
     assert_eq!(read(&request).history[2].content, "No matches.");
 }
+
+#[test]
+fn context_comes_from_the_input_or_else_the_latest_history_message() {
+    let in_history = |pwd: &str| InputContext {
+        directory: Some(warp_multi_agent_api::input_context::Directory {
+            pwd: pwd.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let past = vec![
+        message::Message::UserQuery(message::UserQuery {
+            query: "old".into(),
+            context: Some(in_history("/old")),
+            ..Default::default()
+        }),
+        history_text("answer"),
+        message::Message::UserQuery(message::UserQuery {
+            query: "newer".into(),
+            context: Some(in_history("/newer")),
+            ..Default::default()
+        }),
+        history_text("answer"),
+    ];
+    let turn = read(&with_history(resume(), past.clone()));
+    assert_eq!(turn.context, Some(in_history("/newer")));
+
+    let turn = read(&with_context(with_history(inputs(vec![query("q")]), past)));
+    assert_eq!(turn.context, Some(context()));
+
+    assert_eq!(read(&inputs(vec![query("q")])).context, None);
+}

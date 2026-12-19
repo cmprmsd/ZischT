@@ -7,14 +7,13 @@
 
 use std::collections::HashSet;
 
-use warp_multi_agent_api::message::{self, tool_call_result::Result as HistoryResult};
-use warp_multi_agent_api::request::input::tool_call_result::Result as InputResult;
+use warp_multi_agent_api::message;
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
 use warp_multi_agent_api::{InputContext, Message, Request, Task, ToolType};
 
 use super::events;
-use super::tools::{self, CANCELLED};
+use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
 
 /// Where new ids come from.
@@ -47,6 +46,8 @@ pub struct Turn {
     /// The new inputs as task messages, to send back before any model output.
     pub echoes: Vec<Message>,
     pub kind: TurnKind,
+    /// The user's environment: the request's, or else the latest one in the history.
+    pub context: Option<InputContext>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,11 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         .collect();
 
     let past = root.map_or(&[][..], |task| task.messages.as_slice());
+    let context = request
+        .input
+        .as_ref()
+        .and_then(|input| input.context.clone())
+        .or_else(|| past.iter().rev().find_map(message_context));
     let mut history = Vec::new();
     for payload in past
         .iter()
@@ -107,6 +113,16 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         history: answer_dangling_calls(history),
         echoes,
         kind,
+        context,
+    }
+}
+
+/// The input context a user query or tool result in the history carries.
+fn message_context(message: &Message) -> Option<InputContext> {
+    match message.message.as_ref()? {
+        message::Message::UserQuery(query) => query.context.clone(),
+        message::Message::ToolCallResult(result) => result.context.clone(),
+        _ => None,
     }
 }
 
@@ -391,79 +407,6 @@ fn user_input_kind(input: &user_input::Input) -> &'static str {
         user_input::Input::ConversationHandoff(_) => "conversation_handoff",
         user_input::Input::AgentWake(_) => "agent_wake",
     }
-}
-
-/// The request and history wrappers of a tool result share payload types but
-/// not field numbers. This pairs each request-side variant with its history
-/// variant and its name, and generates the re-wrap and the two name lookups.
-macro_rules! result_variants {
-    ($($input:ident => $history:ident, $name:literal;)*) => {
-        /// The history-side form of a request-side tool result.
-        #[allow(deprecated)]
-        fn rewrap_result(result: &InputResult) -> HistoryResult {
-            match result {
-                $(InputResult::$input(payload) => HistoryResult::$history(payload.clone()),)*
-            }
-        }
-
-        /// The protocol field name of a request-side tool result.
-        #[allow(deprecated)]
-        fn input_result_name(result: &InputResult) -> &'static str {
-            match result {
-                $(InputResult::$input(_) => $name,)*
-            }
-        }
-
-        /// The name of a history-side tool result's tool.
-        #[allow(deprecated)]
-        pub(super) fn result_name(result: &HistoryResult) -> &'static str {
-            match result {
-                $(HistoryResult::$history(_) => $name,)*
-                HistoryResult::Server(_) => "server",
-                HistoryResult::Cancel(_) => "cancel",
-                HistoryResult::Subagent(_) => "subagent",
-            }
-        }
-    };
-}
-
-result_variants! {
-    RunShellCommand => RunShellCommand, "run_shell_command";
-    ReadFiles => ReadFiles, "read_files";
-    SearchCodebase => SearchCodebase, "search_codebase";
-    ApplyFileDiffs => ApplyFileDiffs, "apply_file_diffs";
-    SuggestPlan => SuggestPlan, "suggest_plan";
-    SuggestCreatePlan => SuggestCreatePlan, "suggest_create_plan";
-    Grep => Grep, "grep";
-    FileGlob => FileGlob, "file_glob";
-    ReadMcpResource => ReadMcpResource, "read_mcp_resource";
-    CallMcpTool => CallMcpTool, "call_mcp_tool";
-    WriteToLongRunningShellCommand => WriteToLongRunningShellCommand,
-        "write_to_long_running_shell_command";
-    SuggestNewConversation => SuggestNewConversation, "suggest_new_conversation";
-    FileGlobV2 => FileGlobV2, "file_glob_v2";
-    SuggestPrompt => SuggestPrompt, "suggest_prompt";
-    OpenCodeReview => OpenCodeReview, "open_code_review";
-    InitProject => InitProject, "init_project";
-    ReadDocuments => ReadDocuments, "read_documents";
-    EditDocuments => EditDocuments, "edit_documents";
-    CreateDocuments => CreateDocuments, "create_documents";
-    ReadShellCommandOutput => ReadShellCommandOutput, "read_shell_command_output";
-    UseComputer => UseComputer, "use_computer";
-    InsertReviewComments => InsertReviewComments, "insert_review_comments";
-    RequestComputerUse => RequestComputerUseResult, "request_computer_use";
-    ReadSkill => ReadSkill, "read_skill";
-    FetchConversation => FetchConversation, "fetch_conversation";
-    SendMessageToAgent => SendMessageToAgent, "send_message_to_agent";
-    TransferShellCommandControlToUser => TransferShellCommandControlToUser,
-        "transfer_shell_command_control_to_user";
-    AskUserQuestion => AskUserQuestion, "ask_user_question";
-    UploadFileArtifact => UploadFileArtifact, "upload_file_artifact";
-    RunAgentsResult => RunAgentsResult, "run_agents_result";
-    WaitForEvents => WaitForEvents, "wait_for_events";
-    StartRecording => StartRecording, "start_recording";
-    StopRecording => StopRecording, "stop_recording";
-    DeniedByHook => DeniedByHook, "denied_by_hook";
 }
 
 #[cfg(test)]

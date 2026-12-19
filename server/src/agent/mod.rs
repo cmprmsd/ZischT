@@ -1,6 +1,8 @@
 //! The agent endpoints: one request is one turn against a provider, streamed
 //! back as server-sent events.
 
+pub mod budget;
+pub mod context;
 pub mod events;
 pub mod history;
 pub mod tools;
@@ -16,17 +18,23 @@ use futures::StreamExt;
 use prost::Message as _;
 use tokio::sync::mpsc;
 use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
-use warp_multi_agent_api::{Request, ResponseEvent};
+use warp_multi_agent_api::{Message, Request, ResponseEvent, ToolType};
 
-use crate::config::Config;
+use crate::config::{Config, ModelConfig, ProviderConfig};
 use crate::http::AppState;
-use crate::provider::{ChatRequest, ProviderError, ProviderEvent, Providers};
+use crate::provider::{
+    ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
+};
 use crate::sse::sse_frame;
 use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
 
 /// Events buffered between the turn task and the response body.
 const EVENT_BUFFER: usize = 16;
+/// Provider rounds allowed after the first when the model's tool calls cannot be used.
+const MAX_REPAIR_ROUNDS: usize = 2;
+/// Longest conversation title, in characters.
+const TITLE_CHARS: usize = 60;
 
 /// `POST /ai/multi-agent`: runs one turn and streams its events.
 pub async fn multi_agent(State(state): State<AppState>, body: Bytes) -> Response {
@@ -98,8 +106,13 @@ struct Output {
     task_id: String,
     /// The agent text message of this response, once its first chunk is sent.
     text_message_id: Option<String>,
+    /// Set when a new provider round starts after text was sent, so the
+    /// round's text starts a new paragraph of the same message.
+    paragraph_break: bool,
+    /// Sent with the first model output, so the block shows the model.
+    model_used: Option<Message>,
     text_chars: usize,
-    tool_names: Vec<String>,
+    tool_names: Vec<&'static str>,
 }
 
 impl Output {
@@ -110,34 +123,66 @@ impl Output {
             .map_err(|_| Closed)
     }
 
+    /// Adds `message`, preceded by the model announcement if it is still due.
+    async fn add(&mut self, message: Message) -> Result<(), Closed> {
+        let messages = self
+            .model_used
+            .take()
+            .into_iter()
+            .chain([message])
+            .collect();
+        self.send(events::add_messages(&self.task_id, messages))
+            .await
+    }
+
+    /// A new provider round begins.
+    fn start_round(&mut self) {
+        self.paragraph_break = self.text_message_id.is_some();
+    }
+
     /// The first chunk adds a text message; later chunks append to it.
     async fn text(&mut self, delta: &str) -> Result<(), Closed> {
         if delta.is_empty() {
             return Ok(());
         }
-        self.text_chars += delta.chars().count();
-        let event = match &self.text_message_id {
-            Some(message_id) => events::append_text(&self.task_id, message_id, delta),
-            None => {
-                let mut message = events::new_message(&self.task_id, &self.request_id);
-                message.message = Some(message::Message::AgentOutput(AgentOutput {
-                    text: delta.to_owned(),
-                }));
-                self.text_message_id = Some(message.id.clone());
-                events::add_messages(&self.task_id, vec![message])
-            }
+        let delta = if std::mem::take(&mut self.paragraph_break) {
+            format!("\n\n{delta}")
+        } else {
+            delta.to_owned()
         };
-        self.send(event).await
+        self.text_chars += delta.chars().count();
+        match &self.text_message_id {
+            Some(message_id) => {
+                self.send(events::append_text(&self.task_id, message_id, &delta))
+                    .await
+            }
+            None => {
+                let message = self.agent_text(delta);
+                self.text_message_id = Some(message.id.clone());
+                self.add(message).await
+            }
+        }
+    }
+
+    /// A message from the server rather than the model, in its own text message.
+    async fn notice(&mut self, text: String) -> Result<(), Closed> {
+        let message = self.agent_text(text);
+        self.send(events::add_messages(&self.task_id, vec![message]))
+            .await
+    }
+
+    fn agent_text(&self, text: String) -> Message {
+        let mut message = events::new_message(&self.task_id, &self.request_id);
+        message.message = Some(message::Message::AgentOutput(AgentOutput { text }));
+        message
     }
 
     async fn tool_call(&mut self, call: ToolCall) -> Result<(), Closed> {
-        let name = tools::call_name_and_arguments(&call)
-            .map_or_else(|| tools::protocol_name(&call).to_owned(), |(name, _)| name);
-        self.tool_names.push(name);
+        self.tool_names
+            .push(tools::call_name(&call).unwrap_or_else(|| tools::protocol_name(&call)));
         let mut message = events::new_message(&self.task_id, &self.request_id);
         message.message = Some(message::Message::ToolCall(call));
-        self.send(events::add_messages(&self.task_id, vec![message]))
-            .await
+        self.add(message).await
     }
 
     fn log_finished(&self, reason: &str) {
@@ -178,12 +223,20 @@ async fn run_turn(
         tasks.iter().map(|task| task.messages.len()).sum::<usize>()
     );
     let echoes = std::mem::take(&mut turn.echoes);
+    let (provider_config, model) = config.resolve_model(&turn.wire_model);
 
     let mut output = Output {
         sender,
         request_id: turn.request_id.clone(),
         task_id: turn.task_id.clone(),
         text_message_id: None,
+        paragraph_break: false,
+        model_used: Some(events::model_used(
+            &turn.task_id,
+            &turn.request_id,
+            &format!("{}/{}", provider_config.name, model.id),
+            model.display_name.as_deref().unwrap_or(&model.id),
+        )),
         text_chars: 0,
         tool_names: Vec::new(),
     };
@@ -196,13 +249,21 @@ async fn run_turn(
             output.send(events::create_task(&output.task_id)).await?;
         }
         // The terminal keeps only what the server sends, so the inputs go back
-        // into the task before any model output.
+        // into the task before any model output, and before any error, so the
+        // user's query stays in the conversation for a retry.
         if !echoes.is_empty() {
             output
                 .send(events::add_messages(&output.task_id, echoes))
                 .await?;
         }
         let outcome = respond(&config, &providers, &turn, &mut output).await?;
+        if turn.is_first {
+            if let Some(title) = title(&turn.history) {
+                output
+                    .send(events::update_task_description(&output.task_id, &title))
+                    .await?;
+            }
+        }
         let (event, reason) = match outcome {
             Ok(()) => (events::finished_done(), "done"),
             Err(error) => {
@@ -217,8 +278,16 @@ async fn run_turn(
     output.log_finished(result.unwrap_or("cancelled"));
 }
 
-/// Calls the provider and streams its text and tool calls. The outer error
-/// means the response was dropped; the inner one is how the turn failed.
+/// The conversation title: the first line of the first user message, cut to
+/// [`TITLE_CHARS`] characters.
+fn title(history: &[ChatMessage]) -> Option<String> {
+    let query = history.iter().find(|message| message.role == Role::User)?;
+    let line = query.content.trim().lines().next()?.trim_end();
+    (!line.is_empty()).then(|| line.chars().take(TITLE_CHARS).collect())
+}
+
+/// Prepares the chat and runs the provider rounds. The outer error means the
+/// response was dropped; the inner one is how the turn failed.
 async fn respond(
     config: &Config,
     providers: &Providers,
@@ -230,55 +299,169 @@ async fn respond(
             "This build's server does not support \"{name}\" yet."
         ))));
     }
+    if turn.history.is_empty() {
+        return Ok(Err(FinishError::Internal(
+            "There is nothing to answer: the request holds no message the model can read."
+                .to_owned(),
+        )));
+    }
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
-    let provider = providers.get(&provider_config.name);
-    let chat = ChatRequest {
+    let mut messages = Vec::with_capacity(turn.history.len() + 1);
+    messages.push(ChatMessage {
+        role: Role::System,
+        content: context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref()),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    });
+    messages.extend(turn.history.iter().cloned());
+    if budget::fit(&mut messages, model.context_window).is_err() {
+        return Ok(Err(FinishError::ContextWindowExceeded));
+    }
+    let mut chat = ChatRequest {
         model: model.id.clone(),
-        messages: turn.history.clone(),
+        messages,
         tools: tools::specs(&turn.supported_tools),
     };
-    let map_error = |error: ProviderError| match error {
-        ProviderError::InvalidApiKey => FinishError::InvalidApiKey {
-            provider: provider_config.name.clone(),
-            model: model.id.clone(),
-        },
-        ProviderError::Unavailable(_) => FinishError::LlmUnavailable,
-        ProviderError::ContextWindowExceeded => FinishError::ContextWindowExceeded,
-        ProviderError::Other(message) => FinishError::Internal(message),
-    };
 
+    let mut last_error = String::new();
+    for _ in 0..=MAX_REPAIR_ROUNDS {
+        output.start_round();
+        let round = match provider_round(providers, provider_config, &chat, output).await? {
+            Ok(round) => round,
+            Err(error) => {
+                return Ok(Err(report_provider_error(
+                    error,
+                    provider_config,
+                    model,
+                    output,
+                )
+                .await?))
+            }
+        };
+        match round
+            .calls
+            .iter()
+            .map(|call| tools::parse_call(call, &turn.supported_tools))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(converted) => {
+                for call in converted {
+                    output.tool_call(call).await?;
+                }
+                return Ok(Ok(()));
+            }
+            Err(error) => {
+                tracing::debug!(
+                    "request={} unusable tool call; asking the model again",
+                    output.request_id
+                );
+                ask_for_repair(&mut chat, round, &turn.supported_tools);
+                last_error = error;
+            }
+        }
+    }
+    Ok(Err(FinishError::Internal(format!(
+        "The model kept producing invalid tool calls: {last_error}"
+    ))))
+}
+
+/// What one provider round produced. Its text has already been streamed.
+struct Round {
+    text: String,
+    calls: Vec<ToolCallRequest>,
+}
+
+/// Calls the provider once, streaming its text as it arrives and collecting
+/// its tool calls. Gives up as soon as the response is dropped, which drops
+/// the provider stream.
+async fn provider_round(
+    providers: &Providers,
+    provider_config: &ProviderConfig,
+    chat: &ChatRequest,
+    output: &mut Output,
+) -> Result<Result<Round, ProviderError>, Closed> {
+    let provider = providers.get(&provider_config.name);
     let started = tokio::select! {
         _ = output.sender.closed() => return Err(Closed),
-        started = provider.stream(chat) => started,
+        started = provider.stream(chat.clone()) => started,
     };
     let mut stream = match started {
         Ok(stream) => stream,
-        Err(error) => return Ok(Err(map_error(error))),
+        Err(error) => return Ok(Err(error)),
     };
-    // Tool calls are sent after the text, each as one complete message.
-    let mut calls = Vec::new();
+    let mut round = Round {
+        text: String::new(),
+        calls: Vec::new(),
+    };
     loop {
         let item = tokio::select! {
             _ = output.sender.closed() => return Err(Closed),
             item = stream.next() => item,
         };
         match item {
-            None => break,
-            Some(Err(error)) => return Ok(Err(map_error(error))),
-            Some(Ok(ProviderEvent::TextDelta(delta))) => output.text(&delta).await?,
-            Some(Ok(ProviderEvent::ToolCall(call))) => calls.push(call),
+            None => return Ok(Ok(round)),
+            Some(Err(error)) => return Ok(Err(error)),
+            Some(Ok(ProviderEvent::TextDelta(delta))) => {
+                output.text(&delta).await?;
+                round.text.push_str(&delta);
+            }
+            Some(Ok(ProviderEvent::ToolCall(call))) => round.calls.push(call),
         }
     }
-    let converted = match calls
-        .iter()
-        .map(|call| tools::parse_call(call, &turn.supported_tools))
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(converted) => converted,
-        Err(message) => return Ok(Err(FinishError::Internal(message))),
-    };
-    for call in converted {
-        output.tool_call(call).await?;
+}
+
+/// Appends a failed round to the chat: the assistant message with its calls,
+/// and for each call a tool message, the error for an unusable one.
+fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) {
+    let mut calls = round.calls;
+    for call in &mut calls {
+        if call.id.is_empty() {
+            call.id = events::new_id();
+        }
     }
-    Ok(Ok(()))
+    let answers: Vec<ChatMessage> = calls
+        .iter()
+        .map(|call| ChatMessage {
+            role: Role::Tool,
+            content: match tools::parse_call(call, supported) {
+                Err(error) => error,
+                Ok(_) => "Not run, because another tool call in the same response was \
+                          invalid. Call it again if it is still needed."
+                    .to_owned(),
+            },
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call.id.clone()),
+        })
+        .collect();
+    chat.messages.push(ChatMessage {
+        role: Role::Assistant,
+        content: round.text,
+        tool_calls: calls,
+        tool_call_id: None,
+    });
+    chat.messages.extend(answers);
+}
+
+/// The finish reason for a provider failure, after telling the user which
+/// provider could not be reached when that is the cause.
+async fn report_provider_error(
+    error: ProviderError,
+    provider_config: &ProviderConfig,
+    model: &ModelConfig,
+    output: &mut Output,
+) -> Result<FinishError, Closed> {
+    Ok(match error {
+        ProviderError::InvalidApiKey => FinishError::InvalidApiKey {
+            provider: provider_config.name.clone(),
+            model: model.id.clone(),
+        },
+        ProviderError::Unavailable(cause) => {
+            output
+                .notice(format!("Could not reach {}: {cause}", provider_config.name))
+                .await?;
+            FinishError::LlmUnavailable
+        }
+        ProviderError::ContextWindowExceeded => FinishError::ContextWindowExceeded,
+        ProviderError::Other(message) => FinishError::Internal(message),
+    })
 }

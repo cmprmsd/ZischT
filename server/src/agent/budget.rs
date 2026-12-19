@@ -1,0 +1,84 @@
+//! Keeps a chat request within the model's context window.
+//!
+//! Token counts are estimated, not measured: one token per three characters,
+//! against a budget of 80 % of the window, leaving room for the answer and for
+//! the estimate's error.
+
+use crate::provider::{ChatMessage, Role};
+
+/// What replaces a tool output removed to save space.
+pub const OUTPUT_REMOVED: &str = "[output removed to save space]";
+
+/// Characters per estimated token.
+const CHARS_PER_TOKEN: usize = 3;
+/// Share of the context window, in percent, a request may fill.
+const BUDGET_PERCENT: u64 = 80;
+/// Tool outputs among this many last messages are always kept.
+const KEPT_RECENT: usize = 4;
+
+/// Even the system message and the last user turn exceed the budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
+/// Shrinks `messages` in place to fit; Err when even the minimum does not fit.
+///
+/// First the oldest tool outputs outside the last four messages are replaced
+/// by a short note, then whole user turns (a user message and everything up
+/// to the next one) are dropped from the start, so a tool call never loses its
+/// result. The system message and the last user turn are never touched.
+pub fn fit(messages: &mut Vec<ChatMessage>, context_window: u32) -> Result<(), TooLarge> {
+    let budget = u64::from(context_window) * BUDGET_PERCENT / 100;
+    let mut total: u64 = messages.iter().map(estimate).sum();
+
+    while total > budget {
+        let Some(index) = oldest_removable_output(messages) else {
+            break;
+        };
+        let message = &mut messages[index];
+        total -= estimate(message);
+        message.content = OUTPUT_REMOVED.to_owned();
+        total += estimate(message);
+    }
+
+    while total > budget {
+        let start = messages
+            .iter()
+            .position(|message| message.role != Role::System)
+            .ok_or(TooLarge)?;
+        // The turn ends at the next user message; none means it is the last turn.
+        let end = messages[start + 1..]
+            .iter()
+            .position(|message| message.role == Role::User)
+            .map(|offset| start + 1 + offset)
+            .ok_or(TooLarge)?;
+        total -= messages
+            .drain(start..end)
+            .map(|m| estimate(&m))
+            .sum::<u64>();
+    }
+    Ok(())
+}
+
+/// The first tool message, outside the last few, whose content is longer
+/// than the note that would replace it.
+fn oldest_removable_output(messages: &[ChatMessage]) -> Option<usize> {
+    let limit = messages.len().saturating_sub(KEPT_RECENT);
+    messages[..limit].iter().position(|message| {
+        message.role == Role::Tool && message.content.chars().count() > OUTPUT_REMOVED.len()
+    })
+}
+
+/// Estimated tokens of one message: its text and its tool calls.
+fn estimate(message: &ChatMessage) -> u64 {
+    let chars = message.content.chars().count()
+        + message
+            .tool_calls
+            .iter()
+            .map(|call| call.id.len() + call.name.len() + call.arguments.chars().count())
+            .sum::<usize>();
+    chars.div_ceil(CHARS_PER_TOKEN) as u64
+}
+
+#[cfg(test)]
+#[path = "budget_tests.rs"]
+mod tests;
