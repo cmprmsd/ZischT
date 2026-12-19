@@ -270,11 +270,13 @@ fn queries_and_tool_results_become_chat_messages_in_order() {
     assert_eq!(turn.history[4].content, "next");
 }
 
-/// A valid conversation for providers: every tool message directly follows
-/// the assistant message (or the tool messages after it) holding its call,
-/// once per call.
+/// A valid conversation for strict providers: every tool message directly
+/// follows the assistant message (or the tool messages after it) holding its
+/// call, once per call; no two assistant messages in a row; and it does not
+/// end with an assistant message.
 fn assert_valid(turn: &Turn) {
     let mut open: Vec<String> = Vec::new();
+    let mut previous: Option<Role> = None;
     for message in &turn.history {
         match message.role {
             Role::Tool => {
@@ -285,10 +287,105 @@ fn assert_valid(turn: &Turn) {
             }
             _ => {
                 assert!(open.is_empty(), "unanswered calls {open:?}");
+                assert!(
+                    !(message.role == Role::Assistant && previous == Some(Role::Assistant)),
+                    "consecutive assistant messages: {:?}",
+                    roles(turn)
+                );
                 open = message.tool_calls.iter().map(|c| c.id.clone()).collect();
             }
         }
+        previous = Some(message.role);
     }
+    assert!(open.is_empty(), "unanswered calls {open:?}");
+    assert_ne!(
+        turn.history.last().map(|m| m.role),
+        Some(Role::Assistant),
+        "ends with an assistant message: {:?}",
+        roles(turn)
+    );
+}
+
+/// `request` whose history message at `index` is marked as a server notice.
+fn mark_notice(mut request: Request, index: usize) -> Request {
+    request.task_context.as_mut().unwrap().tasks[0].messages[index].server_message_data =
+        SERVER_NOTICE.to_owned();
+    request
+}
+
+#[test]
+fn a_retry_after_a_provider_error_is_a_valid_conversation() {
+    // The failed turn left partial text and the server's notice; the user asks again.
+    let request = mark_notice(
+        with_history(
+            inputs(vec![query("try again")]),
+            vec![
+                history_query("question"),
+                history_text("Partial ans"),
+                history_text("Could not reach local: stream reset"),
+            ],
+        ),
+        2,
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    assert_eq!(turn.history[1].content, "Partial ans");
+    assert!(turn.history.iter().all(|m| !m.content.contains("Could not reach")));
+}
+
+#[test]
+fn a_notice_alone_leaves_no_assistant_message() {
+    let request = mark_notice(
+        with_history(
+            inputs(vec![query("again")]),
+            vec![history_query("question"), history_text("Could not reach local")],
+        ),
+        1,
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::User]);
+}
+
+#[test]
+fn consecutive_assistant_texts_merge_into_one_message() {
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![history_query("q"), history_text("one"), history_text("two")],
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    assert_eq!(turn.history[1].content, "one\n\ntwo");
+}
+
+#[test]
+fn a_resume_after_partial_text_asks_the_model_to_continue() {
+    let request = with_history(
+        resume(),
+        vec![history_query("question"), history_text("Partial ans")],
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    assert_eq!(turn.history[2].content, "Continue.");
+    // Nothing is echoed for a resume.
+    assert!(turn.echoes.is_empty());
+}
+
+#[test]
+fn a_resume_after_a_notice_needs_no_continue() {
+    let request = mark_notice(
+        with_history(
+            resume(),
+            vec![history_query("question"), history_text("Could not reach local")],
+        ),
+        1,
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(roles(&turn), vec![Role::User]);
 }
 
 #[test]
@@ -462,7 +559,9 @@ fn reasoning_and_bookkeeping_messages_are_skipped() {
         ],
     );
     let turn = read(&request);
-    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant]);
+    // The resume ends with the model's text, so the model is asked to continue.
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    assert_eq!(turn.history[1].content, "b");
 }
 
 fn context() -> InputContext {
@@ -641,7 +740,7 @@ fn resume_and_other_inputs_are_classified() {
     let turn = read(&with_history(resume(), history));
     assert!(matches!(turn.kind, TurnKind::Resume));
     assert!(turn.echoes.is_empty());
-    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant]);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
 
     let canned = request_of(Type::QueryWithCannedResponse(QueryWithCannedResponse {
         query: "install it".into(),

@@ -1,6 +1,6 @@
 //! Streaming client for OpenAI-compatible chat-completions APIs.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
@@ -22,6 +22,27 @@ const ERROR_BODY_CHARS: usize = 300;
 /// Bytes of an error body that are read; enough for 300 characters of any width.
 const ERROR_BODY_BYTES: usize = ERROR_BODY_CHARS * 4;
 
+/// Bounds on what one provider response may hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// Longest stream line, in bytes.
+    pub line_bytes: usize,
+    /// Longest arguments of one tool call, in bytes.
+    pub argument_bytes: usize,
+    /// Most tool calls in one response.
+    pub tool_calls: usize,
+}
+
+impl Default for StreamLimits {
+    fn default() -> Self {
+        StreamLimits {
+            line_bytes: 8 * 1024 * 1024,
+            argument_bytes: 8 * 1024 * 1024,
+            tool_calls: 64,
+        }
+    }
+}
+
 /// One configured OpenAI-compatible provider.
 pub struct OpenAiProvider {
     name: String,
@@ -31,6 +52,7 @@ pub struct OpenAiProvider {
     config: ProviderConfig,
     client: reqwest::Client,
     idle_timeout: Duration,
+    limits: StreamLimits,
 }
 
 // The configuration holds the API key, so only the harmless fields are shown.
@@ -56,8 +78,10 @@ impl OpenAiProvider {
     ) -> Result<Self, ConfigError> {
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            // A redirect would send the request to a host that is not a configured base URL.
+            // A redirect or a proxy would send the request to a host that is
+            // not a configured base URL.
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .build()
             .map_err(|error| {
                 ConfigError::Invalid(format!(
@@ -71,7 +95,14 @@ impl OpenAiProvider {
             config: config.clone(),
             client,
             idle_timeout,
+            limits: StreamLimits::default(),
         })
+    }
+
+    /// The same provider with other bounds on a response.
+    pub fn with_limits(mut self, limits: StreamLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     fn idle_error(&self) -> ProviderError {
@@ -138,13 +169,15 @@ fn message_json(message: &ChatMessage) -> Value {
 /// Maps a non-success status and its body to the error the turn reports.
 fn status_error(status: reqwest::StatusCode, body: &str) -> ProviderError {
     match status.as_u16() {
-        401 | 403 => ProviderError::InvalidApiKey,
-        429 | 500..=599 => ProviderError::Unavailable(status.to_string()),
+        401 => ProviderError::InvalidApiKey,
         400 if mentions_context_limit(body) => ProviderError::ContextWindowExceeded,
-        _ => ProviderError::Other(format!(
-            "{status}: {}",
-            body.chars().take(ERROR_BODY_CHARS).collect::<String>()
-        )),
+        code => ProviderError::Status {
+            status: code,
+            message: format!(
+                "{status}: {}",
+                body.chars().take(ERROR_BODY_CHARS).collect::<String>()
+            ),
+        },
     }
 }
 
@@ -197,6 +230,12 @@ impl Provider for OpenAiProvider {
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response, self.idle_timeout).await;
+            // The body may quote the conversation, so it is logged at debug only.
+            tracing::debug!(
+                "provider {} answered {status}: {}",
+                self.name,
+                body.chars().take(ERROR_BODY_CHARS).collect::<String>()
+            );
             return Err(status_error(status, &body));
         }
         let state = StreamState {
@@ -205,7 +244,8 @@ impl Provider for OpenAiProvider {
             body: response.bytes_stream().boxed(),
             buffer: Vec::new(),
             pending: VecDeque::new(),
-            tool_calls: BTreeMap::new(),
+            tool_calls: Vec::new(),
+            limits: self.limits,
             finished: false,
         };
         Ok(futures::stream::unfold(state, StreamState::next_item).boxed())
@@ -213,8 +253,9 @@ impl Provider for OpenAiProvider {
 }
 
 /// A tool call whose fragments are still arriving.
-#[derive(Default)]
 struct PartialToolCall {
+    /// The stream's `index` for the call, when it gives one.
+    index: Option<u64>,
     id: String,
     name: String,
     arguments: String,
@@ -227,7 +268,9 @@ struct StreamState {
     /// Received bytes not yet forming a complete line.
     buffer: Vec<u8>,
     pending: VecDeque<Result<ProviderEvent, ProviderError>>,
-    tool_calls: BTreeMap<u64, PartialToolCall>,
+    /// Tool calls in the order they started.
+    tool_calls: Vec<PartialToolCall>,
+    limits: StreamLimits,
     finished: bool,
 }
 
@@ -256,6 +299,12 @@ impl StreamState {
                 Ok(Some(Ok(bytes))) => {
                     self.buffer.extend_from_slice(&bytes);
                     self.handle_buffered_lines();
+                    if !self.finished && self.buffer.len() > self.limits.line_bytes {
+                        self.fail_limit(format!(
+                            "a line longer than {} bytes",
+                            self.limits.line_bytes
+                        ));
+                    }
                 }
             }
         }
@@ -264,6 +313,16 @@ impl StreamState {
     fn fail(&mut self, error: ProviderError) {
         self.pending.push_back(Err(error));
         self.finished = true;
+    }
+
+    /// Ends the stream because the response broke one of the limits; what
+    /// it streamed so far stays, its unfinished tool calls are dropped.
+    fn fail_limit(&mut self, what: String) {
+        self.tool_calls.clear();
+        self.fail(ProviderError::Other(format!(
+            "{} sent {what}; the response was cut off there.",
+            self.name
+        )));
     }
 
     /// Ends the stream normally, emitting the tool calls still being assembled.
@@ -277,6 +336,13 @@ impl StreamState {
             let Some(end) = self.buffer.iter().position(|b| *b == b'\n') else {
                 return;
             };
+            if end > self.limits.line_bytes {
+                self.fail_limit(format!(
+                    "a line longer than {} bytes",
+                    self.limits.line_bytes
+                ));
+                return;
+            }
             let line: Vec<u8> = self.buffer.drain(..=end).collect();
             self.handle_line(&line);
         }
@@ -315,39 +381,95 @@ impl StreamState {
             }
             if let Some(fragments) = delta.get("tool_calls").and_then(Value::as_array) {
                 for fragment in fragments {
+                    if self.finished {
+                        return;
+                    }
                     self.add_tool_call_fragment(fragment);
                 }
             }
         }
-        if choice.get("finish_reason").is_some_and(Value::is_string) {
-            self.flush_tool_calls();
-        }
+        // `finish_reason` is not a reliable end of the tool calls (some
+        // providers send an early or empty one), so they are emitted at
+        // `[DONE]` or the end of the body.
     }
 
+    /// Adds one fragment to the call it continues, or starts a new call.
+    ///
+    /// A fragment continues the latest call with the same `index` (any latest
+    /// call when the stream gives no index), unless it brings an id other
+    /// than that call's, or, without ids to compare, a name after that call's
+    /// arguments already form a complete JSON value. Providers that number
+    /// every call 0, or not at all, are told apart that way, while providers
+    /// that repeat the name in every fragment of one call are not split.
     fn add_tool_call_fragment(&mut self, fragment: &Value) {
-        let index = fragment.get("index").and_then(Value::as_u64).unwrap_or(0);
-        let call = self.tool_calls.entry(index).or_default();
-        if let Some(id) = fragment.get("id").and_then(Value::as_str) {
-            if call.id.is_empty() {
+        let index = fragment.get("index").and_then(Value::as_u64);
+        let id = fragment
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let function = fragment.get("function");
+        let name = function
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty());
+        let arguments = function
+            .and_then(|f| f.get("arguments"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let current = self
+            .tool_calls
+            .iter()
+            .rposition(|call| index.is_none() || call.index == index);
+        let continues = current.filter(|&position| {
+            let call = &self.tool_calls[position];
+            match id {
+                Some(id) if !call.id.is_empty() => call.id == id,
+                _ => name.is_none() || !is_complete_json(&call.arguments),
+            }
+        });
+        let position = match continues {
+            Some(position) => position,
+            None => {
+                if self.tool_calls.len() >= self.limits.tool_calls {
+                    self.fail_limit(format!(
+                        "more than {} tool calls",
+                        self.limits.tool_calls
+                    ));
+                    return;
+                }
+                self.tool_calls.push(PartialToolCall {
+                    index,
+                    id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                self.tool_calls.len() - 1
+            }
+        };
+        let call = &mut self.tool_calls[position];
+        if call.id.is_empty() {
+            if let Some(id) = id {
                 call.id = id.to_owned();
             }
         }
-        let function = fragment.get("function");
-        if let Some(name) = function.and_then(|f| f.get("name")).and_then(Value::as_str) {
-            if call.name.is_empty() {
+        if call.name.is_empty() {
+            if let Some(name) = name {
                 call.name = name.to_owned();
             }
         }
-        if let Some(arguments) = function
-            .and_then(|f| f.get("arguments"))
-            .and_then(Value::as_str)
-        {
-            call.arguments.push_str(arguments);
+        if call.arguments.len() + arguments.len() > self.limits.argument_bytes {
+            self.fail_limit(format!(
+                "tool call arguments longer than {} bytes",
+                self.limits.argument_bytes
+            ));
+            return;
         }
+        call.arguments.push_str(arguments);
     }
 
     fn flush_tool_calls(&mut self) {
-        for (_, call) in std::mem::take(&mut self.tool_calls) {
+        for call in std::mem::take(&mut self.tool_calls) {
             let id = if call.id.is_empty() {
                 uuid::Uuid::new_v4().to_string()
             } else {
@@ -360,6 +482,13 @@ impl StreamState {
             })));
         }
     }
+}
+
+/// True when `text` is one whole JSON value, so further fragments cannot
+/// belong to it.
+fn is_complete_json(text: &str) -> bool {
+    let text = text.trim_end();
+    (text.ends_with('}') || text.ends_with(']')) && serde_json::from_str::<Value>(text).is_ok()
 }
 
 /// The human-readable text of an `error` object (or bare string) from a stream.

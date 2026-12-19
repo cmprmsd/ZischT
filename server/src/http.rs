@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Query, Request, State};
-use axum::http::{header, StatusCode, Uri};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::http::uri::Authority;
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -37,17 +38,29 @@ pub fn router(state: AppState) -> Router {
     })
 }
 
+/// Largest agent request body. Every request carries the whole conversation,
+/// tool results included, so a long session grows well past a few MiB.
+const AGENT_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Largest body of every other endpoint.
+const OTHER_BODY_BYTES: usize = 1024 * 1024;
+/// The body type of the agent endpoints.
+const PROTOBUF: &str = "application/x-protobuf";
+/// Paths whose body must be protobuf.
+const AGENT_PATHS: [&str; 2] = ["/ai/multi-agent", "/ai/passive-suggestions"];
+
 fn routes(state: AppState) -> Router {
+    let agent_limit = DefaultBodyLimit::max(AGENT_BODY_BYTES);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/graphql/v2", post(graphql_handler))
         .route("/ai/generate_input_suggestions", post(helpers::generate_input_suggestions))
         .route("/ai/generate_am_query_suggestions", post(helpers::generate_am_query_suggestions))
-        .route("/ai/multi-agent", post(agent::multi_agent))
-        .route("/ai/passive-suggestions", post(agent::passive_suggestions))
+        .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
+        .route("/ai/passive-suggestions", post(agent::passive_suggestions).layer(agent_limit))
         .fallback(unhandled)
         // A known path with another method is as unknown as any other request.
         .method_not_allowed_fallback(unhandled)
+        .layer(DefaultBodyLimit::max(OTHER_BODY_BYTES))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)
 }
@@ -73,22 +86,96 @@ fn collapse_slashes(uri: &Uri) -> Uri {
     target.parse().unwrap_or_else(|_| uri.clone())
 }
 
+/// Admission checks, before any body is read. `/healthz` is open to all.
+///
+/// A browser page can send a simple POST to a loopback address without a
+/// preflight, so requests a browser marks as such (`Origin`,
+/// `Sec-Fetch-Site`) are refused, agent requests must have the protobuf body
+/// type that a page cannot send without a preflight, and without a token the
+/// `Host` must be a loopback name, which defeats DNS rebinding.
 async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if request.uri().path() == "/healthz" {
+    let path = request.uri().path();
+    if path == "/healthz" {
         return next.run(request).await;
     }
-    if let Some(expected) = &state.config.token {
-        let presented = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or("");
-        if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
-            return StatusCode::UNAUTHORIZED.into_response();
+    let headers = request.headers();
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
+        tracing::warn!("rejected: browser request path={}", log_field(path));
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match &state.config.token {
+        None => {
+            if !host_is_loopback(headers) {
+                tracing::warn!("rejected: Host is not a loopback name path={}", log_field(path));
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+        Some(expected) => {
+            let presented = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .unwrap_or("");
+            if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
         }
     }
+    if request.method() == Method::POST && AGENT_PATHS.contains(&path) && !is_protobuf(headers) {
+        tracing::warn!("rejected: body is not protobuf path={}", log_field(path));
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
     next.run(request).await
+}
+
+/// True when the `Content-Type` is protobuf, parameters aside.
+fn is_protobuf(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case(PROTOBUF))
+}
+
+/// True when the `Host` header names a loopback host, with or without a port,
+/// or is absent (a browser always sends one).
+fn host_is_loopback(headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::HOST) else {
+        return true;
+    };
+    let Some(authority) = value
+        .to_str()
+        .ok()
+        .filter(|host| !host.contains('@'))
+        .and_then(|host| host.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    let name = authority.host();
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
+}
+
+/// A client-supplied string made safe for a log line: control characters
+/// (newlines included) escaped, and cut to 100 characters.
+pub(crate) fn log_field(text: &str) -> String {
+    const MAX_CHARS: usize = 100;
+    let mut shown = String::new();
+    let mut count = 0;
+    for c in text.chars() {
+        let piece: String = if c.is_control() {
+            c.escape_default().collect()
+        } else {
+            c.to_string()
+        };
+        let width = piece.chars().count();
+        if count + width > MAX_CHARS {
+            shown.push('…');
+            break;
+        }
+        shown.push_str(&piece);
+        count += width;
+    }
+    shown
 }
 
 async fn graphql_handler(

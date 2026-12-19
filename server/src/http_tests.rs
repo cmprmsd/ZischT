@@ -11,3 +11,27 @@ fn repeated_slashes_collapse_and_the_query_is_kept() {
     assert_eq!(collapsed("/ai///multi-agent"), "/ai/multi-agent");
     assert_eq!(collapsed("/healthz"), "/healthz");
 }
+
+#[test]
+fn log_fields_cannot_forge_lines() {
+    let forged = log_field("Op\n2026-12-19T00:00:00Z  INFO agent_finished request=x reason=done");
+    assert!(!forged.contains('\n'), "{forged}");
+    assert!(forged.starts_with("Op\\n2026"), "{forged}");
+    assert_eq!(log_field("a\r\tb\u{1b}[31m"), "a\\r\\tb\\u{1b}[31m");
+    assert_eq!(log_field("GetUser"), "GetUser");
+    assert_eq!(log_field("").as_str(), "");
+}
+
+#[test]
+fn log_fields_are_cut_to_100_characters() {
+    let long = "é".repeat(150);
+    let shown = log_field(&long);
+    assert!(shown.starts_with(&"é".repeat(100)), "{shown}");
+    assert!(shown.chars().count() <= 101, "{shown}");
+    assert_eq!(shown.chars().nth(100), Some('…'));
+    // An escape is never cut in half.
+    let escapes = "\n".repeat(80);
+    let shown = log_field(&escapes);
+    assert!(shown.trim_end_matches('…').ends_with("\\n"), "{shown}");
+    assert!(shown.chars().count() <= 101, "{shown}");
+}

@@ -61,8 +61,13 @@ pub enum ProviderEvent {
 pub enum ProviderError {
     #[error("the provider rejected the API key")]
     InvalidApiKey,
+    /// No answer: the connection failed or the provider stayed silent too long.
     #[error("the provider is unavailable: {0}")]
     Unavailable(String),
+    /// The provider answered with an error status other than 401 and a
+    /// context-window 400. `message` is the status line and the start of the body.
+    #[error("{message}")]
+    Status { status: u16, message: String },
     #[error("the request exceeds the model's context window")]
     ContextWindowExceeded,
     #[error("{0}")]

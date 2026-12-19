@@ -164,9 +164,11 @@ impl Output {
         }
     }
 
-    /// A message from the server rather than the model, in its own text message.
+    /// A message from the server rather than the model, in its own text
+    /// message, marked so that later requests leave it out of the chat.
     async fn notice(&mut self, text: String) -> Result<(), Closed> {
-        let message = self.agent_text(text);
+        let mut message = self.agent_text(text);
+        message.server_message_data = history::SERVER_NOTICE.to_owned();
         self.send(events::add_messages(&self.task_id, vec![message]))
             .await
     }
@@ -266,9 +268,14 @@ async fn run_turn(
         }
         let (event, reason) = match outcome {
             Ok(()) => (events::finished_done(), "done"),
-            Err(error) => {
-                let reason = error.log_name();
-                (events::finished_error(error), reason)
+            Err(failure) => {
+                let reason = failure.finish.log_name();
+                tracing::warn!(
+                    "turn_failed request={} reason={reason} {}",
+                    output.request_id,
+                    failure.detail
+                );
+                (events::finished_error(failure.finish), reason)
             }
         };
         output.send(event).await?;
@@ -286,6 +293,37 @@ fn title(history: &[ChatMessage]) -> Option<String> {
     (!line.is_empty()).then(|| line.chars().take(TITLE_CHARS).collect())
 }
 
+/// Why a turn failed: what the terminal is told, and the log's account of it.
+struct Failure {
+    finish: FinishError,
+    /// `kind=<kind> provider=<name>`, then `status=<code>` or `cause="<text>"`
+    /// when there is one. Never message contents, keys or the token.
+    detail: String,
+}
+
+/// Longest cause text in a log line, in characters.
+const LOG_CAUSE_CHARS: usize = 300;
+
+impl Failure {
+    fn new(finish: FinishError, kind: &str, provider: &ProviderConfig) -> Failure {
+        Failure {
+            finish,
+            detail: format!("kind={kind} provider={}", provider.name),
+        }
+    }
+
+    fn status(mut self, status: u16) -> Failure {
+        self.detail.push_str(&format!(" status={status}"));
+        self
+    }
+
+    fn cause(mut self, cause: &str) -> Failure {
+        let cause: String = cause.chars().take(LOG_CAUSE_CHARS).collect();
+        self.detail.push_str(&format!(" cause={cause:?}"));
+        self
+    }
+}
+
 /// Prepares the chat and runs the provider rounds. The outer error means the
 /// response was dropped; the inner one is how the turn failed.
 async fn respond(
@@ -293,19 +331,27 @@ async fn respond(
     providers: &Providers,
     turn: &Turn,
     output: &mut Output,
-) -> Result<Result<(), FinishError>, Closed> {
+) -> Result<Result<(), Failure>, Closed> {
+    let (provider_config, model) = config.resolve_model(&turn.wire_model);
     if let TurnKind::Unsupported(name) = turn.kind {
-        return Ok(Err(FinishError::Internal(format!(
-            "This build's server does not support \"{name}\" yet."
-        ))));
-    }
-    if turn.history.is_empty() {
-        return Ok(Err(FinishError::Internal(
-            "There is nothing to answer: the request holds no message the model can read."
-                .to_owned(),
+        return Ok(Err(Failure::new(
+            FinishError::Internal(format!(
+                "This build's server does not support \"{name}\" yet."
+            )),
+            "unsupported_input",
+            provider_config,
         )));
     }
-    let (provider_config, model) = config.resolve_model(&turn.wire_model);
+    if turn.history.is_empty() {
+        return Ok(Err(Failure::new(
+            FinishError::Internal(
+                "There is nothing to answer: the request holds no message the model can read."
+                    .to_owned(),
+            ),
+            "nothing_to_answer",
+            provider_config,
+        )));
+    }
     let mut messages = Vec::with_capacity(turn.history.len() + 1);
     messages.push(ChatMessage {
         role: Role::System,
@@ -315,7 +361,11 @@ async fn respond(
     });
     messages.extend(turn.history.iter().cloned());
     if budget::fit(&mut messages, model.context_window).is_err() {
-        return Ok(Err(FinishError::ContextWindowExceeded));
+        return Ok(Err(Failure::new(
+            FinishError::ContextWindowExceeded,
+            "context_budget",
+            provider_config,
+        )));
     }
     let mut chat = ChatRequest {
         model: model.id.clone(),
@@ -360,9 +410,13 @@ async fn respond(
             }
         }
     }
-    Ok(Err(FinishError::Internal(format!(
-        "The model kept producing invalid tool calls: {last_error}"
-    ))))
+    Ok(Err(Failure::new(
+        FinishError::Internal(format!(
+            "The model kept producing invalid tool calls: {last_error}"
+        )),
+        "invalid_tool_calls",
+        provider_config,
+    )))
 }
 
 /// What one provider round produced. Its text has already been streamed.
@@ -442,26 +496,47 @@ fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) 
     chat.messages.extend(answers);
 }
 
-/// The finish reason for a provider failure, after telling the user which
-/// provider could not be reached when that is the cause.
+/// How a provider failure ends the turn, after telling the user what the
+/// provider did when the finish reason alone would not say it.
 async fn report_provider_error(
     error: ProviderError,
     provider_config: &ProviderConfig,
     model: &ModelConfig,
     output: &mut Output,
-) -> Result<FinishError, Closed> {
+) -> Result<Failure, Closed> {
+    let name = &provider_config.name;
     Ok(match error {
-        ProviderError::InvalidApiKey => FinishError::InvalidApiKey {
-            provider: provider_config.name.clone(),
-            model: model.id.clone(),
-        },
+        ProviderError::InvalidApiKey => Failure::new(
+            FinishError::InvalidApiKey {
+                provider: name.clone(),
+                model: model.id.clone(),
+            },
+            "invalid_api_key",
+            provider_config,
+        )
+        .status(401),
         ProviderError::Unavailable(cause) => {
             output
-                .notice(format!("Could not reach {}: {cause}", provider_config.name))
+                .notice(format!("Could not reach {name}: {cause}"))
                 .await?;
-            FinishError::LlmUnavailable
+            Failure::new(FinishError::LlmUnavailable, "unreachable", provider_config).cause(&cause)
         }
-        ProviderError::ContextWindowExceeded => FinishError::ContextWindowExceeded,
-        ProviderError::Other(message) => FinishError::Internal(message),
+        ProviderError::Status { status, message } if status == 429 || status >= 500 => {
+            output.notice(format!("{name} answered {message}")).await?;
+            Failure::new(FinishError::LlmUnavailable, "http_status", provider_config).status(status)
+        }
+        ProviderError::Status { status, message } => {
+            Failure::new(FinishError::Internal(message), "http_status", provider_config)
+                .status(status)
+        }
+        ProviderError::ContextWindowExceeded => Failure::new(
+            FinishError::ContextWindowExceeded,
+            "context_window",
+            provider_config,
+        ),
+        ProviderError::Other(message) => {
+            Failure::new(FinishError::Internal(message.clone()), "provider_error", provider_config)
+                .cause(&message)
+        }
     })
 }

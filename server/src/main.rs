@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -52,9 +53,11 @@ async fn main() -> ExitCode {
 
     let filter = tracing_subscriber::EnvFilter::try_from_env("WARP_LOCAL_SERVER_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // Colour codes only for a terminal; the journal would store them as text.
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
     tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
     let listener = match tokio::net::TcpListener::bind(config.listen).await {

@@ -16,6 +16,11 @@ use super::events;
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
 
+/// `server_message_data` of a text message written by the server rather than
+/// the model, such as a provider-failure notice. The terminal keeps the field
+/// with the message, so such messages are recognised in later requests.
+pub const SERVER_NOTICE: &str = "warp-local-server:notice";
+
 /// Where new ids come from.
 pub trait IdSource {
     fn next(&mut self) -> String;
@@ -95,12 +100,8 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         .and_then(|input| input.context.clone())
         .or_else(|| past.iter().rev().find_map(message_context));
     let mut history = Vec::new();
-    for payload in past
-        .iter()
-        .chain(&echoes)
-        .filter_map(|message| message.message.as_ref())
-    {
-        push_chat_message(&mut history, payload);
+    for message in past.iter().chain(&echoes) {
+        push_chat_message(&mut history, message);
     }
 
     Turn {
@@ -110,7 +111,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         is_first: root.is_none(),
         wire_model,
         supported_tools,
-        history: answer_dangling_calls(history),
+        history: ask_to_continue(answer_dangling_calls(history)),
         echoes,
         kind,
         context,
@@ -218,12 +219,17 @@ fn user_query_payload(
     })
 }
 
-/// Appends the chat form of one task message. A tool call joins the assistant
-/// message before it, so text followed by calls, and consecutive calls, form
-/// one assistant message. A tool result is kept only where a provider accepts
-/// it: among the tool messages directly after the assistant message holding
-/// its call, once. Reasoning and bookkeeping messages are skipped.
-fn push_chat_message(chat: &mut Vec<ChatMessage>, payload: &message::Message) {
+/// Appends the chat form of one task message. Consecutive agent texts form
+/// one assistant message, and a tool call joins the assistant message before
+/// it, so text followed by calls, and consecutive calls, form one assistant
+/// message too. A tool result is kept only where a provider accepts it: among
+/// the tool messages directly after the assistant message holding its call,
+/// once. The server's own notices, reasoning and bookkeeping messages are
+/// skipped.
+fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message) {
+    let Some(payload) = message.message.as_ref() else {
+        return;
+    };
     let plain = |role, content: &str| ChatMessage {
         role,
         content: content.to_owned(),
@@ -232,7 +238,18 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, payload: &message::Message) {
     };
     match payload {
         message::Message::UserQuery(query) => chat.push(plain(Role::User, &query.query)),
-        message::Message::AgentOutput(output) => chat.push(plain(Role::Assistant, &output.text)),
+        message::Message::AgentOutput(output) => {
+            if message.server_message_data == SERVER_NOTICE || output.text.is_empty() {
+                return;
+            }
+            match chat.last_mut() {
+                Some(last) if last.role == Role::Assistant && last.tool_calls.is_empty() => {
+                    last.content.push_str("\n\n");
+                    last.content.push_str(&output.text);
+                }
+                _ => chat.push(plain(Role::Assistant, &output.text)),
+            }
+        }
         message::Message::ToolCall(call) => {
             let call = call_request(call);
             match chat.last_mut() {
@@ -258,6 +275,25 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, payload: &message::Message) {
         }
         _ => {}
     }
+}
+
+/// What the model is told when the conversation would otherwise end with its
+/// own message, as after a resume: providers reject such a request or read
+/// it as text to complete.
+pub const CONTINUE: &str = "Continue.";
+
+/// Appends a user message asking to continue when `chat` ends with an
+/// assistant message.
+fn ask_to_continue(mut chat: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    if chat.last().is_some_and(|last| last.role == Role::Assistant) {
+        chat.push(ChatMessage {
+            role: Role::User,
+            content: CONTINUE.to_owned(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+    }
+    chat
 }
 
 /// True when the conversation ends with an assistant message holding a call

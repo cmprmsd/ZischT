@@ -487,6 +487,20 @@ async fn undecodable_body_is_400() {
 }
 
 #[tokio::test]
+async fn a_three_mebibyte_agent_request_is_accepted() {
+    let request = request_with(vec![user_query(&"word ".repeat(3 * 1024 * 1024 / 5 + 1))], vec![], "");
+    let body = request.encode_to_vec();
+    assert!(body.len() > 3 * 1024 * 1024);
+    let (status, _, events) = post_events(&app(), "/ai/multi-agent", body).await;
+    assert_eq!(status, StatusCode::OK);
+    // Far too large for the model, which is reported in-band.
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::ContextWindowExceeded(_)
+    ));
+}
+
+#[tokio::test]
 async fn doubled_slash_agent_path_is_served() {
     let request = request_with(vec![user_query("hi")], vec![], "");
     let events = post_agent_to(&app(), "//ai/multi-agent", request).await;
@@ -525,6 +539,7 @@ async fn dropping_the_response_cancels_the_provider_stream() {
     let request = HttpRequest::builder()
         .method("POST")
         .uri("/ai/multi-agent")
+        .header(header::CONTENT_TYPE, "application/x-protobuf")
         .body(Body::from(
             request_with(vec![user_query("hi")], vec![], "").encode_to_vec(),
         ))
@@ -1008,4 +1023,181 @@ async fn a_request_too_large_for_the_model_is_not_sent() {
         stream_finished::Reason::ContextWindowExceeded(_)
     ));
     assert!(seen.lock().unwrap().is_empty());
+}
+
+/// The agent text messages added in the response, with their server data.
+fn text_messages(events: &[ResponseEvent]) -> Vec<(String, String)> {
+    added_messages(events)
+        .into_iter()
+        .filter_map(|m| match &m.message {
+            Some(message::Message::AgentOutput(output)) => {
+                Some((output.text.clone(), m.server_message_data.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn notices_are_marked_as_server_messages_and_model_text_is_not() {
+    let (app, _) = scripted(vec![Ok(vec![
+        Ok(ProviderEvent::TextDelta("Partial".to_owned())),
+        Err(ProviderError::Unavailable("stream reset".to_owned())),
+    ])]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    let messages = text_messages(&events);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0], ("Partial".to_owned(), String::new()));
+    assert_eq!(messages[1].0, "Could not reach local: stream reset");
+    assert_eq!(messages[1].1, warp_local_server::agent::history::SERVER_NOTICE);
+}
+
+fn status_error(status: u16, message: &str) -> ProviderError {
+    ProviderError::Status {
+        status,
+        message: message.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn busy_providers_are_reported_with_their_answer() {
+    for (status, message) in [
+        (429, "429 Too Many Requests: slow down"),
+        (503, "503 Service Unavailable: overloaded"),
+    ] {
+        let (app, _) = scripted(vec![Err(status_error(status, message))]);
+        let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+        let text = streamed_text(&events);
+        assert_eq!(text, format!("local answered {message}"));
+        assert!(matches!(
+            finish_reason(&events),
+            stream_finished::Reason::LlmUnavailable(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_403_is_not_reported_as_a_bad_key() {
+    let (app, _) = scripted(vec![Err(status_error(
+        403,
+        "403 Forbidden: this model is not enabled",
+    ))]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert_eq!(
+        internal_error(&events),
+        "403 Forbidden: this model is not enabled"
+    );
+    // Other rejections too.
+    let (app, _) = scripted(vec![Err(status_error(404, "404 Not Found: no such model"))]);
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert_eq!(internal_error(&events), "404 Not Found: no such model");
+}
+
+/// Collects formatted log output.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = LogBuffer;
+    fn make_writer(&'a self) -> LogBuffer {
+        self.clone()
+    }
+}
+
+/// Runs one turn against a provider failing with `error` and returns the
+/// log lines at info and above.
+async fn failure_log(error: ProviderError) -> Vec<String> {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, _) = scripted(vec![Err(error)]);
+    post_agent(&app, request_with(vec![user_query("my secret question")], vec![], "")).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+fn warn_lines(lines: &[String]) -> Vec<&String> {
+    lines.iter().filter(|line| line.contains(" WARN ")).collect()
+}
+
+#[tokio::test]
+async fn a_failed_turn_logs_one_warning_with_its_cause() {
+    let lines = failure_log(status_error(429, "429 Too Many Requests: quoting my secret question")).await;
+    let warnings = warn_lines(&lines);
+    assert_eq!(warnings.len(), 1, "{lines:#?}");
+    assert!(
+        warnings[0].contains("turn_failed request=")
+            && warnings[0].contains(" reason=llm_unavailable kind=http_status provider=local status=429"),
+        "{}",
+        warnings[0]
+    );
+    // The body may quote the conversation: it is not in the warning.
+    assert!(lines.iter().all(|line| !line.contains("secret")), "{lines:#?}");
+    // The finished line keeps its format.
+    assert!(lines.iter().any(|line| line.contains("agent_finished request=")
+        && line.contains(" reason=llm_unavailable text_chars=")));
+
+    let lines = failure_log(ProviderError::Unavailable("connection refused".to_owned())).await;
+    let warnings = warn_lines(&lines);
+    assert_eq!(warnings.len(), 1, "{lines:#?}");
+    assert!(
+        warnings[0].contains(" reason=llm_unavailable kind=unreachable provider=local cause=\"connection refused\""),
+        "{}",
+        warnings[0]
+    );
+
+    let lines = failure_log(ProviderError::InvalidApiKey).await;
+    assert!(
+        warn_lines(&lines)[0].contains(" reason=invalid_api_key kind=invalid_api_key provider=local status=401"),
+        "{lines:#?}"
+    );
+
+    let lines = failure_log(status_error(403, "403 Forbidden: my secret question")).await;
+    assert!(
+        warn_lines(&lines)[0].contains(" reason=internal_error kind=http_status provider=local status=403"),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("secret")), "{lines:#?}");
+
+    let lines = failure_log(ProviderError::Other("environment variable K is not set".to_owned())).await;
+    assert!(
+        warn_lines(&lines)[0].contains(" reason=internal_error kind=provider_error provider=local cause=\"environment variable K is not set\""),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_that_is_not_the_providers_is_logged_too() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, _) = scripted(vec![Ok(vec![Ok(provider_call("grep", "{not json"))])]);
+    post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let warnings = warn_lines(&lines);
+    assert_eq!(warnings.len(), 1, "{lines:#?}");
+    assert!(
+        warnings[0].contains(" reason=internal_error kind=invalid_tool_calls provider=local"),
+        "{}",
+        warnings[0]
+    );
 }

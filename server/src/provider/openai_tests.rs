@@ -360,12 +360,29 @@ async fn status_error(status: u16, body: &str) -> ProviderError {
     }
 }
 
+fn status(status: u16, message: &str) -> ProviderError {
+    ProviderError::Status {
+        status,
+        message: message.to_owned(),
+    }
+}
+
 #[tokio::test]
 async fn statuses_map_to_errors() {
     assert_eq!(status_error(401, "no").await, ProviderError::InvalidApiKey);
-    assert_eq!(status_error(403, "no").await, ProviderError::InvalidApiKey);
-    assert!(matches!(status_error(429, "slow down").await, ProviderError::Unavailable(m) if m.contains("429")));
-    assert!(matches!(status_error(500, "boom").await, ProviderError::Unavailable(m) if m.contains("500")));
+    // A 403 is not necessarily a bad key, so the provider's words are kept.
+    assert_eq!(
+        status_error(403, "model not enabled for this key").await,
+        status(403, "403 Forbidden: model not enabled for this key")
+    );
+    assert_eq!(
+        status_error(429, "slow down").await,
+        status(429, "429 Too Many Requests: slow down")
+    );
+    assert_eq!(
+        status_error(500, "boom").await,
+        status(500, "500 Internal Server Error: boom")
+    );
     assert_eq!(
         status_error(
             400,
@@ -376,28 +393,31 @@ async fn statuses_map_to_errors() {
     );
     assert_eq!(
         status_error(404, "model not found").await,
-        ProviderError::Other("404 Not Found: model not found".into())
+        status(404, "404 Not Found: model not found")
     );
 }
 
 #[tokio::test]
 async fn other_status_bodies_are_cut_to_300_characters() {
     let body = "é".repeat(500);
-    match status_error(418, &body).await {
-        ProviderError::Other(message) => {
-            let (status, rest) = message.split_once(": ").unwrap();
-            assert!(status.starts_with("418"), "{status}");
-            assert_eq!(rest.chars().count(), 300);
+    for code in [418, 429, 503] {
+        match status_error(code, &body).await {
+            ProviderError::Status { status, message } => {
+                assert_eq!(status, code);
+                let (line, rest) = message.split_once(": ").unwrap();
+                assert!(line.starts_with(&code.to_string()), "{line}");
+                assert_eq!(rest.chars().count(), 300);
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
     }
 }
 
 #[tokio::test]
-async fn a_400_without_context_words_is_other() {
+async fn a_400_without_context_words_is_a_status_error() {
     assert!(matches!(
         status_error(400, "bad temperature").await,
-        ProviderError::Other(m) if m.starts_with("400")
+        ProviderError::Status { status: 400, message } if message == "400 Bad Request: bad temperature"
     ));
 }
 
@@ -518,7 +538,9 @@ async fn redirects_are_not_followed() {
     .await;
     let provider = OpenAiProvider::new(&config(&origin.base_url, Some("k"))).unwrap();
     match provider.stream(request()).await {
-        Err(ProviderError::Other(message)) => assert!(message.starts_with("307"), "{message}"),
+        Err(ProviderError::Status { status: 307, message }) => {
+            assert!(message.starts_with("307"), "{message}")
+        }
         other => panic!("{:?}", other.map(|_| ())),
     }
     assert!(target.recorded.lock().unwrap().is_empty());
@@ -541,7 +563,7 @@ async fn a_stalled_error_body_does_not_hang_the_request() {
     let result = tokio::time::timeout(Duration::from_secs(5), provider.stream(request()))
         .await
         .expect("the request must give up on its own");
-    assert!(matches!(result, Err(ProviderError::Unavailable(m)) if m.contains("500")));
+    assert!(matches!(result, Err(ProviderError::Status { status: 500, message }) if message == "500 Internal Server Error: partial"));
 }
 
 #[tokio::test]
@@ -555,7 +577,9 @@ async fn a_huge_error_body_is_read_only_in_part() {
     .await;
     let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
     match provider.stream(request()).await {
-        Err(ProviderError::Other(message)) => assert_eq!(message.len(), "418 I'm a teapot: ".len() + 300),
+        Err(ProviderError::Status { message, .. }) => {
+            assert_eq!(message.len(), "418 I'm a teapot: ".len() + 300)
+        }
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
@@ -568,4 +592,176 @@ async fn error_object_messages_are_cut_to_300_characters() {
         Err(ProviderError::Other(message)) => assert_eq!(message.chars().count(), 300),
         other => panic!("{other:?}"),
     }
+}
+
+fn fragment(index: Option<u64>, id: Option<&str>, name: Option<&str>, arguments: &str) -> Value {
+    let mut fragment = json!({"function": {"arguments": arguments}});
+    if let Some(index) = index {
+        fragment["index"] = json!(index);
+    }
+    if let Some(id) = id {
+        fragment["id"] = json!(id);
+        fragment["type"] = json!("function");
+    }
+    if let Some(name) = name {
+        fragment["function"]["name"] = json!(name);
+    }
+    json!({"choices": [{"delta": {"tool_calls": [fragment]}}]})
+}
+
+#[tokio::test]
+async fn calls_sharing_index_zero_are_told_apart_by_their_ids() {
+    let chunks = [
+        fragment(Some(0), Some("a"), Some("grep"), "{\"queries\":"),
+        fragment(Some(0), None, None, "[\"x\"]}"),
+        fragment(Some(0), Some("b"), Some("find_files"), "{\"patterns\":"),
+        fragment(Some(0), None, None, "[\"*.rs\"]}"),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+    ];
+    assert_eq!(
+        events(ok(vec![sse(&chunks)])).await,
+        vec![
+            call("a", "grep", "{\"queries\":[\"x\"]}"),
+            call("b", "find_files", "{\"patterns\":[\"*.rs\"]}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn calls_without_an_index_are_told_apart() {
+    // By their ids.
+    let chunks = [
+        fragment(None, Some("a"), Some("grep"), "{\"queries\":[\"x\"]}"),
+        fragment(None, Some("b"), Some("find_files"), "{\"patterns\":[\"*\"]}"),
+    ];
+    assert_eq!(
+        events(ok(vec![sse(&chunks)])).await,
+        vec![
+            call("a", "grep", "{\"queries\":[\"x\"]}"),
+            call("b", "find_files", "{\"patterns\":[\"*\"]}"),
+        ]
+    );
+    // Without ids, by a new name after arguments.
+    let chunks = [
+        fragment(None, None, Some("grep"), "{\"queries\":"),
+        fragment(None, None, None, "[\"x\"]}"),
+        fragment(None, None, Some("find_files"), "{\"patterns\":[\"*\"]}"),
+    ];
+    let got = events(ok(vec![sse(&chunks)])).await;
+    let calls: Vec<(String, String)> = got
+        .into_iter()
+        .map(|event| match event {
+            Ok(ProviderEvent::ToolCall(call)) => (call.name, call.arguments),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            ("grep".to_owned(), "{\"queries\":[\"x\"]}".to_owned()),
+            ("find_files".to_owned(), "{\"patterns\":[\"*\"]}".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_name_repeated_in_every_fragment_does_not_split_a_call() {
+    let chunks = [
+        fragment(Some(0), None, Some("grep"), "{\"queries\":"),
+        fragment(Some(0), None, Some("grep"), "[\"x\"]}"),
+        fragment(Some(1), None, Some("grep"), "{\"queries\":"),
+        fragment(Some(1), None, Some("grep"), "[\"y\"]}"),
+    ];
+    let got = events(ok(vec![sse(&chunks)])).await;
+    let arguments: Vec<String> = got
+        .into_iter()
+        .map(|event| match event {
+            Ok(ProviderEvent::ToolCall(call)) => call.arguments,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(arguments, ["{\"queries\":[\"x\"]}", "{\"queries\":[\"y\"]}"]);
+}
+
+#[tokio::test]
+async fn an_early_empty_finish_reason_does_not_split_a_call() {
+    let chunks = [
+        fragment(Some(0), Some("a"), Some("grep"), "{\"queries\":"),
+        json!({"choices": [{"delta": {}, "finish_reason": ""}]}),
+        fragment(Some(0), None, None, "[\"x\"]}"),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+    ];
+    assert_eq!(
+        events(ok(vec![sse(&chunks)])).await,
+        vec![call("a", "grep", "{\"queries\":[\"x\"]}")]
+    );
+}
+
+/// Events from a provider with small stream limits.
+async fn limited_events(
+    limits: StreamLimits,
+    chunks: Vec<Vec<u8>>,
+) -> Vec<Result<ProviderEvent, ProviderError>> {
+    let server = serve(ok(chunks)).await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None))
+        .unwrap()
+        .with_limits(limits);
+    collect(&provider, request()).await.unwrap()
+}
+
+const SMALL: StreamLimits = StreamLimits {
+    line_bytes: 200,
+    argument_bytes: 40,
+    tool_calls: 2,
+};
+
+#[tokio::test]
+async fn an_overlong_line_ends_the_stream() {
+    let long = format!("data: {}\n\n", text_chunk(&"x".repeat(300)));
+    let got = limited_events(SMALL, vec![format!("data: {}\n\n", text_chunk("ok")).into_bytes(), long.into_bytes()]).await;
+    assert_eq!(got[0], text("ok"));
+    assert!(
+        matches!(got.last(), Some(Err(ProviderError::Other(m))) if m.contains("longer than 200 bytes")),
+        "{got:?}"
+    );
+    // A line without a newline counts too, before the end of the body.
+    let endless = vec![b"data: ".to_vec(), vec![b'x'; 300]];
+    let got = limited_events(SMALL, endless).await;
+    assert!(
+        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("longer than 200 bytes")),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn overlong_tool_arguments_end_the_stream() {
+    let chunks = [
+        fragment(Some(0), Some("a"), Some("grep"), &"y".repeat(30)),
+        fragment(Some(0), None, None, &"y".repeat(30)),
+    ];
+    let got = limited_events(SMALL, vec![sse(&chunks)]).await;
+    assert!(
+        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("longer than 40 bytes")),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn too_many_tool_calls_end_the_stream() {
+    let chunks: Vec<Value> = (0..3)
+        .map(|i| fragment(Some(i), Some(&format!("c{i}")), Some("grep"), "{}"))
+        .collect();
+    let got = limited_events(SMALL, vec![sse(&chunks)]).await;
+    assert!(
+        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("more than 2 tool calls")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_default_stream_limits() {
+    let limits = StreamLimits::default();
+    assert_eq!(limits.line_bytes, 8 * 1024 * 1024);
+    assert_eq!(limits.argument_bytes, 8 * 1024 * 1024);
+    assert_eq!(limits.tool_calls, 64);
 }
