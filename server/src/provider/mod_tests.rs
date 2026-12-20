@@ -45,7 +45,7 @@ async fn unknown_providers_fail_in_band() {
     let providers = Providers::from_config(&config());
     assert!(matches!(
         first_event(providers.get("nope")).await,
-        Err(ProviderError::Other(_))
+        Err(ProviderError::Server(_))
     ));
 }
 

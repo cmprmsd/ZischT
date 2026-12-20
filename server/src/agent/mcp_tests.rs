@@ -678,3 +678,34 @@ fn the_resource_function_counts_against_the_mcp_share() {
     assert!(tiny.spec_chars() <= 300, "{}", tiny.spec_chars());
     assert!(!tiny.names().contains(&READ_RESOURCE));
 }
+
+#[test]
+fn names_still_shared_after_the_last_round_get_a_numeric_index() {
+    // A hash that always collides: every round leaves the names shared.
+    fn constant(_: &[&str]) -> u32 {
+        7
+    }
+    let base: Vec<String> = ["mcp__a__t", "mcp__a__t", "mcp__a__t", "mcp__a__t_1", "mcp__b__u"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let keys = [("s1", "t"), ("s2", "t"), ("s3", "t"), ("s4", "t_1"), ("s5", "u")];
+    let names = unique_names_with(&base, &keys, 2, constant);
+    let distinct: HashSet<&String> = names.iter().collect();
+    assert_eq!(distinct.len(), names.len(), "{names:?}");
+    assert!(names.iter().all(|name| name.len() <= NAME_CHARS), "{names:?}");
+    // Unshared names stay as they were.
+    assert_eq!(names[3], "mcp__a__t_1");
+    assert_eq!(names[4], "mcp__b__u");
+    // The same set in another order gives each tool the same name.
+    let order = [4, 2, 0, 3, 1];
+    let base2: Vec<String> = order.iter().map(|&i| base[i].clone()).collect();
+    let keys2: Vec<(&str, &str)> = order.iter().map(|&i| keys[i]).collect();
+    let names2 = unique_names_with(&base2, &keys2, 2, constant);
+    for (position, &i) in order.iter().enumerate() {
+        assert_eq!(names2[position], names[i]);
+    }
+    // Zero rounds: the index alone makes them differ.
+    let names = unique_names_with(&base, &keys, 0, constant);
+    assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len(), "{names:?}");
+}

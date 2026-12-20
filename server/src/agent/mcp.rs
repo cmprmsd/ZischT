@@ -14,7 +14,7 @@
 //! third-party programs: all of it is bounded, results are fenced as data,
 //! and none of it is logged.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde_json::{json, Map, Value};
@@ -200,19 +200,27 @@ pub fn catalogue(request: &Request) -> McpCatalogue {
 /// name), unique per tool. A suffixed name may still equal another tool's
 /// name (a tool can be named like another's suffixed name), so the names
 /// are counted again and every name still shared is suffixed anew, with a
-/// round number in the hash, until all differ (a name still shared after
-/// [`NAME_ROUNDS`] rounds would take 32-bit hash collisions in every round).
-/// Each name depends only on the set of tools, never on their order.
+/// round number in the hash, until all differ. A name still shared after
+/// [`NAME_ROUNDS`] rounds (32-bit hash collisions in every round) gets a
+/// numeric index instead, so the names always differ. Each name depends
+/// only on the set of tools, never on their order.
 fn unique_names(base: &[String], keys: &[(&str, &str)]) -> Vec<String> {
+    unique_names_with(base, keys, NAME_ROUNDS, fnv1a)
+}
+
+/// [`unique_names`] with the number of hash rounds and the hash given
+/// (tests force collisions with them).
+fn unique_names_with(
+    base: &[String],
+    keys: &[(&str, &str)],
+    rounds: u32,
+    hash: fn(&[&str]) -> u32,
+) -> Vec<String> {
     let mut names = base.to_vec();
-    for round in 0..NAME_ROUNDS {
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for name in &names {
-            *counts.entry(name.as_str()).or_default() += 1;
-        }
-        let shared: Vec<bool> = names.iter().map(|name| counts[name.as_str()] > 1).collect();
+    for round in 0..rounds {
+        let shared = shared_names(&names);
         if !shared.contains(&true) {
-            break;
+            return names;
         }
         let salt = round.to_string();
         for (index, shared) in shared.into_iter().enumerate() {
@@ -220,14 +228,48 @@ fn unique_names(base: &[String], keys: &[(&str, &str)]) -> Vec<String> {
                 let (server_id, tool) = keys[index];
                 // Round 0 keeps the suffix names had before rounds existed.
                 names[index] = if round == 0 {
-                    with_hash(&base[index], &[server_id, tool])
+                    with_hash_by(&base[index], &[server_id, tool], hash)
                 } else {
-                    with_hash(&base[index], &[server_id, tool, &salt])
+                    with_hash_by(&base[index], &[server_id, tool, &salt], hash)
                 };
             }
         }
     }
+    // Still shared: each such name gets the first index (`_1`, `_2`, ...)
+    // that makes it differ from every name taken so far, the tools taken
+    // in the order of their keys.
+    let shared = shared_names(&names);
+    let mut taken: HashSet<String> = names
+        .iter()
+        .zip(&shared)
+        .filter(|(_, shared)| !**shared)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut order: Vec<usize> = (0..names.len()).filter(|&index| shared[index]).collect();
+    order.sort_by_key(|&index| keys[index]);
+    for index in order {
+        let mut number = 1usize;
+        loop {
+            let suffix = format!("_{number}");
+            let keep = names[index].len().min(NAME_CHARS - suffix.len());
+            let candidate = format!("{}{suffix}", &names[index][..keep]);
+            if taken.insert(candidate.clone()) {
+                names[index] = candidate;
+                break;
+            }
+            number += 1;
+        }
+    }
     names
+}
+
+/// For each name, whether another name is equal to it.
+fn shared_names(names: &[String]) -> Vec<bool> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for name in names {
+        *counts.entry(name.as_str()).or_default() += 1;
+    }
+    names.iter().map(|name| counts[name.as_str()] > 1).collect()
 }
 
 /// `mcp__<server>__<tool>`, each part with every character other than an
@@ -257,8 +299,13 @@ fn slug(text: &str) -> String {
 /// `name` cut so that `_` and 8 hex digits of the hash of `parts` fit in 64
 /// characters. `name` is ASCII, so bytes are characters.
 fn with_hash(name: &str, parts: &[&str]) -> String {
+    with_hash_by(name, parts, fnv1a)
+}
+
+/// [`with_hash`] with the hash given.
+fn with_hash_by(name: &str, parts: &[&str], hash: fn(&[&str]) -> u32) -> String {
     let keep = name.len().min(NAME_CHARS - 9);
-    format!("{}_{:08x}", &name[..keep], fnv1a(parts))
+    format!("{}_{:08x}", &name[..keep], hash(parts))
 }
 
 /// 32-bit FNV-1a over the parts, each followed by a zero byte: stable across

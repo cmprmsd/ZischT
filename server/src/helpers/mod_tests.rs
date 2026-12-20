@@ -54,13 +54,26 @@ fn hidden_format_characters_are_recognised_and_ordinary_text_is_not() {
     for c in [
         '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}',
         '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{206F}', '\u{FEFF}', '\u{FFF9}', '\u{E0000}',
-        '\u{E007F}',
+        '\u{E007F}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{17B4}', '\u{17B5}',
+        '\u{FE00}', '\u{FE0F}', '\u{FFA0}',
     ] {
         assert!(is_hidden_format(c), "U+{:04X}", c as u32);
     }
-    for c in ['a', 'é', ' ', '-', '\u{2010}', '\u{2030}', '\u{20AC}', '\u{1F600}', '\u{E0080}', 'ש'] {
+    for c in [
+        'a', 'é', ' ', '-', '\u{2010}', '\u{2030}', '\u{20AC}', '\u{1F600}', '\u{E0080}', 'ש', '\u{034E}',
+        '\u{1161}', '\u{17B6}', '\u{FE10}', '\u{FFA1}', '\u{3165}', '\u{115E}',
+    ] {
         assert!(!is_hidden_format(c), "U+{:04X}", c as u32);
     }
     assert_eq!(command("ls \u{202E}-la"), None);
     assert_eq!(title_line("Fix\u{200B} the build", 60).as_deref(), Some("Fix the build"));
+}
+
+#[test]
+fn the_shells_bootstrap_scripts_are_not_user_commands() {
+    // The start of fish.sh's body, as pasted (`begin` ... `end`).
+    let fish = "begin\nfunction warp_original_fish_should_add_to_history\nend\nend";
+    assert!(not_a_user_command(fish));
+    assert!(not_a_user_command("  \n"));
+    assert!(!not_a_user_command("fish -c 'echo hi'"));
 }

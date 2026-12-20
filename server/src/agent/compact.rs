@@ -88,7 +88,7 @@ pub async fn summarize(
     let usage = reported.unwrap_or_else(|| usage::estimate_call(&request, &text, &[]));
     let text = bounded(text.trim());
     if text.is_empty() {
-        return Err(ProviderError::Other(
+        return Err(ProviderError::Server(
             "The model returned an empty summary.".to_owned(),
         ));
     }

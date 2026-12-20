@@ -341,7 +341,7 @@ async fn a_missing_key_variable_fails_the_request_not_the_constructor() {
     cfg.api_key_env = Some("WARP_LOCAL_TEST_OPENAI_KEY_UNSET".into());
     let provider = OpenAiProvider::new(&cfg).unwrap();
     match provider.stream(request()).await {
-        Err(ProviderError::Other(message)) => {
+        Err(ProviderError::Server(message)) => {
             assert!(message.contains("WARP_LOCAL_TEST_OPENAI_KEY_UNSET"), "{message}")
         }
         other => panic!("{:?}", other.map(|_| ())),
@@ -725,14 +725,14 @@ async fn an_overlong_line_ends_the_stream() {
     let got = limited_events(SMALL, vec![format!("data: {}\n\n", text_chunk("ok")).into_bytes(), long.into_bytes()]).await;
     assert_eq!(got[0], text("ok"));
     assert!(
-        matches!(got.last(), Some(Err(ProviderError::Other(m))) if m.contains("longer than 200 bytes")),
+        matches!(got.last(), Some(Err(ProviderError::Server(m))) if m.contains("longer than 200 bytes")),
         "{got:?}"
     );
     // A line without a newline counts too, before the end of the body.
     let endless = vec![b"data: ".to_vec(), vec![b'x'; 300]];
     let got = limited_events(SMALL, endless).await;
     assert!(
-        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("longer than 200 bytes")),
+        matches!(got.as_slice(), [Err(ProviderError::Server(m))] if m.contains("longer than 200 bytes")),
         "{got:?}"
     );
 }
@@ -745,7 +745,7 @@ async fn overlong_tool_arguments_end_the_stream() {
     ];
     let got = limited_events(SMALL, vec![sse(&chunks)]).await;
     assert!(
-        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("longer than 40 bytes")),
+        matches!(got.as_slice(), [Err(ProviderError::Server(m))] if m.contains("longer than 40 bytes")),
         "{got:?}"
     );
 }
@@ -757,7 +757,7 @@ async fn too_many_tool_calls_end_the_stream() {
         .collect();
     let got = limited_events(SMALL, vec![sse(&chunks)]).await;
     assert!(
-        matches!(got.as_slice(), [Err(ProviderError::Other(m))] if m.contains("more than 2 tool calls")),
+        matches!(got.as_slice(), [Err(ProviderError::Server(m))] if m.contains("more than 2 tool calls")),
         "{got:?}"
     );
 }

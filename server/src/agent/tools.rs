@@ -399,6 +399,56 @@ pub fn parse_call(
     })
 }
 
+/// Why a model's call was unusable, for a log line: the kind of problem
+/// (`bad_json`, `unknown_function`, `not_offered`, `missing_field`,
+/// `too_large` or `bad_value`) and the server's own name for the function:
+/// one of its functions, `mcp` for an MCP tool or resource, `unknown` for
+/// a name it does not have. Never the arguments, an MCP tool's or server's
+/// name, or the model's text. `offers_tools` and `todos_ui` are the turn's;
+/// `error` is the repair message the call got (the server's own wording,
+/// read for its fixed phrases only).
+pub fn repair_reason(
+    call: &ToolCallRequest,
+    offers_tools: bool,
+    supported: &[ToolType],
+    todos_ui: bool,
+    mcp: &McpCatalogue,
+    error: &str,
+) -> (&'static str, &'static str) {
+    let is_mcp = McpCatalogue::owns(&call.name);
+    let builtin = all_tools().find(|(name, _)| *name == call.name);
+    let tool = if is_mcp {
+        "mcp"
+    } else if call.name == todos::UPDATE_TODOS {
+        todos::UPDATE_TODOS
+    } else {
+        builtin.map_or("unknown", |(name, _)| name)
+    };
+    let kind = if tool == "unknown" {
+        "unknown_function"
+    } else if call.name == todos::UPDATE_TODOS && !todos_ui {
+        "not_offered"
+    } else if !offers_tools && call.name != todos::UPDATE_TODOS {
+        "not_offered"
+    } else if is_mcp && !mcp.names().contains(&call.name.as_str()) {
+        "unknown_function"
+    } else if builtin.is_some_and(|(_, tool_type)| !is_offered(tool_type, supported)) {
+        "not_offered"
+    } else if !(is_mcp && call.arguments.trim().is_empty())
+        && serde_json::from_str::<Value>(&call.arguments).is_err()
+    {
+        "bad_json"
+    } else if error.contains("missing field") || error.contains(" is empty") || error.contains("an empty ")
+    {
+        "missing_field"
+    } else if error.contains("at most") {
+        "too_large"
+    } else {
+        "bad_value"
+    };
+    (kind, tool)
+}
+
 /// A call of one of the server's own functions -> the protocol tool.
 fn builtin_call(
     call: &ToolCallRequest,

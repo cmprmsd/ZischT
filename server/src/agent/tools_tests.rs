@@ -763,3 +763,45 @@ fn every_catalogue_entry_has_its_own_schema_and_parser() {
         assert_eq!(parsed_type, tool_type, "{name}");
     }
 }
+
+#[test]
+fn repair_reasons_name_kinds_and_server_functions_only() {
+    let mcp = McpCatalogue::default();
+    let reason = |name: &str, arguments: &str, supported: &[ToolType], todos_ui: bool| {
+        let call = call(name, arguments);
+        let supported = supported.to_vec();
+        let error = if name == todos::UPDATE_TODOS && todos_ui {
+            todos::parse(arguments).unwrap_err()
+        } else {
+            parse_call(&call, &supported, &mcp).unwrap_err()
+        };
+        repair_reason(&call, true, &supported, todos_ui, &mcp, &error)
+    };
+    let all: &[ToolType] = &[];
+    assert_eq!(reason("grep", "{not json", all, true), ("bad_json", "grep"));
+    assert_eq!(reason("grep", r#"{}"#, all, true), ("missing_field", "grep"));
+    assert_eq!(reason("grep", r#"{"queries": []}"#, all, true), ("missing_field", "grep"));
+    assert_eq!(reason("grep", r#"{"queries": "x"}"#, all, true), ("bad_value", "grep"));
+    assert_eq!(reason("nope", "{}", all, true), ("unknown_function", "unknown"));
+    assert_eq!(reason("mcp__a__b", "{}", all, true), ("unknown_function", "mcp"));
+    assert_eq!(
+        reason("grep", r#"{"queries": ["x"]}"#, &[ToolType::ReadFiles], true),
+        ("not_offered", "grep")
+    );
+    assert_eq!(reason("update_todos", "{}", all, false), ("not_offered", "update_todos"));
+    let many: Vec<String> = (0..60).map(|i| format!(r#"{{"title": "t{i}", "status": "pending"}}"#)).collect();
+    assert_eq!(
+        reason("update_todos", &format!(r#"{{"todos": [{}]}}"#, many.join(",")), all, true),
+        ("too_large", "update_todos")
+    );
+    let input = "y".repeat(2000);
+    assert_eq!(
+        reason(
+            "send_input_to_command",
+            &format!(r#"{{"command_id": "c", "input": "{input}"}}"#),
+            all,
+            true
+        ),
+        ("too_large", "send_input_to_command")
+    );
+}

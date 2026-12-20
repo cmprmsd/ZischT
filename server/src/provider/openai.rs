@@ -321,7 +321,7 @@ impl Provider for OpenAiProvider {
         let key = self
             .config
             .resolved_api_key()
-            .map_err(|error| ProviderError::Other(format!("provider {:?}: {error}", self.name)))?;
+            .map_err(|error| ProviderError::Server(format!("provider {:?}: {error}", self.name)))?;
         let usage = !self.usage_rejected.load(Ordering::Relaxed);
         let mut answer = self.post(&request, key.as_deref(), usage).await?;
         // Asked once more without usage; if that is taken, usage is not
@@ -420,7 +420,7 @@ impl StreamState {
     /// it streamed so far stays, its unfinished tool calls are dropped.
     fn fail_limit(&mut self, what: String) {
         self.tool_calls.clear();
-        self.fail(ProviderError::Other(format!(
+        self.fail(ProviderError::Server(format!(
             "{} sent {what}; the response was cut off there.",
             self.name
         )));

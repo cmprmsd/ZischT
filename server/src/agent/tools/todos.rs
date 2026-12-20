@@ -320,7 +320,8 @@ impl TodoLists {
 
     /// The current list for the model, an item a line with its id and
     /// status, within the limits of a list the model makes (items, id and
-    /// title lengths, each cut marked); None when there is none.
+    /// title lengths, each cut marked) and at most [`LISTING_CHARS`]
+    /// characters, the cut's marker included; None when there is none.
     pub fn listing(&self) -> Option<String> {
         let items = self.items_with_status();
         if items.is_empty() {
@@ -344,7 +345,7 @@ impl TodoLists {
                 items.len() - MAX_TODOS
             ));
         }
-        Some(cut(&lines.join("\n"), LISTING_CHARS))
+        Some(cut_within(&lines.join("\n"), LISTING_CHARS))
     }
 
     /// The current list in the form the model sends it, for the history's
@@ -500,6 +501,20 @@ pub fn operation_name(operation: &Operation) -> &'static str {
         Operation::CreateTodoList(_) => "create_todo_list",
         Operation::UpdatePendingTodos(_) => "update_pending_todos",
         Operation::MarkTodosCompleted(_) => "mark_todos_completed",
+    }
+}
+
+/// `text` cut as [`cut`] does, keeping less so that the result, its
+/// `[truncated]` line included, is at most `limit` characters.
+fn cut_within(text: &str, limit: usize) -> String {
+    let mut keep = limit;
+    loop {
+        let cut_text = cut(text, keep);
+        let count = cut_text.chars().count();
+        if count <= limit || keep == 0 {
+            return cut_text;
+        }
+        keep = keep.saturating_sub(count - limit);
     }
 }
 

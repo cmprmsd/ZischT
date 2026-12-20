@@ -1193,12 +1193,63 @@ async fn a_failed_turn_logs_one_warning_with_its_cause() {
     assert!(lines.iter().all(|line| !line.contains("secret")), "{lines:#?}");
 
     // A provider's own error text may echo the conversation: its length only.
-    let lines = failure_log(ProviderError::Other("environment variable K is not set".to_owned())).await;
+    let lines = failure_log(ProviderError::Other("Upstream refused: my secret question".to_owned())).await;
     assert!(
-        warn_lines(&lines)[0].contains(" reason=internal_error kind=provider_error provider=local cause_chars=33"),
+        warn_lines(&lines)[0].contains(" reason=internal_error kind=provider_error provider=local cause_chars=36"),
         "{lines:#?}"
     );
-    assert!(lines.iter().all(|line| !line.contains("environment variable")), "{lines:#?}");
+    assert!(lines.iter().all(|line| !line.contains("secret")), "{lines:#?}");
+
+    // The server's own words (a configuration or limit message) are logged.
+    let lines = failure_log(ProviderError::Server("local sent more than 2 tool calls".to_owned())).await;
+    assert!(
+        warn_lines(&lines)[0].contains(
+            " reason=internal_error kind=server_error provider=local cause=\"local sent more than 2 tool calls\""
+        ),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_key_variable_is_named_in_the_log() {
+    // A real OpenAI-compatible provider whose key variable is not set: the
+    // key is resolved before any connection, so nothing is contacted.
+    const VAR: &str = "WARP_LOCAL_TEST_UNSET_KEY_VARIABLE_11A";
+    assert!(std::env::var_os(VAR).is_none());
+    let config = Config::from_toml(&format!(
+        r#"
+default_model = "local/m"
+[[providers]]
+name = "local"
+kind = "openai"
+base_url = "http://127.0.0.1:1/v1"
+api_key_env = "{VAR}"
+[[providers.models]]
+id = "m"
+"#
+    ))
+    .unwrap();
+    let provider = warp_local_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let app = app_with(Some(Arc::new(provider)));
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(internal_error(&events).contains(VAR), "{events:?}");
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let warnings: Vec<&str> = text.lines().filter(|line| line.contains(" WARN ")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(
+        warnings[0].contains(&format!(
+            "kind=server_error provider=local cause=\"provider \\\"local\\\": environment variable {VAR} is not set or empty\""
+        )),
+        "{}",
+        warnings[0]
+    );
 }
 
 #[tokio::test]
@@ -4733,6 +4784,17 @@ async fn a_cli_query_after_its_subtask_was_closed_opens_a_new_subtask() {
         assert_valid_chat(&seen[0].messages);
         assert_eq!(seen[0].messages.last().unwrap().content, "is it done?");
         assert!(!seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
+        // The closed sub-task's record does not tell the model the command
+        // ended (it still runs: this query opens a new view on it), and it
+        // leads into the user's new message.
+        let record = seen[0]
+            .messages
+            .iter()
+            .find(|message| message.role == Role::User && message.content.contains("answer its prompt"))
+            .expect("the closed sub-task's transcript");
+        assert!(!record.content.contains("ended"), "{}", record.content);
+        assert!(record.content.contains("act only on the command named in the current request"));
+        assert!(record.content.ends_with("The user's new message:"), "{}", record.content);
     }
 
     // With no CLI sub-task ever, such a query stays on the root.
@@ -4952,4 +5014,43 @@ async fn an_empty_first_todo_list_writes_no_card() {
     let seen = seen.lock().unwrap();
     assert_valid_chat(&seen[0].messages);
     assert_eq!(answer_to_in(&seen[0], "U"), "The todo list is empty.");
+}
+
+#[tokio::test]
+async fn a_repaired_call_logs_its_kind_and_never_its_arguments() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let call = |id: &str, name: &str, arguments: &str| {
+        Ok(ProviderEvent::ToolCall(ToolCallRequest {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        }))
+    };
+    let (app, seen) = scripted(vec![
+        Ok(vec![
+            call("c1", "grep", r#"{"queries": "REPAIRMARK-1"}"#),
+            call("c2", "read_files", r#"{"files": ["REPAIRMARK-2""#),
+            call("c3", "mcp__REPAIRMARK3__tool", r#"{"x": "REPAIRMARK-4"}"#),
+            call("c4", "REPAIRMARK-5", "{}"),
+        ]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("Done.".to_owned()))]),
+    ]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    assert!(is_done(events.last().unwrap()));
+    // The model still gets the repair messages.
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("REPAIRMARK"), "{text}");
+    let repaired: Vec<&str> = text.lines().filter(|line| line.contains("tool_call_repaired")).collect();
+    assert_eq!(repaired.len(), 4, "{text}");
+    assert!(repaired[0].contains("kind=bad_value tool=grep"), "{}", repaired[0]);
+    assert!(repaired[1].contains("kind=bad_json tool=read_files"), "{}", repaired[1]);
+    assert!(repaired[2].contains("kind=unknown_function tool=mcp"), "{}", repaired[2]);
+    assert!(repaired[3].contains("kind=unknown_function tool=unknown"), "{}", repaired[3]);
 }

@@ -112,8 +112,16 @@ pub enum ProviderError {
     Status { status: u16, message: String },
     #[error("the request exceeds the model's context window")]
     ContextWindowExceeded,
+    /// An error the provider sent, in its own words: it may quote the
+    /// conversation, so only its length is logged.
     #[error("{0}")]
     Other(String),
+    /// A failure the server describes in its own words: its configuration
+    /// (a key variable's name, never its value; a provider that cannot be
+    /// built or is not configured) or a limit it enforces on a response.
+    /// Holds no user or provider content, so it is logged with its text.
+    #[error("{0}")]
+    Server(String),
 }
 
 pub type ProviderStream = futures::stream::BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -129,7 +137,7 @@ struct Failing(String);
 #[async_trait]
 impl Provider for Failing {
     async fn stream(&self, _request: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        Err(ProviderError::Other(self.0.clone()))
+        Err(ProviderError::Server(self.0.clone()))
     }
 }
 

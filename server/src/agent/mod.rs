@@ -744,6 +744,7 @@ async fn respond(
             provider_config,
         )));
     }
+    history::lead_into_new_messages(&mut messages);
     let mut chat = ChatRequest {
         model: model.id.clone(),
         messages,
@@ -812,11 +813,7 @@ async fn respond(
                     )));
                 }
                 repairs += 1;
-                tracing::debug!(
-                    "request={} unusable tool call; asking the model again",
-                    output.request_id
-                );
-                ask_for_repair(&mut chat, round, turn, &mcp);
+                ask_for_repair(&mut chat, round, turn, &mcp, &output.request_id);
                 continue;
             }
         };
@@ -1022,6 +1019,7 @@ fn provider_error_kind(error: &ProviderError) -> &'static str {
         ProviderError::Status { .. } => "http_status",
         ProviderError::ContextWindowExceeded => "context_window",
         ProviderError::Other(_) => "provider_error",
+        ProviderError::Server(_) => "server_error",
     }
 }
 
@@ -1150,7 +1148,16 @@ async fn provider_round(
 
 /// Appends a failed round to the chat: the assistant message with its calls,
 /// and for each call a tool message, the error for an unusable one.
-fn ask_for_repair(chat: &mut ChatRequest, round: Round, turn: &Turn, mcp: &mcp::McpCatalogue) {
+/// Each unusable call is logged as `tool_call_repaired kind=<kind>
+/// tool=<function>` (`tools::repair_reason`): kinds only, never the
+/// arguments, an MCP tool's name or the model's text.
+fn ask_for_repair(
+    chat: &mut ChatRequest,
+    round: Round,
+    turn: &Turn,
+    mcp: &mcp::McpCatalogue,
+    request_id: &str,
+) {
     let mut calls = round.calls;
     for call in &mut calls {
         if call.id.is_empty() {
@@ -1162,7 +1169,20 @@ fn ask_for_repair(chat: &mut ChatRequest, round: Round, turn: &Turn, mcp: &mcp::
         .map(|call| ChatMessage {
             role: Role::Tool,
             content: match read_call(call, turn, mcp) {
-                Err(error) => error,
+                Err(error) => {
+                    let (kind, tool) = tools::repair_reason(
+                        call,
+                        turn.offers_tools,
+                        &turn.supported_tools,
+                        turn.todos_ui,
+                        mcp,
+                        &error,
+                    );
+                    tracing::info!(
+                        "tool_call_repaired request={request_id} kind={kind} tool={tool}"
+                    );
+                    error
+                }
                 Ok(_) => "Not run, because another tool call in the same response was \
                           invalid. Call it again if it is still needed."
                     .to_owned(),
@@ -1225,6 +1245,11 @@ async fn report_provider_error(
         ProviderError::Other(message) => {
             Failure::new(FinishError::Internal(message.clone()), "provider_error", provider_config)
                 .cause_chars(&message)
+        }
+        // The server's own words (a key variable's name, a limit): logged.
+        ProviderError::Server(message) => {
+            Failure::new(FinishError::Internal(message.clone()), "server_error", provider_config)
+                .cause(&message)
         }
     })
 }

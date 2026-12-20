@@ -158,6 +158,7 @@ fn error_reason(error: &ProviderError) -> String {
         ProviderError::Status { status, .. } => format!("status_{status}"),
         ProviderError::ContextWindowExceeded => "context_window".to_owned(),
         ProviderError::Other(_) => "other".to_owned(),
+        ProviderError::Server(_) => "server".to_owned(),
     }
 }
 
@@ -207,17 +208,27 @@ fn breaks_a_line(c: char) -> bool {
 /// zero-width characters, the soft hyphen, the byte order mark and the tag
 /// block, which make text display differently from what it is (a command
 /// shown as ghost text could read otherwise than what runs). The Unicode
-/// format characters (category Cf) a model could plausibly produce, by range.
+/// format characters (category Cf) a model could plausibly produce, by
+/// range, and the characters that draw as nothing though they are not Cf:
+/// the combining grapheme joiner, the Hangul fillers, the Khmer inherent
+/// vowels and the variation selectors. Look-alike letters (homoglyphs) are
+/// not detected.
 pub(crate) fn is_hidden_format(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
     )
@@ -230,15 +241,17 @@ pub(crate) fn is_unsafe(c: char) -> bool {
 }
 
 /// Names only the terminal's own startup scripts use, in
-/// `app/assets/bundled/bootstrap/`: bash (`bash.sh`), zsh (`zsh.sh`) and
-/// the `*_init_shell` lines. The terminal pastes these into the shell and
-/// sends the resulting block as a "command" among the last ones.
-const SETUP_MARKERS: [&str; 5] = [
+/// `app/assets/bundled/bootstrap/`: bash (`bash.sh`), zsh (`zsh.sh`), fish
+/// (`fish.sh`, which also sets `WARP_SESSION_ID`) and the `*_init_shell`
+/// lines. The terminal pastes these into the shell and sends the resulting
+/// block as a "command" among the last ones.
+const SETUP_MARKERS: [&str; 6] = [
     "BASH_PREEXEC_IN_ETC_BASHRC",
     "WARP_BOOTSTRAP_VAR",
     "WARP_SESSION_ID",
     "_warpSessionId",
     "__bp_imported",
+    "warp_original_fish_should_add_to_history",
 ];
 
 /// A block that is not a command the user ran: empty, or one of the

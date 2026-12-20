@@ -155,7 +155,8 @@ fn the_listing_is_at_most_4000_characters() {
         .collect();
     lists.update(todos(json!({ "todos": many })));
     let listing = lists.listing().unwrap();
-    assert!(listing.chars().count() <= 4_000 + 60, "{}", listing.chars().count());
+    assert!(listing.chars().count() <= 4_000, "{}", listing.chars().count());
+    assert!(listing.chars().count() > 3_950, "{}", listing.chars().count());
     assert!(listing.contains(crate::agent::attachments::TRUNCATED), "{listing}");
     // The start and the end are kept.
     assert!(listing.starts_with("- 00-"), "{listing}");
