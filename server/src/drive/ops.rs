@@ -646,20 +646,45 @@ async fn empty_trash(store: &DriveStore, input: &Value) -> OpResult {
 }
 
 /// ops §4.6: one user, so the lock is always granted; the metadata names the
-/// local user as the editor while it is held.
+/// local user as the editor while any terminal holds it. Grabs and give-ups are
+/// counted (`DriveStore::hold`, `release`).
+///
+/// Pushes differ from sync §4.5 ("edit lock taken/released -> ObjectMetadataUpdated"):
+/// - Content changes of a held notebook are not pushed (`http::is_pushed`): a
+///   pushed update resets an open editor and drops unsaved typing (plan, Task 6
+///   finding 22).
+/// - A grab pushes nothing. A pushed "editor: test_user_uid" would make every
+///   terminal believe it holds the notebook, and one viewing it would then send
+///   a give-up when its pane closes (`notebook.rs` `on_detach`), releasing
+///   another terminal's hold.
+/// - The last give-up pushes the notebook's content, then its metadata, so that
+///   terminals that missed updates catch up.
+/// - A give-up that leaves other holds answers with `currentEditorUid: null` (the
+///   stored state stays held, nothing is pushed). The terminal applies the answer
+///   unconditionally; were it told it still holds the notebook, it would send
+///   another give-up when the pane closes and release someone else's hold.
 async fn edit_access(store: &DriveStore, input: &Value, root: &str, held: bool) -> OpResult {
-    match store.set_editor(uid_input(input)?, held).await {
-        Ok(Mutation { result, mut changes }) => {
-            // Content changes of a notebook held for editing are not pushed (see
-            // `http::is_pushed`); releasing it pushes the content it has now,
-            // before the metadata, so that terminals that missed an update catch up.
-            if !held && !changes.is_empty() {
-                changes.insert(0, Change::Content(result.clone()));
+    let uid = uid_input(input)?;
+    let outcome = if held {
+        store.hold(uid).await.map(|Mutation { result, .. }| (result, vec![]))
+    } else {
+        store.release(uid).await.map(|Mutation { result: (mut object, still_held), changes }| {
+            if still_held {
+                object.current_editor = false;
+                (object, vec![])
+            } else if changes.is_empty() {
+                (object, vec![])
+            } else {
+                (object.clone(), vec![Change::Content(object.clone()), Change::Metadata(object)])
             }
+        })
+    };
+    match outcome {
+        Ok((object, changes)) => {
             let output = json!({
                 "__typename": "UpdateNotebookEditAccessOutput",
                 "accepted": true,
-                "metadata": metadata_json(&result),
+                "metadata": metadata_json(&object),
                 "responseContext": response_context(),
             });
             answer(root, output, changes)

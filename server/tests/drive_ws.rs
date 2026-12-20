@@ -812,7 +812,7 @@ async fn expect_metadata(ws: &mut Ws, uid: &str) -> Value {
 }
 
 #[tokio::test]
-async fn trash_untrash_move_and_edit_access_are_pushed_as_object_metadata_updated() {
+async fn trash_untrash_move_and_releasing_edit_access_are_pushed_as_object_metadata_updated() {
     let server = start(None).await;
     let mut ws = subscribed(&server, None).await;
     let folder = create_folder(&server, "F", None).await;
@@ -846,11 +846,11 @@ async fn trash_untrash_move_and_edit_access_are_pushed_as_object_metadata_update
     assert_eq!(metadata, answer["data"]["moveObject"]["metadata"]);
     newer(&metadata);
 
+    // A grab is answered but not pushed (see `ops::edit_access`).
     let answer = call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
-    let metadata = expect_metadata(&mut ws, &uid).await;
-    assert_eq!(metadata["currentEditorUid"], json!(OWNER));
-    assert_eq!(metadata, answer["data"]["grabNotebookEditAccess"]["metadata"]);
-    newer(&metadata);
+    let grabbed = answer["data"]["grabNotebookEditAccess"]["metadata"].clone();
+    assert_eq!(grabbed["currentEditorUid"], json!(OWNER));
+    newer(&grabbed);
 
     let answer = call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
     // Releasing a notebook pushes its content first (see the next test).
@@ -1114,6 +1114,78 @@ async fn notebook_content_is_not_pushed_while_it_is_held_for_editing() {
     call(&server, "UpdateNotebook", json!({"data": "third", "revisionTs": revision, "title": "Runbook", "uid": uid})).await;
     let update = next_update(&mut ws).await;
     assert_eq!(update["object"]["data"], json!("third"), "{update}");
+}
+
+#[tokio::test]
+async fn two_holders_one_give_up_keeps_content_withheld() {
+    // Every terminal is the same user: two terminals editing one notebook both
+    // grab it. The first give-up must not release it for the other.
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    settle(&server, &mut [&mut ws]).await;
+    let held = call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    let held = held["data"]["grabNotebookEditAccess"]["metadata"].clone();
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+
+    let answer = call(&server, "UpdateNotebook", json!({"data": "first", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    // One terminal leaves: it is told it no longer edits; the store stays held.
+    let answer = call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let metadata = &answer["data"]["giveUpNotebookEditAccess"]["metadata"];
+    assert_eq!(metadata["currentEditorUid"], Value::Null, "{answer}");
+    assert_eq!(metadata["metadataLastUpdatedTs"], held["metadataLastUpdatedTs"]);
+    assert!(server.drive.get(&uid).await.unwrap().unwrap().current_editor);
+    let answer = call(&server, "UpdateNotebook", json!({"data": "second", "revisionTs": revision,
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+
+    // The other leaves too: the content is pushed once, then the metadata.
+    call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
+    assert_eq!(update["object"]["data"], json!("second"));
+    assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["currentEditorUid"], Value::Null);
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn holds_are_cleared_when_the_last_socket_closes() {
+    let server = start(None).await;
+    let mut first = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    // A second socket closing leaves a connection open: the hold stays.
+    let mut second = subscribed(&server, None).await;
+    second.close(None).await.unwrap();
+    while next_frame(&mut second).await != Frame::End {}
+    settle(&server, &mut [&mut first]).await;
+    assert!(server.drive.get(&uid).await.unwrap().unwrap().current_editor);
+
+    // The last one closing clears it (a terminal killed while editing never gives up).
+    first.close(None).await.unwrap();
+    while next_frame(&mut first).await != Frame::End {}
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.drive.get(&uid).await.unwrap().unwrap().current_editor {
+        assert!(Instant::now() < deadline, "the hold was not cleared");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Content is pushed again, and one grab and one give-up release it.
+    let mut ws = subscribed(&server, None).await;
+    let answer = call(&server, "UpdateNotebook", json!({"data": "pushed", "revisionTs": null, "title": "Runbook", "uid": uid})).await;
+    assert_eq!(answer["data"]["updateNotebook"]["update"]["__typename"], json!("ObjectUpdateSuccess"));
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["data"], json!("pushed"), "{update}");
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    assert_eq!(next_update(&mut ws).await["__typename"], json!("ObjectContentUpdated"));
+    expect_metadata(&mut ws, &uid).await;
 }
 
 #[tokio::test]

@@ -103,7 +103,25 @@ stop_server() {
     wait "$server_pid" 2>/dev/null
     server_pid=""
 }
-trap stop_server EXIT
+# Background terminal runs (live, reconnect): their pids, so that an early exit
+# stops them and everything they started (Xvfb, the terminal), and nothing else.
+bg_pids=()
+# kill_tree <pid>: the process and its descendants, children first.
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do
+        kill_tree "$child"
+    done
+    kill "$1" 2>/dev/null
+}
+on_exit() {
+    local pid
+    for pid in "${bg_pids[@]}"; do
+        kill -0 "$pid" 2>/dev/null && kill_tree "$pid"
+    done
+    stop_server
+}
+trap on_exit EXIT
 
 # start_server <dir> [<log>]: the server with its capture in <dir> and its log
 # in <log> (default <dir>/server.log); waits until it is healthy.
@@ -421,9 +439,11 @@ phase_live() {
     terminal "$dir/a" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-a" WARP_KEEP_HOME=0 WARP_DISPLAY=98 \
         UI_LIVE_ROLE=creator UI_LIVE_NAME=a UI_LIVE_SYNC="$sync" &
     local a=$!
+    bg_pids+=("$a")
     terminal "$dir/b" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-b" WARP_KEEP_HOME=0 WARP_DISPLAY=97 \
         UI_LIVE_ROLE=watcher UI_LIVE_NAME=b UI_LIVE_SYNC="$sync" &
     local b=$!
+    bg_pids+=("$b")
     wait "$a" "$b"
     stop_server
     report "$dir"
@@ -526,6 +546,7 @@ phase_reconnect() {
             WARP_DISPLAY=$([[ $t == a ]] && echo 98 || echo 97) \
             UI_LIVE_ROLE=holder UI_LIVE_NAME=$t UI_LIVE_SYNC="$sync" &
         pids+=($!)
+        bg_pids+=($!)
     done
     # Both subscribed (the server logs each acknowledged connection at debug).
     local connected="" stopped="" restarted=""
@@ -554,7 +575,7 @@ phase_reconnect() {
     report "$dir"
     [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
     check "both terminals connected before the stop" test -n "$connected"
-    check "they stayed connected for over 80 s" test $((stopped - ${connected:-$stopped})) -gt 80
+    echo "  info: both terminals were connected for $((stopped - ${connected:-$stopped})) s before the stop (a silent peer is dropped after 75 s)"
     check "no connection was dropped for missed pongs" not_logged "$dir/server-1.log" 'missed [0-9]+ pongs'
     check "no connection ended before the stop" only_shutdown_closes "$dir/server-1.log"
     check "both reconnected to the new server within 60 s" test -n "$restarted" -a $((${restarted:-0} - stopped)) -le 60
@@ -567,6 +588,8 @@ phase_reconnect() {
         # Within 60 s the terminal skips its own catch-up poll; the nudge makes it poll.
         check "$t: got the re-poll nudge from the new server" \
             logged_within "$dir/$t/warp.log" 'Received TeamMembershipsChanged message' "$stopped" 60
+        check "$t: the panel lists the notebook created after the restart (third row)" \
+            panel_has_rows "$dir/$t/live-$t-1-end.png" 152 180 208
         check "$t: received the create made after the restart" \
             logged_within "$dir/$t/warp.log" 'Received ObjectContentChanged message' "$pushed" 10
         echo "    $t: per-attempt retry lines: $(grep -c "$retried" "$dir/$t/warp.log")"

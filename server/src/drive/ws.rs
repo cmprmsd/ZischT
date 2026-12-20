@@ -183,15 +183,28 @@ const TOO_MANY_SUBSCRIPTIONS: Closing = Closing { code: 4400, reason: "Too many 
 /// One upgraded socket, from upgrade to close. `slot` holds its place among the
 /// connections until this returns.
 async fn connection(mut socket: WebSocket, state: AppState, slot: Slot) {
-    let _slot = slot;
+    serve_connection(&mut socket, &state).await;
+    drop(slot);
+    // Nobody left to receive a push: forget the edit holds, including those of
+    // terminals that were killed while editing (plan, Task 6 finding 22).
+    if state.hub.open_connections() == 0 {
+        match state.drive.clear_holds().await {
+            Ok(0) => {}
+            Ok(cleared) => tracing::info!("drive_ws last connection closed; cleared {cleared} edit holds"),
+            Err(_) => tracing::warn!("drive_ws could not clear the edit holds"),
+        }
+    }
+}
+
+async fn serve_connection(socket: &mut WebSocket, state: &AppState) {
     tracing::debug!("drive_ws connected");
-    let ending = match await_init(&mut socket, &state).await {
-        Ok(()) => serve(&mut socket, &state).await,
+    let ending = match await_init(socket, state).await {
+        Ok(()) => serve(socket, state).await,
         Err(ending) => ending,
     };
     match ending {
         Some(closing) => {
-            close(&mut socket, closing).await;
+            close(socket, closing).await;
             tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
         }
         None => tracing::info!("drive_ws closed by the client"),

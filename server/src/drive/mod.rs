@@ -9,7 +9,7 @@ mod schema;
 pub mod wire;
 pub mod ws;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,9 @@ const COLUMNS: &str = "uid, kind, format, title, data, ai_document_id, uniquenes
 struct Inner {
     conn: Mutex<Connection>,
     clock: Clock,
+    /// Open edit holds per notebook uid, in memory only (see `hold`). Locked only
+    /// while `conn` is locked, after it.
+    holds: Mutex<HashMap<String, u32>>,
 }
 
 #[derive(Clone)]
@@ -51,8 +54,15 @@ impl DriveStore {
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::migrate(&mut conn)?;
         let floor = schema::clock_floor(&conn)?;
+        // Edit holds are not kept across a restart (see `hold`); the stored flags
+        // follow them. Cleared without a timestamp: nobody is connected yet.
+        conn.execute("UPDATE objects SET current_editor = 0 WHERE current_editor != 0", [])?;
         Ok(DriveStore {
-            inner: Arc::new(Inner { conn: Mutex::new(conn), clock: Clock::new(floor) }),
+            inner: Arc::new(Inner {
+                conn: Mutex::new(conn),
+                clock: Clock::new(floor),
+                holds: Mutex::new(HashMap::new()),
+            }),
         })
     }
 
@@ -298,21 +308,76 @@ impl DriveStore {
         .await
     }
 
-    /// Takes (`held`) or releases the edit lock of a notebook, bumping the metadata
-    /// timestamp. Setting it to what it already is changes nothing.
-    pub async fn set_editor(&self, uid: &str, held: bool) -> Result<Mutation<StoredObject>, DriveError> {
+    /// Counts one more terminal editing a notebook (`GrabNotebookEditAccess`).
+    /// Every terminal is the same user, so the lock cannot tell them apart; the
+    /// server counts grabs and give-ups instead, in memory. The stored
+    /// `current_editor` flag is set while the count is above 0; only the first
+    /// hold changes it (bumping the metadata timestamp).
+    pub async fn hold(&self, uid: &str) -> Result<Mutation<StoredObject>, DriveError> {
         let uid = uid.to_owned();
+        let inner = Arc::clone(&self.inner);
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let object = fetch(&tx, &uid)?.filter(|o| o.kind == ObjectKind::Notebook).ok_or(DriveError::NotFound)?;
-            if object.current_editor == held {
-                return Ok(Mutation { result: object, changes: vec![] });
+            let mut holds = inner.holds.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mutation = if object.current_editor {
+                Mutation { result: object, changes: vec![] }
+            } else {
+                tx.execute(
+                    "UPDATE objects SET current_editor = 1, metadata_ts = ?2 WHERE uid = ?1",
+                    params![uid, clock.next().0],
+                )?;
+                metadata_changed(tx, &uid)?
+            };
+            *holds.entry(uid).or_insert(0) += 1;
+            Ok(mutation)
+        })
+        .await
+    }
+
+    /// Counts one terminal less editing a notebook (`GiveUpNotebookEditAccess`,
+    /// never below 0). `result.1` is true while other holds remain; then nothing
+    /// changes. The last release clears the stored flag (bumping the metadata
+    /// timestamp if it was set).
+    pub async fn release(&self, uid: &str) -> Result<Mutation<(StoredObject, bool)>, DriveError> {
+        let uid = uid.to_owned();
+        let inner = Arc::clone(&self.inner);
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let object = fetch(&tx, &uid)?.filter(|o| o.kind == ObjectKind::Notebook).ok_or(DriveError::NotFound)?;
+            let mut holds = inner.holds.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let count = holds.get(&uid).copied().unwrap_or(0);
+            if count > 1 {
+                holds.insert(uid, count - 1);
+                return Ok(Mutation { result: (object, true), changes: vec![] });
             }
-            tx.execute(
-                "UPDATE objects SET current_editor = ?2, metadata_ts = ?3 WHERE uid = ?1",
-                params![uid, held, clock.next().0],
-            )?;
-            metadata_changed(tx, &uid)
+            let mutation = if object.current_editor {
+                tx.execute(
+                    "UPDATE objects SET current_editor = 0, metadata_ts = ?2 WHERE uid = ?1",
+                    params![uid, clock.next().0],
+                )?;
+                let Mutation { result, changes } = metadata_changed(tx, &uid)?;
+                Mutation { result: (result, false), changes }
+            } else {
+                Mutation { result: (object, false), changes: vec![] }
+            };
+            holds.remove(&uid);
+            Ok(mutation)
+        })
+        .await
+    }
+
+    /// Forgets every edit hold and clears the stored flags, without a timestamp
+    /// (nobody receives a push at that moment). Called when the last websocket
+    /// connection has closed, so that holds left by terminals that were killed
+    /// do not hold back pushes for ever. Returns how many flags were cleared.
+    pub async fn clear_holds(&self) -> Result<usize, DriveError> {
+        let inner = Arc::clone(&self.inner);
+        self.run(move |conn, _| {
+            let mut holds = inner.holds.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cleared = conn.execute("UPDATE objects SET current_editor = 0 WHERE current_editor != 0", [])?;
+            holds.clear();
+            Ok(cleared)
         })
         .await
     }

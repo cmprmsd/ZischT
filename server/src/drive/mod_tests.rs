@@ -313,9 +313,17 @@ async fn mutating_methods_return_their_changes() {
     assert_eq!(moved.changes, vec![Change::Metadata(moved.result.clone())]);
     assert!(store.move_to(&object.uid, Some(parent.uid.clone())).await.unwrap().changes.is_empty());
 
-    let grabbed = store.set_editor(&object.uid, true).await.unwrap();
+    let grabbed = store.hold(&object.uid).await.unwrap();
     assert_eq!(grabbed.changes, vec![Change::Metadata(grabbed.result.clone())]);
-    assert!(store.set_editor(&object.uid, true).await.unwrap().changes.is_empty());
+    assert!(store.hold(&object.uid).await.unwrap().changes.is_empty());
+    // Two holds: the first release changes nothing, the second clears the flag.
+    let first = store.release(&object.uid).await.unwrap();
+    assert!(first.result.1 && first.changes.is_empty());
+    let second = store.release(&object.uid).await.unwrap();
+    assert!(!second.result.1 && !second.result.0.current_editor);
+    assert_eq!(second.changes, vec![Change::Metadata(second.result.0.clone())]);
+    let extra = store.release(&object.uid).await.unwrap();
+    assert!(!extra.result.1 && extra.changes.is_empty());
 
     let recorded = store.record_action(&object.uid, "EXECUTED".into(), Timestamp(5)).await.unwrap();
     assert_eq!(recorded.changes, vec![Change::Action { uid: object.uid.clone(), history: recorded.result.clone() }]);
@@ -380,4 +388,40 @@ fn change_debug_does_not_show_content() {
         assert!(text.contains(&"u".repeat(22)), "{text}");
         assert!(!text.contains("SECRET"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn edit_holds_are_cleared_when_the_store_opens() {
+    let path = temp_db("holds");
+    let store = DriveStore::open(&path).unwrap();
+    let object = store.insert(note("held")).await.unwrap().result;
+    store.hold(&object.uid).await.unwrap();
+    let held = store.get(&object.uid).await.unwrap().unwrap();
+    assert!(held.current_editor);
+    drop(store);
+
+    let store = DriveStore::open(&path).unwrap();
+    let reopened = store.get(&object.uid).await.unwrap().unwrap();
+    assert!(!reopened.current_editor);
+    // No timestamp is bumped for it.
+    assert_eq!(reopened.metadata_ts, held.metadata_ts);
+    // The count starts at 0: one hold and one release clear it again.
+    store.hold(&object.uid).await.unwrap();
+    assert!(!store.release(&object.uid).await.unwrap().result.1);
+    assert!(!store.get(&object.uid).await.unwrap().unwrap().current_editor);
+}
+
+#[tokio::test]
+async fn clear_holds_forgets_every_count_and_flag() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let object = store.insert(note("held")).await.unwrap().result;
+    store.hold(&object.uid).await.unwrap();
+    store.hold(&object.uid).await.unwrap();
+    assert_eq!(store.clear_holds().await.unwrap(), 1);
+    assert!(!store.get(&object.uid).await.unwrap().unwrap().current_editor);
+    // A single hold is now the only one.
+    store.hold(&object.uid).await.unwrap();
+    let released = store.release(&object.uid).await.unwrap();
+    assert!(!released.result.1);
+    assert_eq!(released.changes.len(), 1);
 }

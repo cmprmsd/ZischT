@@ -992,9 +992,18 @@ async fn grab_sets_the_current_editor_and_give_up_clears_it() {
     assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(grabbed.metadata_ts.to_wire()));
     assert_eq!(output["metadata"]["revisionTs"], notebook["metadata"]["revisionTs"]);
 
-    // A repeated grab (the terminal re-grabs at start, finding 7) changes nothing.
+    // A second grab (another terminal, or a new session of one, finding 7) changes
+    // nothing stored, but is counted (Task 6 finding 22).
     let again = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
     assert_eq!(again["data"]["grabNotebookEditAccess"]["metadata"], output["metadata"]);
+    assert_eq!(store.get(&uid).await.unwrap().unwrap(), grabbed);
+
+    // The first give-up leaves the other hold: the giver is told it no longer
+    // edits, the store keeps the notebook held.
+    let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let output = &answer["data"]["giveUpNotebookEditAccess"];
+    assert_eq!(output["metadata"]["currentEditorUid"], Value::Null, "{answer}");
+    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(grabbed.metadata_ts.to_wire()));
     assert_eq!(store.get(&uid).await.unwrap().unwrap(), grabbed);
 
     let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;

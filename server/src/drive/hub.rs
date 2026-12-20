@@ -107,6 +107,11 @@ impl Hub {
         Some(Slot { _permit: permit })
     }
 
+    /// Websocket connections open now (each holds a slot).
+    pub fn open_connections(&self) -> usize {
+        MAX_CONNECTIONS - self.inner.slots.available_permits()
+    }
+
     pub fn is_shutting_down(&self) -> bool {
         *self.inner.shutdown.borrow()
     }
