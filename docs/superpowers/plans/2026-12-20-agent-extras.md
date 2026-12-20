@@ -292,6 +292,21 @@ Added during execution (Task 5 review): a `write_to_long_running_shell_command` 
 - [ ] **Step 2:** Build the terminal (`scripts/build-warp.sh skip_login`, one heavy process), run `e2e-extras.sh input`: the screenshot taken while the write waits shows the card with `hello`; clicking Allow runs the write (`got-hello`); a second run clicking Reject sends nothing and the model is told the write was rejected. Also try, once, a prompt typed while the command runs (`cli_agent_user_query`, tools U2) and record what the terminal does with the answer.
 - [ ] **Step 3:** Every other `e2e-extras.sh` phase and `e2e-openai.sh core` still pass with the new terminal; idle netcheck 0/0. Export the patch series; **commit** (upstream commit on `local`, then the repo commit with the patch file).
 
+### Task 5c: A prompt typed while a command runs is answered in a CLI sub-task
+
+Added during execution (Task 5b finding 4): with `cli_agent_user_query` answered on the root task the terminal shows nothing of the answer, stays at "Agent is waiting on instructions", and refuses the write with `command_not_found`. The terminal expects the answer in a CLI sub-task (tools §2.4, §3.5).
+
+**Files:**
+- Modify: `server/src/agent/{mod,history,events,tools}.rs`, `server/src/agent/tools/extra.rs`, `scripts/e2e-extras.sh` (phase `cli`), this plan (findings)
+
+**Interfaces:**
+- Produces: for a request whose new input is `cli_agent_user_query`, the turn runs in a sub-task: `events::create_cli_task(task_id, parent_task_id, command_id) -> ResponseEvent` (`create_task` with `Subagent{cli{command_id}}` metadata, as the terminal's `cli_controller.rs:641-703` expects), messages and tool calls of that turn are added to the sub-task, tools offered there are the request's `supported_cli_agent_tools` ∩ the server allowlist, and later requests find the sub-task and its history in `tasks[]`. `transfer_shell_command_control_to_user` stays unoffered.
+- [ ] **Step 1: Failing tests:** `a_query_typed_while_a_command_runs_is_answered_in_a_cli_subtask` (the stream holds `create_task` with the CLI metadata before any message of the answer); `the_subtask_offers_only_supported_cli_tools`; `a_later_request_converts_root_and_subtask_history` (provider message list valid, in order); `a_write_in_the_subtask_uses_the_running_commands_id`; `an_ordinary_query_still_runs_on_the_root_task`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.**
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh cli`, mock provider): start `sh -c 'read x; echo got-$x'` in terminal mode, switch to agent input, send a prompt; pass when the CLI view shows the answer text and the write card, Allow runs the write, the block shows `got-hello`. Record what the terminal does when the command ends (does the sub-task finish; where does the next prompt go).
+- [ ] **Step 5 (gate):** if after two attempts at the event shape the terminal still does not display the sub-task's answer, stop: revert to a server answer that is visible and honest (find by experiment which in-band shape the terminal shows for this input, e.g. `finished` with an error text saying prompts typed while a command runs are not supported yet), record the evidence, and report DONE_WITH_CONCERNS.
+- [ ] **Step 6:** All tests and every other `e2e-extras.sh` phase pass. **Commit.**
+
 ### Task 8: Usage and compaction
 
 **Files:**
