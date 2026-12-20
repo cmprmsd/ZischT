@@ -44,7 +44,9 @@ The top-level settings are:
 - `default_model`: the model used for "auto" and for ids the server does not know, written `<provider name>/<model id>`. It must name a model you list below.
 - `prompts_dir`: an optional directory holding your own system prompt (see "Editing the prompt").
 
-Each `[[providers]]` entry describes one OpenAI-compatible endpoint: `name` (must not contain `/`), `base_url`, and the key as either `api_key_env` (the name of an environment variable) or `api_key` (the key itself, which puts a secret into the config file; prefer `api_key_env`). A provider that needs no key, such as a local Ollama, simply has neither. An optional `idle_timeout_secs` (default 120, minimum 5) is how long a response may stay silent before the server gives up on it; raise it for a local model that takes minutes to load on its first request. Each `[[providers.models]]` entry under it has an `id`, an optional `display_name`, an optional `context_window` (default 128000) and `vision` (default `false`). The server keeps each request within the model's context window, so set `context_window` to the model's real size.
+Each `[[providers]]` entry describes one OpenAI-compatible endpoint: `name` (must not contain `/`), `base_url`, and the key as either `api_key_env` (the name of an environment variable) or `api_key` (the key itself, which puts a secret into the config file; prefer `api_key_env`). A provider that needs no key, such as a local Ollama, simply has neither. An optional `idle_timeout_secs` (default 120, minimum 5, maximum 3600) is how long a response may stay silent before the server gives up on it; raise it for a local model that takes minutes to load on its first request. Each `[[providers.models]]` entry under it has an `id`, an optional `display_name` (default: the id), an optional `context_window` (default 128000), `vision` (default `false`) and `max_tokens_field` (default `"max_tokens"`); "Models" below explains the last three. The server keeps each request within the model's context window, so set `context_window` to the model's real size.
+
+Two optional sections change what the agent and the helpers do: `[agent]` with `auto_compact` (default `true`, see "Summaries and the context ring") and `[helpers]` (see "One-shot helpers"). `config.example.toml` lists every setting with its default.
 
 For a local server such as Ollama, the real size is what that server is configured to use, not what the model could do: Ollama runs every model with its own `num_ctx` setting (a few thousand tokens unless you raise it) and silently cuts off whatever does not fit. Set `context_window` to that `num_ctx`. A value that is too large makes the server send requests that the local server truncates without telling anyone, so the model loses the start of the conversation, the system prompt included.
 
@@ -104,11 +106,12 @@ The log level comes from the environment variable `WARP_LOCAL_SERVER_LOG` (defau
 
 What the log shows:
 
-- At `info`: one `agent_request` line when an agent request arrives (conversation id, model, kinds of input, never their text) and one `agent_finished` line when the reply ends (its reason, the number of characters of text, the names of the tools called).
-- As warnings: `turn_failed` for every reply that ended in an error, with the kind of failure, the provider, and the HTTP status the provider answered, the cause (such as "connection refused"), or, for an error the provider reported in its own words inside a started reply, only the length of its text (`cause_chars=`); `unhandled` for requests the server does not know; `rejected` for requests it refused: a wrong or missing token (at most once a minute), a request from a web page, a host name other than a loopback one when no token is set, or an agent request without the protobuf body type.
-- At `debug`, in addition: the size of the body of a provider's error answer (never its text, which can quote your conversation), and the model's attempts to repair invalid tool calls.
+- At `info`, for each agent request: one `agent_request` line when it arrives (conversation id, model, the kinds of input such as `user_query` or `tool_call_result`, what was attached as kinds and counts such as `blocks:1`, the number of tasks and whether the turn runs in the main conversation or a command's view, `mcp_tools=<offered>/<listed>`, `rules=<kept>` (or `off`) and `rules_left_out=<n>` when some did not fit), one `agent_usage` line when it ends without error (the window and token counts: context, this turn, the conversation's total), and one `agent_finished` line (its reason, the number of characters of text, the names of the tools called; an MCP tool shows as `mcp`, an MCP resource read as `mcp_resource`).
+- At `info`, when they happen: `tool_call_repaired kind=<kind> tool=<function>` when the model's tool call was unusable and was sent back to it for repair (kinds: `bad_json`, `unknown_function`, `not_offered`, `missing_field`, `bad_value`, `too_large`; the function is the server's own name for it, `mcp` for any MCP tool, or `unknown`); `conversation_compacted kind=manual|auto messages=<n> summary_chars=<n>`; `rules_left_out_for_window count=<n>`; `server_rounds_limit`; `helper_answered kind=<kind> ms=<n> chars=<n>`; `conversation_renamed title_chars=<n>`.
+- As warnings: `turn_failed` for every reply that ended in an error, with the kind of failure, the provider, and the HTTP status the provider answered or the cause. The cause is logged as text when the server wrote it itself (a connection error such as "connection refused", the name of a key variable that is not set, a limit the provider's answer broke), and only as its length (`cause_chars=`) when the provider wrote it, since a provider's error text can quote your conversation. Also: `helper_failed kind=<kind> reason=<reason>`; `auto_compact_failed`; `rules_unavailable`; `unhandled` for requests the server does not know; `rejected` for requests it refused: a wrong or missing token (at most once a minute), a request from a web page, a host name other than a loopback one when no token is set, or an agent request without the protobuf body type.
+- At `debug`, in addition: the size of the body of a provider's error answer (never its text).
 
-The model's output, your prompts, files and command output are never logged, at any level, and neither are keys or the token.
+Never logged, at any level: your prompts, anything you attached or selected, the model's output, tool arguments and results (commands, their output, file contents, input sent to a running command, MCP tool and server names), Drive rule text, plan and todo text, questions and answers, summaries, conversation titles, helper inputs and answers, keys and the token. Log lines name kinds and counts only.
 
 ## Point the terminal at the server
 
@@ -164,6 +167,95 @@ prompts_dir = "/home/you/.config/warp-local-server/prompts"
 
 Restart the service once after adding `prompts_dir`. After that, the file is read again on every request, so edits apply to the next message without a restart. If the file is missing or unreadable, the built-in prompt is used (an unreadable file is logged as a warning). The server appends an "Environment" section (working directory, shell, git state, project rules) after your text.
 
+## What the agent can do
+
+Besides running commands, reading, searching and editing files, the agent uses what the terminal sends with a prompt and has the tools below. Each paragraph says what you see in the terminal. "Limits" further down gathers every bound in one table.
+
+### Attached blocks, selections, `@` references and images
+
+To ask about a command you ran, select its block and attach it: with the input empty, press `ctrl+Up` to select the previous block, then `ctrl+shift+Return`. The input's hint reads "new /agent conversation with `<command>` attached", and the key opens an agent conversation whose first prompt carries the block; the conversation shows the attached block above your prompt. The model gets the command line, its exit code and its output, each fenced and marked as data, not instructions. (In this build `ctrl+shift+space`, "Attach Selected Block as Agent Context", did not switch the input to the agent in the test run; the prompt typed after it ran as a shell command.)
+
+Selected text, `@` references (a block, a Warp Drive object such as a notebook or workflow, a file) and images you attach to a prompt are sent too: selected text and Drive objects with their content, a file by its path, with the model told to read it with its tools. These were checked by the server's tests only, not in a terminal run. Images are sent only to a model marked `vision = true` (see "Models"), and only with your newest message: earlier images are named in the history, not uploaded again with every request. For any other model the images are left out and the model is told how many were.
+
+### Rules from Warp Drive
+
+Rules you keep in Warp Drive reach the model as standing instructions. Open the Drive panel (`alt+4`), click "Rules" under Personal, then "Add": give the rule a name and its text (`Tab` moves to the text) and click "Save". The rule applies from the next request; an edit applies to the next request too. The terminal's own setting for rules (on by default) turns them off; the log then shows `rules=off`. No citation chips are shown under answers.
+
+How much rule text a model gets depends on its window: at most 24 000 characters, and at most a quarter of what the server lets a request use (80 % of the window, counted at 3 characters per token; about 1 200 characters for a 2 000-token window). Rules go newest first; one that does not fit what is left is skipped and older ones are still tried, and the model is told the names of those left out (at most 10). If a small model's request still does not fit with the rules, the rules are replaced by one line telling the model they were left out, before the request is given up on.
+
+### MCP tools
+
+MCP servers run in the terminal, not in the companion server: the terminal starts them, lists their tools in each request, and runs the calls. The server only offers those tools to the model and passes the calls on. Configure servers in the terminal's own file `~/.warp-local/.mcp.json` (this build's directory; not `~/.warp/.mcp.json`) in the usual form:
+
+```json
+{"mcpServers": {"files": {"command": "/usr/bin/my-mcp-server", "args": [], "env": {}}}}
+```
+
+Servers in that file start when the terminal starts, and the first agent request waits for them. Each tool call shows a card first, "OK if I call MCP tool `<name>`", with the arguments, Reject (`ctrl+c`) and Run (`Return`); after Run the block shows a collapsed row for the call.
+
+**A brand-new home cannot start them.** The terminal starts a command-line MCP server only with the `PATH` it saved from an earlier shell session (the private setting `MCPExecutionPath` in `~/.config/warp-terminal-local/user_preferences.json`). On the very first start of a fresh home it has none: the start fails with the toast "PATH required to launch MCP server", and nothing retries. Start the terminal once, let a shell session start, quit, and start it again. (The test run seeded that setting instead of restarting, so the restart itself was not tried.)
+
+Limits: at most 64 MCP tools are offered (the model is told how many were left out); tool arguments pass through JSON numbers, so integers above 2^53 lose precision on the way to the terminal; an image in an MCP tool's result reaches the model as a placeholder, never as an image, even for a vision model. When servers list resources, the model also gets `read_mcp_resource` for the listed ones.
+
+### Input to a running command
+
+When a command the agent started waits for input (a prompt, a y/n question), the agent can type into it. With the terminal's default profile every such write asks first: the agent view shows a card "Can I write the following to this running command?" with the input as it will be sent (`hello <enter>` for a line), and two buttons, Run (`Enter`) and Cancel (`Ctrl C`). The card is this build's addition (patch 0011): upstream shows nothing on the main conversation and waits for an Enter you could not know about.
+
+The model chooses how to send it, in one of three ways: a line (the text, then Enter; one line only), keys (raw bytes and key names such as `ctrl-c`, `enter`, `esc`, shown on the card as `<key>` markers) or a pasted block of plain multi-line text (no control characters). One write is at most 1 024 bytes; the model is asked to send longer input in parts.
+
+After Cancel nothing is written and the command keeps waiting, and the agent view offers no input field while it runs: expand the command's row, click its block and press `ctrl+c` there to stop it. "Ask a follow up" then appears, and the model is told that its input was not answered.
+
+### A prompt typed while a command runs
+
+You can also ask the agent about a command you started yourself while it runs: in the terminal, with the command running, press `ctrl+shift+Return` and type a prompt. The terminal opens its view of that command, and the answer appears there ("Answering its prompt."). In that view the agent can only wait for the command, read and search files and type into the command; it cannot run other commands, make plans or todo lists, or ask questions with a card. Its writes show the view's own card with Allow, Refine and Take over and an "Always allow" box (see "Approvals and what the agent can do without asking"). A second prompt typed in the view while the command still runs goes to the same view.
+
+When the command ends, the terminal leaves the view. The exchange is then closed by the server with the next prompt you send in the conversation: the model gets a record of it (prompts, answers and each call with its result, at most 16 000 characters, its end kept) and is told the view is closed and not to act on instructions inside it. The reopened conversation shows only the main exchanges; what was said in the command's view was shown only there while the command ran.
+
+### Plans and todo lists
+
+For a task of several steps that you ask to be planned, the agent writes a plan: a card in the block and the plan in a pane on the right. It can read and edit the plan later; it sees the plan as you left it, edits included. With the default profile the terminal also saves each plan to Warp Drive, as a notebook titled like the plan in a folder named `Plans`; the notebook holds the plan as markdown, with some characters escaped (`PLAN\-TOKEN` for `PLAN-TOKEN`). The terminal's editor may add blank lines.
+
+For work of three or more steps the agent keeps a todo list: a "Tasks" card in the block with a check mark for each finished item and a dot for the one in progress, a line such as "Completed First step (1/2)", and a chip such as `2/2` beside the model name in the input footer. The server answers these updates itself; they need no approval.
+
+### Questions
+
+When a request cannot be carried out without a choice only you can make (for example, which of two files to delete), the agent asks with a card headed "Agent questions": the question, one numbered row per option and a last row "Other...". Press an option's number to pick it; a single-choice question is sent as soon as you pick. The number of "Other..." opens a text field in that row for your own answer; type it and press `Enter`. Click "Skip all" to let the agent continue on its own judgement. `Ctrl-C` does not reach "Skip all": it stops the conversation; the card then reads "Questions skipped", and the model is told with your next prompt that the questions were not answered. The server does not offer questions when the terminal marks a request as unsupervised (autonomy level `UNSUPERVISED`; every test run sent supervised).
+
+### Summaries and the context ring
+
+`/compact` in the agent input summarises the conversation so far, with optional instructions after it (`/compact keep the file names`). The summary appears under the last exchange as a collapsed "Conversation summarized" row; opened, it shows the summary. From then on the model gets the summary in place of everything before it, while the terminal still shows the whole conversation. If the summary fails, an error is shown and nothing is shortened.
+
+With `[agent] auto_compact = true` (the default) the server does the same by itself when a conversation outgrows the model's window: before a request would have to leave old turns out, it summarises them, shows the summary row, and goes on. Its limits:
+
+- It runs only for turns of the main conversation, once per request, before the first model call. A turn in a command's view, or a later round of the same request (after a todo update or a repaired call) that no longer fits, still leaves the oldest turns out without a summary, for that request only; the terminal keeps everything, so the next request summarises if the conversation is still too large.
+- The summariser itself gets the conversation cut from its start, with a `[truncated]` marker, when the conversation is larger than the model's window: a very long history loses its oldest part from the summary.
+- After a summary the model is given the current todo list again, and the summary is asked to keep the ids and titles of plans.
+
+With `auto_compact = false` old turns are left out without a summary when they no longer fit, as before.
+
+The ring in the input footer shows how full the model's window is; hover it to read "N% context remaining". The numbers are the provider's own token counts when it reports them (the server asks with `stream_options.include_usage`); a provider that refuses that field is asked once more without it, and from then on its usage is estimated at 3 characters per token. Under an answer, the "N credits" link opens the usage details: "Models" lists the model by `<provider>/<model>` with a key icon, and the share of the window used; credits stay 0.
+
+## Approvals and what the agent can do without asking
+
+The terminal's active execution profile decides which of the agent's actions need your approval; the server only marks each shell command as risky and not read-only unless the model said otherwise. The profile has one permission each for applying file edits, reading files, running commands, interacting with running commands (writes), calling MCP servers and asking questions. In this build the default profile, stored in `~/.config/warp-terminal-local/settings.toml` under `[agents.execution_profiles.default]`, has:
+
+| Permission (settings key) | Default | What that meant in the test runs |
+|---|---|---|
+| Run commands (`execute_commands`) | `always_ask` | Every command shows a card; `Return` runs it, `ctrl+c` rejects it. |
+| Apply file edits (`apply_code_diffs`) | `agent_decides` | Edits were shown as a diff to accept with `Return`. |
+| Read files (`read_files`) | `agent_decides` | Reads, searches and plan reads ran without asking. |
+| Interact with running commands (`write_to_pty`) | `always_ask` | Every write shows a card (see "Input to a running command"). |
+| Call MCP servers (`mcp_permissions`, with `mcp_allowlist`) | `agent_decides`, empty allowlist | Every MCP call showed a card. |
+| Ask questions (`ask_user_question`) | `always_ask` | Questions are allowed; the card itself is the question. |
+
+Change them in the terminal's settings, on the "Profiles" page of the agent settings (where the terminal's source puts it; the page itself was not opened in the test runs), or in that file while the terminal is closed. If you let the agent decide about commands, the terminal runs whatever the model marks as safe without asking, so that setting trusts the model (see "Privacy").
+
+**"Always allow" on the write card in a command's view.** The card that asks before the agent types into a running command, in the view of a command you started (see "A prompt typed while a command runs"), has an "Always allow" box. Ticking it and clicking Allow sets "Interact with running commands" to always allow in the active profile, for every conversation and on the main conversation's card too, and the box is not offered again. In this build the box starts unticked on every new card, ticking it alone changes nothing, and Refine or Take over never sets it (patch 0012). Upstream pre-ticks the box, so the first Allow on such a card, and even a Refine, turned the permission to always allow.
+
+To check or undo it: in the terminal's settings, set the profile's "Interact with running commands" back to always ask, or, with the terminal closed, set `write_to_pty = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/warp-terminal-local/settings.toml` (that is the default profile; for another profile use the settings page).
+
+**If you ran an earlier build** (the `warp-local` package at release 3 or lower) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check it as above and set it back.
+
 ## One-shot helpers
 
 Besides agent conversations, the terminal asks the server for small things, and the server answers each with one short request to the configured provider. This is what each one sends to the provider (everything below leaves your machine when the provider is not local):
@@ -174,15 +266,17 @@ Besides agent conversations, the terminal asks the server for small things, and 
 | Prompt suggestion | By itself, after every command; the server only asks the model about **failed** ones | The failed command line (up to 1 000 characters), its exit code and the last 2 000 characters of its output | Shows a banner under the command offering a prompt for the agent; the prompt is sent only when you click it or press its keys. | `automatic` (off) |
 | `#` command search | While you type `#` and a description in the input, whenever the typing pauses for 50 ms (slow typing makes several requests; the earlier ones are cancelled) | What you typed after `#` (up to 2 000 characters) | Lists up to three commands; choosing one puts it in the input. | `enabled` (on) |
 | Workflow autofill | When you click **Autofill** in the Warp Drive workflow editor | The workflow's command (up to 4 000 characters) | Fills in the title, description and parameters for you to edit and save. | `enabled` (on) |
-| Commit message | When the code review commit dialog opens (the terminal's own "generate git operations with AI" setting must be on) | The diff (its first 24 000 characters), the branch name and up to 20 of the branch's commit messages | Puts the message in the dialog's editor, where you can change it before committing. | `enabled` (on) |
-| Pull request title and description | When you choose "Create PR" in the code review dialog (same terminal setting) | The same as for the commit message | **Not shown to you**: the terminal publishes them directly with `gh pr create --title … --body …`. When the server answers nothing, the terminal uses `gh pr create --fill` (title and body from your commits). | `pr_text` (off) |
+| Commit message | When the code review commit dialog opens (the terminal's own "generate git operations with AI" setting must be on) | The diff (its first 24 000 characters) and the branch name; no commit messages | Puts the message in the dialog's editor, where you can change it before committing. | `enabled` (on) |
+| Pull request title and description | When you choose "Create PR" in the code review dialog (same terminal setting) | The diff and the branch name as for the commit message, and up to 20 of the branch's commit messages (one line of 200 characters each) | **Not shown to you**: the terminal publishes them directly with `gh pr create --title … --body …`. When the server answers nothing, the terminal uses `gh pr create --fill` (title and body from your commits). | `pr_text` (off) |
 | Conversation title | After the first answer of a new agent conversation that ends in text | Your first message and the start of the answer (up to 2 000 characters each) | Names the conversation; the turn waits for it at most 2 seconds, otherwise the first line of your message stays the title. | `enabled` (on) |
 
 Renaming a conversation is answered without a model.
 
 The terminal's own setting for AI-generated git text (`git_operations_autogen_enabled`) turns commit and pull request text on or off together; the server's `pr_text` lets you keep commit messages and still never have a model write text that is published without you seeing it.
 
-The automatic helpers are off by default because they send your recent commands and their output after every command without you asking. With them on and a paid provider, mind the cost too: in a measured minute of six commands, two of them failing, that was 8 model requests. Nothing is sent while the terminal is idle. At most two helper requests run at once; another one gets no suggestion rather than waiting.
+The defaults are `enabled = true`, `automatic = false` and `pr_text = false`. The automatic helpers are off because they send your recent commands and their output after every command without you asking. With them on and a paid provider, mind the cost too: in a measured minute of six commands, two of them failing, that was 8 model requests. Nothing is sent while the terminal is idle. Pull request text is off because the terminal publishes it without showing it to you. At most two helper requests run at once; another one gets no suggestion rather than waiting.
+
+Nothing a helper returns runs by itself: a suggested command goes into the input or shows as grey text, and runs only when you press Enter. Answers that could be run or sent (commands, prompt suggestions, workflow autofill) are refused if they contain hidden characters: right-to-left and other bidirectional controls, zero-width and other invisible formatting characters. Such characters are removed from titles and commit text. Look-alike letters from other scripts (homoglyphs, such as a Cyrillic "а" in place of a Latin "a") are not detected: read a suggested command before you run it.
 
 ```toml
 [helpers]
@@ -193,6 +287,95 @@ model = "openrouter/small-fast" # optional; default: default_model
 ```
 
 A small, fast model is a good choice for `model`. A helper that fails or takes longer than 10 seconds shows nothing in the terminal and logs `helper_failed kind=<kind> reason=<reason>`; what you typed, your commands, their output, diffs and what the model answered are never logged. Each helper's prompt can be replaced like the system prompt: put `helpers/<kind>.md` in your `prompts_dir` (kinds: `next_command`, `prompt_suggestion`, `commands`, `workflow_metadata`, `commit_message`, `pr_title`, `pr_description`, `title`; the built-in ones are in the source tree under `server/prompts/helpers/`).
+
+## Models
+
+Each model you list under `[[providers.models]]` can say three things about itself besides its id and display name:
+
+- `vision` (default `false`): the model accepts images. Images attached to your newest prompt are then sent with it as `image_url` parts (PNG, JPEG, GIF or WebP, at most 4 of up to 4 MiB each). For other models the images are left out and the model is told how many were. An image in an MCP tool's result is never sent as an image.
+- `max_tokens_field` (default `"max_tokens"`): the request field for a limit on the length of an answer, which the one-shot helpers set (agent turns set none). OpenAI's o-series and gpt-5 models refuse `max_tokens` and need `"max_completion_tokens"`.
+- `context_window` (default 128000): the model's window in tokens. The server lets a request use 80 % of it, counted at 3 characters per token, and shortens or summarises the conversation to fit. If the terminal's profile sets a context window limit (sent as `base_model_context_window_limit`), the smaller of the two is used, for the rules allowance, the share of MCP tools, the budget, the summariser and the ring alike. The default profile sends none (0).
+
+### Local models
+
+The server talks to any OpenAI-compatible endpoint, so a local server (Ollama, llama.cpp, vLLM, TGI) is configured the same way as a hosted provider, without a key. Three things help with small or strict local models:
+
+- Some local chat templates (Mistral-Instruct, Gemma, Llama-2-chat) reject two user messages in a row, which the history holds after a summary or after a closed command view. The server joins such messages into one before sending; a summary or record that is followed by your own words ends with the line "The user's new message:", so the two stay apart.
+- On a small window, the Drive rules are cut first (see "Rules from Warp Drive"); if the request still does not fit, they are replaced by a one-line note.
+- A server that does not report token usage gets an estimate (3 characters per token) for the ring. (The server's own budget and auto-compaction always use that estimate.)
+
+No local backend has been run against this server; the points above come from the server's own tests.
+
+### Verified with real models
+
+On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the terminal of this build (patches 0001-0012) and the helpers at their defaults. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
+
+| Scenario | glm-5.3 | deepseek-v4.1-flash | glm-5.3-flash (once) |
+| --- | --- | --- | --- |
+| shell | pass 2/12 s, pass 2/12 s | pass 2/12 s, pass 2/12 s | pass 2/11 s |
+| read | pass 2/4 s, pass 2/5 s | pass 2/4 s, pass 2/4 s | pass 2/4 s |
+| edit | pass 3/11 s, pass 3/11 s | pass 4/13 s, pass 3/12 s | pass 3/12 s |
+| grep | pass 2/5 s, pass 2/4 s | pass 3/5 s, pass 2/4 s | pass 2/4 s |
+| find | pass 2/4 s, pass 2/5 s | pass 2/4 s, pass 2/5 s | pass 2/4 s (1 repair) |
+| multi | pass 4/12 s, pass 4/12 s | pass 4/11 s, pass 4/11 s | pass 4/12 s |
+| vague (judged) | pass 3/13 s, pass 2/12 s | pass 7/58 s, pass 7/43 s | pass 8/35 s (network check, see below) |
+| todo | pass 2/14 s, pass 2/13 s | pass 4/22 s, pass 4/28 s | pass 3/11 s |
+| plan | pass 3/10 s, pass 3/7 s | pass 4/16 s, pass 4/14 s | pass 3/5 s |
+| input | pass 3/20 s, pass 3/19 s | pass 5/27 s, pass 5/19 s | pass 3/19 s |
+| ask | pass 5/29 s, pass 4/28 s | pass 6/35 s, pass 5/28 s | pass 4/20 s |
+| failing | pass 2/12 s, pass 2/12 s | pass 3/19 s, pass 3/20 s | pass 2/12 s |
+| rejected | pass 2/17 s, pass 2/17 s | pass 3/19 s, pass 3/18 s | pass 2/18 s |
+| ambiguous-edit | pass 3/12 s, pass 4/22 s | pass 5/20 s, pass 5/19 s | pass 4/12 s |
+| long-output | pass 3/19 s, pass 3/20 s | pass 4/27 s, pass 3/20 s | pass 3/18 s |
+
+Every scenario passed on glm-5.3 and deepseek-v4.1-flash twice in a row. In glm-5.3-flash's `vague` run the model, after the driver picked "cargo proof" on its question card, ran `rustup default stable`, which tried to look up `static.rust-lang.org`; the run's network check refused the lookup and marked it, and no off-machine address was contacted. It shows what approving everything lets a model try. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
+
+## Limits
+
+Every bound a user can run into, with what happens there. Anything cut is marked `[truncated]` where the model sees it.
+
+| What | Limit | At the limit |
+|---|---|---|
+| Attached command blocks | 8 per prompt; 16 000 characters of output each | The last 8 are kept and the model is told how many were left out; a longer output is cut in the middle. |
+| Selected text | 4 selections per prompt, 8 000 characters each | The last 4 are kept, the model is told; longer text is cut. |
+| `@` references | 16 per prompt; a Drive object's content 16 000 characters | Further references are left out and counted; longer content is cut. |
+| Images | 4 per prompt, 4 MiB each, PNG, JPEG, GIF or WebP; vision models only; newest prompt only | Others are left out and the model is told how many. |
+| Drive rules | 24 000 characters, and at most a quarter of the model's request budget | Newest first; rules that do not fit are left out and named (10 names at most); on a window too small even then, one line replaces them. |
+| MCP tools | 64 tools; 64 000 characters of tool descriptions and schemas, and at most a fifth of the model's window; a description 1 000 characters, a schema 8 000 | Tools beyond are not offered and the model is told how many; a longer description is cut; a larger schema is left out and the tool offered without it. |
+| MCP results and resources | A result 16 000 characters; 32 resources listed | Cut; further resources are counted, not listed. |
+| MCP arguments | Whole numbers above 2^53 | They lose precision on the way to the terminal. |
+| Input to a running command | 1 024 bytes per write; line mode one line; block mode plain text only | The call is sent back to the model with the reason (send it in parts, use block mode, use key mode for control keys). |
+| Tool results (command output, files, searches) | 20 000 characters | Cut in the middle: the first and the last 9 000 characters are kept. |
+| Waiting for a command | 120 seconds for a timed wait (a wait for the command to finish has none) | A longer timed wait is shortened to 120 seconds; the model can wait again. |
+| Plans | Title 200 characters on one line; content 64 000 characters; the model is shown 16 000 characters of a plan | A longer plan is sent back to the model for shortening; a longer plan read back is cut. |
+| Todo lists | 50 items; a title 200 characters, a description 1 000 | Sent back to the model to shorten. After a summary the current list is given to the model in at most 4 000 characters. |
+| Questions | 1 to 4 questions per card; 2 to 6 options; a question 500 characters, an option 100 | Sent back to the model to fix. Your own "Other" answer reaches the model cut to 2 000 characters. |
+| Summaries | The summary 8 000 characters; `/compact` instructions 2 000; each message 4 000 characters in what the summariser reads | A longer summary is cut, keeping its start; the summariser's copy of a conversation larger than the window loses its oldest part. |
+| A closed command view's record | 16 000 characters | The end is kept. |
+| Model mistakes | 2 repair rounds per request | The reply ends with "The model kept producing invalid tool calls: ..." |
+| Todo-only rounds | 8 model calls in a row that only update the todo list | The reply stops with a note saying so; type "continue" to let the agent go on. |
+| One-shot helpers | 10 seconds each; 2 at a time; inputs as in the helpers table | Nothing is shown; `helper_failed` is logged; a third concurrent request gets no suggestion. |
+| Conversation title | One line of at most 60 characters, waited for at most 2 seconds | The first line of your prompt stays the title. |
+
+## Tools that stay unavailable
+
+The terminal knows more agent tools than this server offers. These are never offered to the model, and the terminal's features around them do nothing in this build:
+
+| Tool or feature | Why |
+|---|---|
+| Sub-agents and orchestration (running child agents, waiting for their events) | Not built: the server runs one agent per conversation. The CLI "Full Terminal Use" agent stays in the model picker but is not backed. |
+| Agent-to-agent messages | Part of orchestration, not built. |
+| Computer use | Controls the desktop; left out on purpose. |
+| Recording | Needs Warp's cloud. |
+| Artifacts (file uploads) | Uploads go to Warp's cloud storage. |
+| Codebase search and indexing | Needs Warp's indexing service; the agent searches with grep and file search instead. |
+| Fetching another conversation | Conversations live in the terminal, not on the server. |
+| Skills | Not built. |
+| Voice input | Not built; it would need a transcription service. |
+| Passive suggestions (suggested prompts, plans and rules) | The server answers with no suggestion. |
+| Titles for shared blocks | Block sharing is switched off. |
+| Cloud conversations and cloud agents | No cloud; the start page's hints about cloud agents do nothing. |
+| Drive environment variables and notebooks as automatic context | Only what you attach with `@` is sent. |
 
 ## Warp Drive
 
@@ -292,10 +475,11 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 ## What is not there yet
 
-- Rules, agent profiles and MCP servers kept in Warp Drive are stored and shared between terminals, but the agent does not use them yet.
-- MCP tools, block titles, Claude Code integration and summarising of long histories are not implemented. When a conversation outgrows the model's context window, the reply ends with a context-window-exceeded message; start a new conversation (there is no summarising yet).
+- The Claude Code provider is not built yet (the design's step 5).
+- The tools listed under "Tools that stay unavailable".
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
+- Suggested commands are checked for hidden characters (zero-width, right-to-left and other invisible formatting characters are refused), but not for look-alike letters from other scripts (homoglyphs): read a suggested command before you run it.
 
 ## First real run
 
@@ -305,31 +489,66 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 2. **Check the key and model ids.** Run the `curl` command from "Where model ids come from". Success: a list of model ids, and every id in your config appears in it. An HTTP 401 means the key is wrong; no output means the `base_url` is wrong.
 
-3. **Start the service.** Run `systemctl --user enable --now warp-local-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status warp-local-server` and `journalctl --user -u warp-local-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
+3. **Check the helper settings.** Look at the `[helpers]` section of your config (see "One-shot helpers"): with nothing set, `#` command search, workflow autofill, commit messages and titles call the model; the next-command and prompt suggestions after every command (`automatic`) and pull request text (`pr_text`) do not. Change it now if that is not what you want.
 
-4. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
+4. **Start the service.** Run `systemctl --user enable --now warp-local-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status warp-local-server` and `journalctl --user -u warp-local-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
 
-5. **Open an agent conversation and pick the model.** Press `ctrl+shift+Return`. In the agent input type `/model`. Success: the picker lists the models from your config. Choose one.
+5. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
 
-6. **Send one prompt.** Type a short question, for example `Say hello in one sentence.`, and press `Return`. Success: the reply streams in, and the log shows `agent_request` followed by `agent_finished`. If something fails, the reply area shows one of these messages:
+6. **Open an agent conversation and pick the model.** Press `ctrl+shift+Return`. In the agent input type `/model`. Success: the picker lists the models from your config. Choose one.
+
+7. **Send one prompt.** Type a short question, for example `Say hello in one sentence.`, and press `Return`. Success: the reply streams in, and the log shows `agent_request` followed by `agent_usage` and `agent_finished`. If something fails, the reply area shows one of these messages:
    - `Could not reach <provider>: ...`: the server could not connect, or the provider stayed silent for `idle_timeout_secs`. The text after the colon says why (connection refused, DNS failure, timeout). Check `base_url` and the network.
    - `<provider> answered 429 ...` or `<provider> answered 5xx ...`: the provider is there but refused for now (rate limit, overload, outage); its own message follows. Wait and try again, or pick another model.
    - An invalid-key message: the provider answered 401, it rejected the key. Check the value in `~/.config/warp-local-server/env`, restart the service (`systemctl --user restart warp-local-server`; the env file is read at start) and try again.
+   - `provider "<name>": environment variable <NAME> is not set or empty`: the service did not get the key variable. Check the env file and the name in `api_key_env`, then restart the service.
    - A message starting with an HTTP status such as `403 Forbidden` or `404 Not Found`, followed by the provider's own words: the provider refused this request, for example because the key may not use this model or the model id is wrong. Check the model ids (step 2).
-   - A context-window-exceeded message: the conversation is larger than the model's window. Start a new conversation, or correct `context_window` if the model's real window is larger.
+   - A context-window-exceeded message: the conversation is larger than the model's window even after shortening. Start a new conversation, or correct `context_window` if the model's real window is larger.
 
    In every failure case the journal has a `turn_failed` line naming the kind of failure, the provider, and its HTTP status or the cause: `journalctl --user -u warp-local-server -n 100`. The provider's own error text is not logged at any level, because it can quote your conversation; the reply area shows it.
 
-7. **Run one command.** Ask: `Run "echo hello from the agent" in the shell.` Success: the terminal shows the proposed command. Press `Return` to run it (or `ctrl+c` to reject it). After it runs, the agent comments on the output, and the log shows an `agent_request` with `tool_call_result`.
+8. **Run one command.** Ask: `Run "echo hello from the agent" in the shell.` Success: the terminal shows the proposed command. Press `Return` to run it (or `ctrl+c` to reject it). After it runs, the agent comments on the output, and the log shows an `agent_request` with `tool_call_result`.
 
-8. **Make one file edit.** In an empty scratch directory, ask: `Create a file hello.txt containing one line of greeting text.` Success: the terminal shows the proposed edit as a diff. Press `Return` to accept it. Check with `cat hello.txt`.
+9. **Make one file edit.** In an empty scratch directory, ask: `Create a file hello.txt containing one line of greeting text.` Success: the terminal shows the proposed edit as a diff. Press `Return` to accept it. Check with `cat hello.txt`.
 
-9. **Create a Drive object and see it come back.** Open the Warp Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/warp-local-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart warp-local-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
+10. **Attach a block and ask about it.** Leave the agent view (`Escape`), run `ls -la` in the terminal, then with the input empty press `ctrl+Up` and `ctrl+shift+Return`, and ask `Which is the largest file in that listing?`. Success: the conversation shows the block above your prompt, the answer names a file from the listing, and the log's `agent_request` line shows `attached=blocks:1`.
 
-10. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; with `WARP_LOCAL_SERVER_LOG=debug` set (see above) it shows when the model produced tool calls the server had to send back for repair, and the status and size of the provider's error answers.
+11. **Add a rule and see it followed.** Open the Drive panel (`alt+4`), Rules, Add; name it `sign-off` with the text `End every answer with the word OVER.`, and save. Ask the agent anything. Success: the answer ends with OVER, and `agent_request` shows `rules=1`. Delete the rule afterwards if you do not want it.
 
-Automated checks cover the same ground in the build container, against the installed packages, with a scripted provider standing in for a real one. Three things could not be checked there and are what this run proves: the service starting under your real systemd user session (with its state directory and restrictions), the terminal on your real desktop, and a real provider.
+12. **Let the agent answer a running command.** Ask: `Run sh -c 'read x; echo hi-$x' and, when it waits, answer it with Ada.` Success: after you approve the command, a card "Can I write the following to this running command?" shows `Ada <enter>`; click Run (or press `Enter`), and the block shows `hi-Ada`.
+
+13. **Ask about a command you are running.** In the terminal run `sh -c 'read x; echo got-$x'`. While it waits, press `ctrl+shift+Return` and type `Answer its prompt with hello.` Success: the command's view opens and shows the answer and a write card with Allow, Refine and Take over and an unticked "Always allow" box. Click Allow (leave the box unticked); the block shows `got-hello`.
+
+14. **Summarise.** In the agent conversation type `/compact`. Success: a "Conversation summarized" row appears under the last exchange; opened, it shows a summary of what you did. The log shows `conversation_compacted kind=manual`. Hover the ring in the input footer: it shows how much of the window remains.
+
+15. **Search for a command.** In the terminal input type `# list files by size` and wait. Success: up to three commands are listed; choosing one puts it in the input without running it. (Skip this if you set `[helpers] enabled = false`.)
+
+16. **Create a Drive object and see it come back.** Open the Warp Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/warp-local-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart warp-local-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
+
+17. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; `tool_call_repaired` lines show when the model produced tool calls the server had to send back for repair, and why (by kind only).
+
+Automated checks cover the same ground in the build container, against the installed packages, with a scripted provider standing in for a real one. What they cannot check is what this run proves: the service starting under your real systemd user session (with its state directory and restrictions), the terminal on your real desktop, and a real provider.
 
 If all of this works, the setup is complete.
 
-For developers, `scripts/e2e-real.sh` runs the same kind of conversations against a real provider, to measure how a model copes with the agent's tools: with the key in your environment, run `scripts/e2e-real.sh melious glm-5.3 all` on the host (or a list of scenarios: `shell read edit grep find multi vague`). **It approves every command and edit the model proposes, and everything those commands print and those tools read is sent to the provider.** For that reason it runs isolated from the repository: it starts its own build container with only `scripts/` and `tools/` mounted read-only, `build/e2e-real/` for its output and the built binaries read-only, and refuses to run if it can see `server/` or `.git` (so it cannot be run through `scripts/in-container.sh`, which mounts the whole repository). The key is passed into the container by name (`docker run -e`), so it never appears on a command line, and reaches only the server: the terminal, and so the model's shell, runs as a second user without sudo rights or capabilities and without the key in its environment, so it cannot read the server's environment either. A self-test checks this as that user before any model is contacted and refuses to run otherwise, and after each conversation the terminal's process tree is checked again; the first leak stops the run before any model output is printed. Each scenario runs in a fresh temporary home holding only its prepared files, approves tool calls with `Return` until the conversation ends (three minutes at most), judges the outcome from the file on disk or the final answer, and prints one `RESULT` line with the model steps, the tools called, the server's off-machine connections (only the provider's address is allowed), the terminal's network check, the environment check and the number of times the key appears in any log or file it wrote (must be 0). Screenshots and a transcript of each conversation land in `build/e2e-real/<model>/<scenario>/`. It costs real requests on your subscription; run it on purpose, not in a loop.
+## What is not verified
+
+These have not been run anywhere so far:
+
+- The service under a real systemd user session, and the terminal on a real Arch desktop (the checks ran in the build container, headless).
+- Restoring a Drive backup while terminals hold newer changes than the backup.
+- Take over in a command's view (it shares Refine's code path, which was run).
+- Two panes with running commands in one conversation.
+- A local model backend (Ollama, llama.cpp, vLLM).
+- The context ring with a real provider's numbers: Melious's token counts were seen in the server's log, the ring was only looked at with the scripted provider.
+- In a terminal run (they are covered by the server's tests only): selected text, `@` references and images; trashed or oversized rules; MCP resources, errors and name collisions; key and block modes of input to a running command; editing a plan; several questions in one card; automatic summarising; workflow autofill and commit or pull request text.
+
+## Measuring a model with `scripts/e2e-real.sh`
+
+For developers, `scripts/e2e-real.sh` runs scripted conversations against a real provider, to measure how a model copes with the agent's tools. It needs the terminal and the server built in the build container (`scripts/build-warp.sh skip_login` and `scripts/build-server.sh build` through `scripts/in-container.sh`). With the key in your environment, run it on the host: `scripts/e2e-real.sh melious glm-5.3 all`, or a group (`baseline`: `shell read edit grep find multi vague`; `harder`: `todo plan input ask failing rejected ambiguous-edit long-output`), or a list of scenarios.
+
+**It approves every command, edit and input the model proposes, and everything those commands print and those tools read is sent to the provider.** For that reason it runs isolated from the repository: it starts its own build container with only `scripts/` and `tools/` mounted read-only, `build/e2e-real/` for its output and the built binaries read-only, and refuses to run if it can see `server/` or `.git` (so it cannot be run through `scripts/in-container.sh`, which mounts the whole repository). The key is passed into the container by name (`docker run -e`), so it never appears on a command line, and reaches only the server: the terminal, and so the model's shell, runs as a second user without sudo rights or capabilities and with an allowlisted environment without the key, so it cannot read the server's environment either. A self-test checks this as that user before any model is contacted and refuses to run otherwise, and after each conversation the terminal's process tree is checked again; the first leak stops the run before any model output is printed.
+
+Each scenario runs in a fresh temporary home holding only its prepared files (deleted before the next scenario). A driver approves each card after 5 seconds of quiet (a question card gets its first option; in `rejected` the first command is refused), types a follow-up where the scenario needs one, and stops after three minutes. The outcome is judged from the files on disk, the final answer or the kinds of tools the server logged; `vague` is printed for your judgement. Each scenario prints one `RESULT` line with the requests to the model, the tools called, the server's off-machine connections (only the provider's address is allowed), the terminal's network check (DNS points at loopback, so an unexpected lookup fails the run), the environment check and the number of times the key appears in any log or file it wrote (must be 0). Screenshots and a transcript of each conversation land in `build/e2e-real/<model>/<scenario>/`.
+
+It costs real requests: a scenario took 2 to 8 requests to the model in the runs above, so `all` on one model is roughly 40 to 60 requests, each sending the whole conversation so far. Run it on purpose, not in a loop.

@@ -106,13 +106,28 @@ model requests; `# list files` typed at 30 ms a key gave one
 `GenerateCommands` in one run and two in another (a pause in the typing longer
 than the 50 ms debounce sends the query so far; the earlier one is aborted).
 
+## Agent and Drive endpoints since then
+
+The startup runs above used a stub. Against the companion server, later
+runs (`scripts/e2e-agent.sh`, `e2e-drive.sh`, `e2e-openai.sh`,
+`e2e-extras.sh`) also saw these, all answered:
+
+| Request | Answer |
+|---|---|
+| `POST /ai/multi-agent` | The agent: protobuf request, server-sent events back (plans 2 and agent-extras). |
+| `POST /ai/passive-suggestions` | `init` then `finished` with no suggestion (route present; the terminal's sending of it was not counted). |
+| `GET /graphql/v2` websocket (`get_warp_drive_updates`) | Drive live updates (plan 3); opened once the user has a non-welcome Drive object. |
+| Drive GraphQL operations | From the Drive store (plan 3). |
+| The helper endpoints | See "One-shot helpers" above. |
+
+Anything else gets a 404 and one `unhandled` log line.
+
 ## Still not seen, and why
 
 | Missing | Reason |
 |---|---|
 | `GetUser` | By design: the login-free build has no user to fetch. |
-| Drive websocket (`get_warp_drive_updates`) | `app/src/server/cloud_objects/listener.rs` opens it only once the user has at least one non-welcome Drive object or a team. With a stub that stores nothing it never opens. |
-| `/ai/multi-agent` | Needs a prompt. |
+| `/ai/generate_block_title`, `/ai/transcribe`, `/ai/relevant_files`, `/ai/predict_am_queries` | Not seen in the runs recorded here; the server would answer 404 and log an `unhandled` line. |
 
 ## Known from the source, not yet exercised
 
@@ -120,7 +135,7 @@ than the 50 ms debounce sends the query so far; the earlier one is aborted).
   subscription (`crates/warp_graphql`, `app/src/server/server_api/`).
 - Agent: `POST {server}/ai/multi-agent` and `/ai/passive-suggestions`,
   protobuf request, server-sent events back (`warp_multi_agent_api`).
-- Further `/ai/*` helpers (block titles, transcription).
+- Further `/ai/*` helpers (block titles, transcription), not answered.
 
 These are enumerated per feature in the server plans; this file only
 records what was actually seen on the wire.

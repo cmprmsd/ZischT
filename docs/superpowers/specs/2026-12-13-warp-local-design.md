@@ -159,7 +159,9 @@ Two deliverables: a patched terminal and a companion server.
 
 Kept as a short series of patches applied on top of a pinned upstream
 revision, so moving to a newer upstream means re-applying patches, not
-merging a diverged tree.
+merging a diverged tree. As built (2026-12-21) the series has 12 patches
+(`patches/0001` to `0012`) on pin `4fe8cfc`; 0011 and 0012 are agent
+approval fixes (see "Decisions made while building step 4").
 
 - **Server address.** Read from a setting and from `WARP_SERVER_ROOT_URL`.
   No default pointing at Warp; if unset, AI features are off and the
@@ -299,7 +301,53 @@ Each step is usable by itself.
 4. **Remaining tools and extras.** MCP tools, long-running commands, plans,
    todos, ask-user questions, subagents where practical; input suggestions,
    block titles, passive suggestions; prompt tuning.
+
+   *Done 2026-12-21* (plan `docs/superpowers/plans/2026-12-20-agent-extras.md`).
+   Supported: attached blocks, selected text, `@` references and images
+   (images for models marked `vision`); Warp Drive rules in the system
+   message, bounded by the model's window; MCP tools of servers the
+   terminal runs (at most 64 offered, `read_mcp_resource` for listed
+   resources); input to running commands (line, key and block modes, at
+   most 1 024 bytes a write); a prompt typed while a command runs, answered
+   in a CLI sub-task the server opens and later closes with a transcript;
+   plans (synced to Drive by the terminal) and todo lists; questions to the
+   user; `/compact` and automatic summarising; token usage for the context
+   ring (the provider's counts, else an estimate); the one-shot helpers
+   (next command, prompt suggestion, `#` command search, workflow autofill,
+   commit and pull request text, conversation titles, rename); prompt and
+   tool wording tuned on glm-5.3 and deepseek-v4.1-flash, every real
+   scenario passing twice on both. Reported unavailable (never offered to
+   the model, or answered with "nothing"): sub-agents and orchestration,
+   agent-to-agent messages, computer use, recording, artifacts, codebase
+   search and indexing, fetching another conversation, skills, voice
+   input, passive suggestions, shared-block titles, cloud conversations.
 5. **Claude Code provider.**
+
+### Decisions made while building step 4
+
+These changed defaults or scope against the text above; the product
+follows them.
+
+- **Automatic helpers off by default.** The next-command and
+  prompt-suggestion helpers fire after every command and send the last
+  commands and their output unasked, so they run only with
+  `[helpers] automatic = true`; `[helpers] enabled` (on) stays the master
+  switch for the helpers the user triggers.
+- **Pull request text off by default.** The terminal publishes the
+  generated title and description with `gh pr create` without showing
+  them, so `[helpers] pr_text` defaults to false and the terminal falls
+  back to `gh pr create --fill`.
+- **"Always allow" starts unticked.** Upstream pre-ticks the box on the CLI
+  view's card for input to a running command, and the first decision on
+  it set the active profile's `write_to_pty` to always allow for every
+  conversation. Patch 0012 starts it unticked on every new card and
+  persists it only on Allow with the box ticked. Patch 0011 adds the
+  approval card for such input on the main task, which upstream did not
+  render. These are the two client patches added in this step.
+- **CLI sub-task added.** A prompt typed while a command runs is answered in
+  a CLI sub-task (the terminal shows nothing of an answer on the root task
+  in that case), which the server opens and closes itself. The fuller CLI
+  "Full Terminal Use" agent and sub-agents stay out of scope.
 
 **Early experiments, before committing to steps 2, 3 and 5.** Both are
 throwaway:
