@@ -15,7 +15,8 @@
 #   UI_INPUT_ALLOW       "x y" of the card's Run button (default "1210 704")
 #   UI_INPUT_REJECT      "x y" of the card's Cancel button (default "1113 704")
 #   UI_INPUT_BLOCK_ROW   "x y" of the command row's chevron in the finished
-#                        agent view (default "1233 538"), clicked to expand it
+#                        agent view (default "1233 538"), clicked to expand it;
+#                        "none" skips it
 #   UI_INPUT_RUNNING_ROW "x y" of that chevron after a reject (default "1233 680")
 #   UI_INPUT_BLOCK       "x y" in the expanded running block (default "600 785")
 #   UI_INPUT_FOLLOW_UP   the prompt sent after a reject (default "go on")
@@ -33,10 +34,12 @@ case "${UI_INPUT_CARD:-allow}" in
         click "$x" "$y"
         sleep 5
         shot input-1-after-click
-        read -r x y <<<"${UI_INPUT_BLOCK_ROW:-1233 538}"
-        click "$x" "$y"
-        sleep 1
-        shot input-2-block-expanded
+        if [[ "${UI_INPUT_BLOCK_ROW:-}" != none ]]; then
+            read -r x y <<<"${UI_INPUT_BLOCK_ROW:-1233 538}"
+            click "$x" "$y"
+            sleep 1
+            shot input-2-block-expanded
+        fi
         ;;
     reject)
         read -r x y <<<"${UI_INPUT_REJECT:-1113 704}"

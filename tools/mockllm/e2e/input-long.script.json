@@ -1,0 +1,29 @@
+[
+ {
+  "text": "Running a command that reads lines.",
+  "tool_calls": [
+   {
+    "name": "run_shell_command",
+    "arguments": {
+     "command": "sh -c 'while read x; do case $x in TAIL-*) echo got-$x; break;; esac; done'"
+    }
+   }
+  ]
+ },
+ {
+  "text": "Pasting the lines.",
+  "tool_calls": [
+   {
+    "name": "send_input_to_command",
+    "arguments": {
+     "command_id": "{{command_id}}",
+     "input": "line-01 the quick brown fox jumps over the lazy dog\\x0dline-02 the quick brown fox jumps over the lazy dog\\x0dline-03 the quick brown fox jumps over the lazy dog\\x0dline-04 the quick brown fox jumps over the lazy dog\\x0dline-05 the quick brown fox jumps over the lazy dog\\x0dline-06 the quick brown fox jumps over the lazy dog\\x0dline-07 the quick brown fox jumps over the lazy dog\\x0dline-08 the quick brown fox jumps over the lazy dog\\x0dline-09 the quick brown fox jumps over the lazy dog\\x0dline-10 the quick brown fox jumps over the lazy dog\\x0dline-11 the quick brown fox jumps over the lazy dog\\x0dline-12 the quick brown fox jumps over the lazy dog\\x0dline-13 the quick brown fox jumps over the lazy dog\\x0dline-14 the quick brown fox jumps over the lazy dog\\x0dline-15 the quick brown fox jumps over the lazy dog\\x0dline-16 the quick brown fox jumps over the lazy dog\\x0dline-17 the quick brown fox jumps over the lazy dog\\x0dline-18 the quick brown fox jumps over the lazy dog\\x0dline-19 the quick brown fox jumps over the lazy dog\\x0dline-20 the quick brown fox jumps over the lazy dog\\x0dline-21 the quick brown fox jumps over the lazy dog\\x0dline-22 the quick brown fox jumps over the lazy dog\\x0dline-23 the quick brown fox jumps over the lazy dog\\x0dline-24 the quick brown fox jumps over the lazy dog\\x0dline-25 the quick brown fox jumps over the lazy dog\\x0dline-26 the quick brown fox jumps over the lazy dog\\x0dline-27 the quick brown fox jumps over the lazy dog\\x0dline-28 the quick brown fox jumps over the lazy dog\\x0dline-29 the quick brown fox jumps over the lazy dog\\x0dline-30 the quick brown fox jumps over the lazy dog\\x0dline-31 the quick brown fox jumps over the lazy dog\\x0dline-32 the quick brown fox jumps over the lazy dog\\x0dline-33 the quick brown fox jumps over the lazy dog\\x0dline-34 the quick brown fox jumps over the lazy dog\\x0dline-35 the quick brown fox jumps over the lazy dog\\x0dline-36 the quick brown fox jumps over the lazy dog\\x0dline-37 the quick brown fox jumps over the lazy dog\\x0dline-38 the quick brown fox jumps over the lazy dog\\x0dline-39 the quick brown fox jumps over the lazy dog\\x0dTAIL-TOKEN-40\\x0d",
+     "mode": "raw"
+    }
+   }
+  ]
+ },
+ {
+  "text": "Done."
+ }
+]

@@ -663,3 +663,18 @@ fn ask_user_spec_names_its_bounds() {
     // terminal that says it can show one.
     assert!(!specs(&[]).iter().any(|spec| spec.name == "ask_user"));
 }
+
+#[test]
+fn block_mode_with_control_bytes_is_repaired_not_sent() {
+    // A block paste is drawn as plain text on the approval card, so a control
+    // byte in it would be sent without the user seeing it.
+    for input in ["a\u{1b}[2Jb", "stop\u{3}", "one\rtwo", "del\u{7f}", "c1\u{9b}31m"] {
+        let arguments = serde_json::json!({"command_id": "c", "input": input, "mode": "block"});
+        let error = send(&arguments.to_string()).unwrap_err();
+        assert!(error.contains("block mode is for pasting plain text"), "{input:?}: {error}");
+        assert!(error.contains("raw mode"), "{input:?}: {error}");
+    }
+    let plain = write(r#"{"command_id":"c","input":"a\n\tb","mode":"block"}"#);
+    assert_eq!(plain.input, b"a\n\tb");
+    assert_eq!(mode_of(&plain), Some(mode::Mode::Block(())));
+}

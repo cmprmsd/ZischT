@@ -241,6 +241,17 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
                 !arguments.input.is_empty(),
                 "input is empty: give the text to paste.",
             )?;
+            // The approval card draws a block paste as plain text, so a
+            // control character in it would go out unseen.
+            require(
+                !arguments
+                    .input
+                    .chars()
+                    .any(|c| c.is_control() && c != '\n' && c != '\t'),
+                "input holds a control character: block mode is for pasting plain text \
+                 (line breaks and tabs only). Use raw mode for control keys such as Enter, \
+                 Esc or ctrl-c.",
+            )?;
             (arguments.input.into_bytes(), mode::Mode::Block(()))
         }
         "raw" => (decode_raw(&arguments.input)?, mode::Mode::Raw(())),

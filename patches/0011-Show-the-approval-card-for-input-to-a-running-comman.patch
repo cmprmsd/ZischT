@@ -9,15 +9,17 @@ root task, not in a CLI subagent. There a write awaiting approval rendered
 nothing, so the user had to know to press Enter. The root-task renderer now
 shows the same requested-action card as for other blocked actions (Run and
 Cancel, dispatching the same actions as Enter and Ctrl-C), with the input
-drawn by the CLI view's own helper, control bytes visible. Writes the profile
-auto-approves and the CLI-subagent view are unchanged.
+drawn by the CLI view's own helper, control bytes visible. The card shows the
+whole input, with no height cap (the server bounds it at 4 KB), so no part
+of what Run would send is hidden. Writes the profile auto-approves and the
+CLI-subagent view are unchanged.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  app/src/ai/blocklist/block.rs                 |  3 +
- app/src/ai/blocklist/block/cli.rs             | 15 +++--
- .../ai/blocklist/block/view_impl/output.rs    | 67 ++++++++++++++++++-
- 3 files changed, 76 insertions(+), 9 deletions(-)
+ app/src/ai/blocklist/block/cli.rs             | 15 ++--
+ .../ai/blocklist/block/view_impl/output.rs    | 68 ++++++++++++++++++-
+ 3 files changed, 77 insertions(+), 9 deletions(-)
 
 diff --git a/app/src/ai/blocklist/block.rs b/app/src/ai/blocklist/block.rs
 index 9fa50b4..8b95960 100644
@@ -62,7 +64,7 @@ index 048675f..9456494 100644
          input,
          mode,
 diff --git a/app/src/ai/blocklist/block/view_impl/output.rs b/app/src/ai/blocklist/block/view_impl/output.rs
-index 48d7fed..a3db6d5 100644
+index 48d7fed..831f38f 100644
 --- a/app/src/ai/blocklist/block/view_impl/output.rs
 +++ b/app/src/ai/blocklist/block/view_impl/output.rs
 @@ -11,8 +11,8 @@ use std::sync::Arc;
@@ -114,7 +116,7 @@ index 48d7fed..a3db6d5 100644
                          _ => (),
                      };
                      if let AIAgentOutputMessageType::Action(..) = output_message.message {
-@@ -2932,6 +2951,48 @@ fn render_read_mcp_resource(
+@@ -2932,6 +2951,49 @@ fn render_read_mcp_resource(
      renderable_action.render(app).finish()
  }
  
@@ -138,7 +140,8 @@ index 48d7fed..a3db6d5 100644
 +            input: input.clone(),
 +            mode,
 +            scroll_state: props.state_handles.write_to_pty_input_scroll_state.clone(),
-+            max_height: 200.,
++            // No cap: the whole input is shown (the server bounds it at 4 KB).
++            max_height: f32::INFINITY,
 +        },
 +        app,
 +    );
