@@ -599,3 +599,17 @@ async fn existing_wal_and_shm_files_are_made_private() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     std::fs::remove_dir_all(fresh.parent().unwrap()).unwrap();
 }
+
+#[tokio::test]
+async fn live_objects_of_format_are_generic_string_objects_only() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let mut rule = NewObject::new(ObjectKind::GenericStringObject, "{}");
+    rule.format = Some("JsonAIFact".into());
+    let rule = store.insert(rule).await.unwrap().result;
+    // A notebook whose format field happens to hold the same string.
+    let mut odd = note("not a rule");
+    odd.format = Some("JsonAIFact".into());
+    store.insert(odd).await.unwrap();
+    let live = store.live_objects_of_format("JsonAIFact").await.unwrap();
+    assert_eq!(live, vec![rule]);
+}

@@ -439,9 +439,20 @@ pub(crate) fn fenced(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}")
 }
 
-/// A one-line field: cut to `LINE_CHARS`, line breaks replaced by spaces.
+/// A one-line field: cut to `LINE_CHARS`, with every control character
+/// (line breaks, tabs, escapes) and the Unicode line and paragraph
+/// separators replaced by spaces.
 pub(crate) fn line(text: &str) -> String {
-    cut(text, LINE_CHARS).replace(['\r', '\n'], " ")
+    cut(text, LINE_CHARS)
+        .chars()
+        .map(|c| {
+            if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// `text` cut to at most `limit` characters plus a marker line: the start

@@ -19,6 +19,15 @@ const IMAGE_TOKENS: u64 = 1_000;
 /// Tool outputs among this many last messages are always kept.
 const KEPT_RECENT: usize = 4;
 
+/// The budget of a model with `context_window` tokens, in characters by
+/// the same estimate `fit` uses.
+pub fn budget_chars(context_window: u32) -> usize {
+    let tokens = u64::from(context_window) * BUDGET_PERCENT / 100;
+    usize::try_from(tokens)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(CHARS_PER_TOKEN)
+}
+
 /// Even the system message and the last user turn exceed the budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TooLarge;

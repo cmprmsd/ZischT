@@ -564,3 +564,12 @@ fn images_of_an_earlier_query_are_named_not_sent() {
         earlier.text
     );
 }
+
+#[test]
+fn one_line_fields_have_no_control_or_separator_characters() {
+    assert_eq!(
+        line("a\nb\rc\td\u{7}e\u{85}f\u{2028}g\u{2029}h\u{1b}[2Ji"),
+        "a b c d e f g h [2Ji"
+    );
+    assert_eq!(line("plain name"), "plain name");
+}

@@ -218,9 +218,11 @@ async fn run_turn(
         .1
         .vision;
     let mut turn = history::read_request(&request, &mut UuidIds, vision);
+    let (provider_config, model) = config.resolve_model(&turn.wire_model);
     // Read on every request, so a rule edited in Drive applies to the next one.
     let rules = if rules_enabled(&request) {
-        Some(rules::load(&drive).await)
+        let loaded = rules::load(&drive).await;
+        Some(rules::select(&loaded, rules::allowance(model.context_window)))
     } else {
         None
     };
@@ -241,14 +243,16 @@ async fn run_turn(
         tasks.len(),
         tasks.iter().map(|task| task.messages.len()).sum::<usize>(),
         turn.mcp.log_summary(),
-        rules
-            .as_ref()
-            .map_or_else(|| "off".to_owned(), |rules| rules.len().to_string())
+        match &rules {
+            None => "off".to_owned(),
+            Some(rules) if rules.left_out > 0 =>
+                format!("{} rules_left_out={}", rules.kept, rules.left_out),
+            Some(rules) => rules.kept.to_string(),
+        }
     );
     let rules = rules.unwrap_or_default();
     let echoes = std::mem::take(&mut turn.echoes);
     let title = title(&echoes);
-    let (provider_config, model) = config.resolve_model(&turn.wire_model);
 
     let mut output = Output {
         sender,
@@ -388,7 +392,7 @@ async fn respond(
     config: &Config,
     providers: &Providers,
     turn: &Turn,
-    rules: &[rules::Rule],
+    rules: &rules::Selection,
     output: &mut Output,
 ) -> Result<Result<(), Failure>, Closed> {
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
@@ -415,27 +419,44 @@ async fn respond(
     // very many tools cannot make every request too large; the rest of the
     // budget is for the messages.
     let mcp = turn.mcp.within(mcp_share(model.context_window));
-    let mut system =
-        context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules);
-    if let Some(section) = mcp.system_section() {
-        system.push('\n');
-        system.push_str(&section);
-    }
+    let chat_messages = |rules_section: Option<&str>| {
+        let mut system =
+            context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules_section);
+        if let Some(section) = mcp.system_section() {
+            system.push('\n');
+            system.push_str(&section);
+        }
+        let mut messages = Vec::with_capacity(turn.history.len() + 1);
+        messages.push(ChatMessage {
+            role: Role::System,
+            content: system,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            images: Vec::new(),
+        });
+        messages.extend(turn.history.iter().cloned());
+        messages
+    };
     let mut specs = tools::specs(&turn.supported_tools);
     specs.extend(mcp.specs());
     let window = model
         .context_window
         .saturating_sub(u32::try_from(mcp.spec_chars().div_ceil(3)).unwrap_or(u32::MAX));
-    let mut messages = Vec::with_capacity(turn.history.len() + 1);
-    messages.push(ChatMessage {
-        role: Role::System,
-        content: system,
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-        images: Vec::new(),
-    });
-    messages.extend(turn.history.iter().cloned());
-    if budget::fit(&mut messages, window).is_err() {
+    let mut messages = chat_messages(rules.section.as_deref());
+    let mut fits = budget::fit(&mut messages, window).is_ok();
+    // The rules are within their allowance, but the rest of the request may
+    // still leave no room for them: then once more without them, a note in
+    // their place. `fit` may have shortened `messages`, so they are rebuilt.
+    if !fits && rules.kept > 0 {
+        tracing::info!(
+            "rules_left_out_for_window request={} count={}",
+            output.request_id,
+            rules.kept
+        );
+        messages = chat_messages(Some(rules::LEFT_OUT_FOR_WINDOW));
+        fits = budget::fit(&mut messages, window).is_ok();
+    }
+    if !fits {
         return Ok(Err(Failure::new(
             FinishError::ContextWindowExceeded,
             "context_budget",

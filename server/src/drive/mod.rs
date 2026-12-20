@@ -214,15 +214,18 @@ impl DriveStore {
         .await
     }
 
-    /// The live objects of `format`: neither trashed nor inside a trashed or
+    /// The live generic string objects of `format`: neither trashed nor inside a trashed or
     /// missing folder, oldest revision first.
     pub async fn live_objects_of_format(&self, format: &str) -> Result<Vec<StoredObject>, DriveError> {
         let format = format.to_owned();
         self.run(move |conn, _| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM objects WHERE format = ?1 AND trashed_ts IS NULL ORDER BY revision, uid"
+                "SELECT {COLUMNS} FROM objects WHERE kind = ?2 AND format = ?1 AND trashed_ts IS NULL \
+                 ORDER BY revision, uid"
             ))?;
-            let objects = stmt.query_map([&format], row_to_object)?.collect::<Result<Vec<_>, _>>()?;
+            let objects = stmt
+                .query_map(params![format, ObjectKind::GenericStringObject.as_str()], row_to_object)?
+                .collect::<Result<Vec<_>, _>>()?;
             let mut live = Vec::with_capacity(objects.len());
             for object in objects {
                 let visible = match &object.parent {

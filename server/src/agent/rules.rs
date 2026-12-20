@@ -12,11 +12,13 @@
 use std::fmt::Write as _;
 
 use crate::agent::attachments::{cut, fenced, line, rule};
+use crate::agent::budget::budget_chars;
 use crate::drive::DriveStore;
 
 /// The Drive format of a rule.
 pub const RULE_FORMAT: &str = "JsonAIFact";
-/// Most characters of rule text (names and contents) in one system message.
+/// Most characters of rule text (names and contents) in one system message;
+/// a model with a small window gets less (`allowance`).
 pub const RULES_CHARS: usize = 24_000;
 
 /// One Drive rule. `Debug` leaves the content out.
@@ -81,53 +83,109 @@ pub async fn load(store: &DriveStore) -> Vec<Rule> {
     rules
 }
 
-/// The "Rules from Warp Drive" section for `rules` (newest first); None when
-/// there are none. Rules are kept newest first while their names and
-/// contents fit in [`RULES_CHARS`]; the first one that does not fit and all
-/// older ones are left out, with a line saying how many. The newest rule is
-/// always kept: when it alone is larger than the limit, its content is cut
-/// with a `[truncated]` marker.
-pub fn section(rules: &[Rule]) -> Option<String> {
+/// Most left-out rules named in the line that reports them.
+const NAMED_LEFT_OUT: usize = 10;
+
+/// What replaces the rules section when even the rules within the
+/// allowance make the request too large for the model.
+pub const LEFT_OUT_FOR_WINDOW: &str = "## Rules from Warp Drive\n\n\
+     The user's Warp Drive rules were left out: they do not fit this model's context window.";
+
+/// The rules section chosen for one request.
+#[derive(Debug, Default)]
+pub struct Selection {
+    /// None when there are no rules.
+    pub section: Option<String>,
+    /// Rules in the section (a cut one included).
+    pub kept: usize,
+    /// Rules left out for the allowance.
+    pub left_out: usize,
+}
+
+/// Characters of rule text a model with `context_window` tokens is given:
+/// a quarter of its budget, by the budget's own estimate, and never more
+/// than [`RULES_CHARS`].
+pub fn allowance(context_window: u32) -> usize {
+    (budget_chars(context_window) / 4).min(RULES_CHARS)
+}
+
+/// The "Rules from Warp Drive" section for `rules` (newest first) within
+/// `allowance` characters of names and contents.
+///
+/// Going from the newest rule to the oldest, a rule that fits in what is
+/// left of the allowance is kept and one that does not is left out, so one
+/// large rule does not silence older small ones. Only when no rule fits is
+/// the newest one kept, its content cut with a `[truncated]` marker. A line
+/// at the end names the rules left out.
+pub fn select(rules: &[Rule], allowance: usize) -> Selection {
     if rules.is_empty() {
-        return None;
+        return Selection::default();
     }
-    let mut text = format!("## Rules from Warp Drive\n\n{RULES_NOTE}\n");
+    let named: Vec<(String, &str)> = rules
+        .iter()
+        .map(|rule| {
+            let name = if rule.name.trim().is_empty() {
+                "(unnamed)".to_owned()
+            } else {
+                line(rule.name.trim())
+            };
+            (name, rule.content.trim())
+        })
+        .collect();
     let mut used = 0;
-    let mut kept = 0;
-    for rule in rules {
-        let name = if rule.name.trim().is_empty() {
-            "(unnamed)".to_owned()
+    let mut kept: Vec<(usize, String)> = Vec::new();
+    let mut left_out: Vec<usize> = Vec::new();
+    for (index, (name, content)) in named.iter().enumerate() {
+        let cost = name.chars().count() + content.chars().count();
+        if used + cost <= allowance {
+            used += cost;
+            kept.push((index, (*content).to_owned()));
         } else {
-            line(rule.name.trim())
-        };
-        let name_chars = name.chars().count();
-        let content = rule.content.trim();
-        let content_chars = content.chars().count();
-        let content = if used + name_chars + content_chars <= RULES_CHARS {
-            content.to_owned()
-        } else if kept == 0 {
-            cut(content, RULES_CHARS.saturating_sub(name_chars))
-        } else {
-            break;
-        };
-        used += name_chars + content_chars.min(RULES_CHARS);
-        kept += 1;
-        let _ = write!(text, "\n### Rule: {name}\n\n{}\n", fenced(&content));
+            left_out.push(index);
+        }
     }
-    let left_out = rules.len() - kept;
-    if left_out > 0 {
-        let rules_word = if left_out == 1 {
-            "rule was"
-        } else {
-            "rules were"
-        };
+    if kept.is_empty() {
+        let (name, content) = &named[0];
+        kept.push((
+            0,
+            cut(content, allowance.saturating_sub(name.chars().count())),
+        ));
+        left_out.remove(0);
+    }
+
+    let mut text = format!("## Rules from Warp Drive\n\n{RULES_NOTE}\n");
+    for (index, content) in &kept {
         let _ = write!(
             text,
-            "\n{left_out} older {rules_word} left out: the newer ones above already use the \
-             {RULES_CHARS} characters allowed for rules.\n"
+            "\n### Rule: {}\n\n{}\n",
+            named[*index].0,
+            fenced(content)
         );
     }
-    Some(text.trim_end().to_owned())
+    if !left_out.is_empty() {
+        let count = left_out.len();
+        let names: Vec<String> = left_out
+            .iter()
+            .take(NAMED_LEFT_OUT)
+            .map(|index| format!("\"{}\"", named[*index].0))
+            .collect();
+        let more = count.saturating_sub(NAMED_LEFT_OUT);
+        let mut listed = names.join(", ");
+        if more > 0 {
+            let _ = write!(listed, " and {more} more");
+        }
+        let rules_word = if count == 1 { "rule was" } else { "rules were" };
+        let _ = write!(
+            text,
+            "\n{count} {rules_word} left out, because the rules above use the {allowance} \
+             characters allowed for rules: {listed}.\n"
+        );
+    }
+    Selection {
+        section: Some(text.trim_end().to_owned()),
+        kept: kept.len(),
+        left_out: left_out.len(),
+    }
 }
 
 #[cfg(test)]

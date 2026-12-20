@@ -4,7 +4,7 @@ use warp_multi_agent_api::FileContent;
 
 /// The part of the system message after the prompt.
 fn environment(context: &InputContext) -> String {
-    let message = system_message(None, Some(context), &[]);
+    let message = system_message(None, Some(context), None);
     let start = message.find("## Environment").expect("environment section");
     message[start..].to_owned()
 }
@@ -72,7 +72,7 @@ fn environment_lists_present_fields_only() {
         assert!(!text.contains(absent), "{absent:?} present in\n{text}");
     }
 
-    let without = system_message(None, None, &[]);
+    let without = system_message(None, None, None);
     assert!(!without.contains("## Environment"), "{without}");
     assert_eq!(without.trim_end(), DEFAULT_PROMPT.trim_end());
 }
@@ -115,7 +115,7 @@ fn prompt_file_overrides_the_embedded_default() {
     std::fs::create_dir_all(&dir).unwrap();
 
     // Without the file, the embedded default is used.
-    assert!(system_message(Some(&dir), None, &[]).starts_with(DEFAULT_PROMPT.trim_end()));
+    assert!(system_message(Some(&dir), None, None).starts_with(DEFAULT_PROMPT.trim_end()));
 
     std::fs::write(dir.join("system.md"), "Custom prompt.\n").unwrap();
     let context = InputContext {
@@ -125,14 +125,14 @@ fn prompt_file_overrides_the_embedded_default() {
         }),
         ..Default::default()
     };
-    let message = system_message(Some(&dir), Some(&context), &[]);
+    let message = system_message(Some(&dir), Some(&context), None);
     assert!(message.starts_with("Custom prompt.\n"), "{message}");
     assert!(!message.contains("## How to work"), "{message}");
     assert!(message.contains("Working directory: /x"), "{message}");
 
     // Edits apply to the next request without a restart.
     std::fs::write(dir.join("system.md"), "Edited prompt.").unwrap();
-    assert!(system_message(Some(&dir), None, &[]).starts_with("Edited prompt."));
+    assert!(system_message(Some(&dir), None, None).starts_with("Edited prompt."));
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

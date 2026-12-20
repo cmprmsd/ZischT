@@ -6,8 +6,6 @@ use std::path::Path;
 
 use warp_multi_agent_api::InputContext;
 
-use super::rules::{self, Rule};
-
 /// The built-in prompt, used when the prompts directory has no `system.md`.
 pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/system.md");
 
@@ -15,12 +13,12 @@ pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/system.md");
 const PROMPT_FILE: &str = "system.md";
 
 /// The system message: the prompt file, an "Environment" section (ending
-/// with the rule files the request carries), then the Drive `rules` (newest
-/// first), bounded by [`rules::RULES_CHARS`].
+/// with the rule files the request carries), then the Drive rules section
+/// (`super::rules::select`) or the note that replaces it.
 pub fn system_message(
     prompts_dir: Option<&Path>,
     context: Option<&InputContext>,
-    rules: &[Rule],
+    rules: Option<&str>,
 ) -> String {
     let mut message = prompt(prompts_dir).trim_end().to_owned();
     message.push('\n');
@@ -28,9 +26,9 @@ pub fn system_message(
         message.push_str("\n## Environment\n\n");
         message.push_str(&environment);
     }
-    if let Some(section) = rules::section(rules) {
+    if let Some(section) = rules {
         message.push('\n');
-        message.push_str(&section);
+        message.push_str(section);
         message.push('\n');
     }
     message

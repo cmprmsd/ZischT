@@ -1854,3 +1854,84 @@ async fn mcp_tools_are_not_offered_when_call_mcp_tool_is_not_supported() {
         repair.content
     );
 }
+
+#[tokio::test]
+async fn a_small_window_model_still_answers_with_large_rules() {
+    let drive = drive_with_rules(&[("Big", &"r".repeat(10_000))]).await;
+    let (app, seen) = recording_with_drive(drive);
+    let request = with_model(
+        request_with(vec![user_query("hi")], vec![], ""),
+        "local/tiny",
+        &[],
+    );
+    let events = post_agent(&app, with_rules_enabled(request, true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let system = system_of(&seen);
+    assert!(system.contains("## Rules from Warp Drive"), "{system}");
+    assert!(system.contains("[truncated]"), "{system}");
+    assert!(!system.contains(&"r".repeat(2_000)), "the rule is cut to the window");
+}
+
+#[tokio::test]
+async fn rules_that_do_not_fit_the_window_are_replaced_by_a_note() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let drive = drive_with_rules(&[("Big", &"r".repeat(10_000))]).await;
+    let (app, seen) = recording_with_drive(drive);
+    // The tiny model's budget is about 4800 characters: the prompt, a note
+    // and this query fit; with 1200 characters of rules they do not.
+    let prompt = warp_local_server::agent::context::DEFAULT_PROMPT.chars().count();
+    let query = "q".repeat(4_800 - prompt - 400);
+    let request = with_model(
+        request_with(vec![user_query(&query)], vec![], ""),
+        "local/tiny",
+        &[],
+    );
+    let events = post_agent(&app, with_rules_enabled(request, true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let system = system_of(&seen);
+    assert!(
+        system.contains(
+            "The user's Warp Drive rules were left out: they do not fit this model's context window."
+        ),
+        "{system}"
+    );
+    assert!(!system.contains("rrrr"), "{system}");
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line.contains("rules_left_out_for_window request=") && line.ends_with(" count=1")),
+        "{text}"
+    );
+    assert!(!text.contains("rrrr") && !text.contains("qqqq"), "{text}");
+}
+
+#[tokio::test]
+async fn the_request_log_counts_rules_that_reach_the_model() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let huge = "h".repeat(30_000);
+    let drive = drive_with_rules(&[("a", "Be brief."), ("b", &huge), ("c", "Use tabs.")]).await;
+    let (app, _) = recording_with_drive(drive);
+    let request = request_with(vec![user_query("hi")], vec![], "");
+    post_agent(&app, with_rules_enabled(request, true)).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains(" rules=2 rules_left_out=1"), "{text}");
+
+    let drive = drive_with_rules(&[("a", "Be brief.")]).await;
+    let (app, _) = recording_with_drive(drive);
+    let request = request_with(vec![user_query("hi")], vec![], "");
+    post_agent(&app, with_rules_enabled(request, true)).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.lines().any(|l| l.ends_with(" rules=1")), "{text}");
+}

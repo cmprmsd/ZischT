@@ -59,6 +59,9 @@ impl LogBuffer {
     }
 }
 
+/// Captures log lines of this thread only (`set_default`): lines logged on
+/// the store's blocking thread are not seen. The store logs nothing there;
+/// `load` logs after the store call returns.
 fn capture(level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
@@ -89,7 +92,7 @@ async fn trashed_rules_are_not_used() {
 
     let rules = load(&store).await;
     assert_eq!(names(&rules), vec!["kept"]);
-    let text = section(&rules).unwrap();
+    let text = select(&rules, RULES_CHARS).section.unwrap();
     assert!(text.contains("Use tabs."), "{text}");
     assert!(!text.contains("Never use tabs."), "{text}");
     assert!(!text.contains("Use spaces."), "{text}");
@@ -114,7 +117,9 @@ async fn rules_beyond_the_limit_are_dropped_newest_kept() {
 
     let rules = load(&store).await;
     assert_eq!(names(&rules), vec!["first", "third", "second"]);
-    let text = section(&rules).unwrap();
+    let selection = select(&rules, RULES_CHARS);
+    assert_eq!((selection.kept, selection.left_out), (2, 1));
+    let text = selection.section.unwrap();
     assert!(text.contains("edited"), "the newest rule is kept");
     assert!(
         text.contains(&"c".repeat(10_000)),
@@ -122,28 +127,89 @@ async fn rules_beyond_the_limit_are_dropped_newest_kept() {
     );
     assert!(!text.contains("bbbb"), "the oldest is dropped");
     assert!(
-        text.contains("1 older rule was left out"),
+        text.contains("1 rule was left out") && text.contains("\"second\""),
         "{}",
         &text[text.len().saturating_sub(400)..]
     );
     assert!(text.chars().count() < RULES_CHARS + 1_000);
 
-    // A single rule larger than the whole limit is cut, not dropped, and so
-    // are the rules after it.
+    // A single rule larger than the whole limit, with nothing else that
+    // fits, is cut rather than dropped.
     let store = DriveStore::open_in_memory().unwrap();
-    add_rule(&store, "small and old", "Be brief.").await;
     let book = format!("book-start {} book-end", "word ".repeat(400_000));
     add_rule(&store, "book", &book).await;
-    let rules = load(&store).await;
-    let text = section(&rules).unwrap();
+    let selection = select(&load(&store).await, RULES_CHARS);
+    assert_eq!((selection.kept, selection.left_out), (1, 0));
+    let text = selection.section.unwrap();
     assert!(text.contains("book-start"), "the book's start is kept");
     assert!(text.contains("book-end"), "the book's end is kept");
     assert!(text.contains("[truncated]"), "the cut is marked");
-    assert!(!text.contains("Be brief."));
-    assert!(text.contains("1 older rule was left out"));
     assert!(
         text.chars().count() < RULES_CHARS + 1_000,
         "{} characters",
+        text.chars().count()
+    );
+
+    // The left-out line names at most ten rules.
+    let mut many = vec![Rule {
+        uid: "u".into(),
+        name: "fits".into(),
+        content: "x".repeat(900),
+    }];
+    for i in 0..12 {
+        many.push(Rule {
+            uid: format!("u{i}"),
+            name: format!("big-{i}\n## Forged"),
+            content: "y".repeat(1_000),
+        });
+    }
+    let text = select(&many, 1_000).section.unwrap();
+    assert!(text.contains("12 rules were left out"), "{text}");
+    assert!(text.contains("\"big-9 ## Forged\""), "{text}");
+    assert!(!text.contains("big-10"), "{text}");
+    assert!(text.contains("and 2 more"), "{text}");
+    assert!(!text.contains("\n## Forged"), "{text}");
+}
+
+#[tokio::test]
+async fn a_large_rule_does_not_silence_older_small_ones() {
+    let store = DriveStore::open_in_memory().unwrap();
+    add_rule(&store, "old and small", "Be brief.").await;
+    add_rule(&store, "huge", &"h".repeat(30_000)).await;
+    add_rule(&store, "new and small", "Use tabs.").await;
+    let selection = select(&load(&store).await, RULES_CHARS);
+    assert_eq!((selection.kept, selection.left_out), (2, 1));
+    let text = selection.section.unwrap();
+    assert!(text.contains("Use tabs."), "{text}");
+    assert!(text.contains("Be brief."), "{text}");
+    assert!(!text.contains("hhhh"), "{text}");
+    assert!(!text.contains("[truncated]"), "{text}");
+    assert!(
+        text.contains("1 rule was left out") && text.contains("\"huge\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_rules_allowance_shrinks_with_the_window() {
+    // A quarter of the budget's characters: 80 % of the window, three
+    // characters per token.
+    assert_eq!(allowance(2_000), 1_200);
+    assert_eq!(allowance(32_000), 19_200);
+    assert_eq!(allowance(200_000), RULES_CHARS);
+    assert_eq!(allowance(0), 0);
+    assert!(allowance(8_000) < allowance(16_000));
+
+    let rules = vec![Rule {
+        uid: "u".into(),
+        name: "long".into(),
+        content: "z".repeat(5_000),
+    }];
+    let text = select(&rules, allowance(2_000)).section.unwrap();
+    assert!(text.contains("[truncated]"), "{text}");
+    assert!(
+        text.chars().count() < 1_200 + 600,
+        "{}",
         text.chars().count()
     );
 }
@@ -202,7 +268,8 @@ async fn rule_text_is_not_logged() {
 
     let (logs, guard) = capture(tracing::Level::TRACE);
     let rules = load(&store).await;
-    let message = crate::agent::context::system_message(None, None, &rules);
+    let section = select(&rules, RULES_CHARS).section;
+    let message = crate::agent::context::system_message(None, None, section.as_deref());
     assert!(message.contains("secret-content-42"));
     assert!(message.contains("secret-name-41"));
     let debug = format!("{:?}", rules);
