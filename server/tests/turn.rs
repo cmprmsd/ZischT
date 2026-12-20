@@ -51,6 +51,11 @@ display_name = "Model M"
 [[providers.models]]
 id = "tiny"
 context_window = 2000
+# A small window with room for the built-in prompt and cut rules (the prompt
+# grew past what "tiny" leaves the rules in Task 10's tuning).
+[[providers.models]]
+id = "small"
+context_window = 2400
 "#;
     let config = Config::from_toml(text).unwrap();
     let mut providers = Providers::from_config(&config);
@@ -1909,7 +1914,7 @@ async fn a_small_window_model_still_answers_with_large_rules() {
     let (app, seen) = recording_with_drive(drive);
     let request = with_model(
         request_with(vec![user_query("hi")], vec![], ""),
-        "local/tiny",
+        "local/small",
         &[],
     );
     let events = post_agent(&app, with_rules_enabled(request, true)).await;

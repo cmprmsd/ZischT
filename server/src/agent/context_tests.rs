@@ -153,5 +153,9 @@ fn default_prompt_mentions_every_tool_name() {
             "{name} missing from the default prompt"
         );
     }
-    assert!(DEFAULT_PROMPT.lines().count() <= 60);
+    // Compact: Task 10 grew it by a few lines of real-model tuning, and
+    // keeps it within 4 000 characters (the tiny-model rules test in
+    // tests/turn.rs needs room beside it).
+    assert!(DEFAULT_PROMPT.lines().count() <= 66);
+    assert!(DEFAULT_PROMPT.chars().count() <= 4_000);
 }

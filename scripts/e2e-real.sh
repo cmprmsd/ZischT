@@ -5,9 +5,11 @@
 #
 # Run it on the HOST, with the key in the environment (never on a command line):
 #   scripts/e2e-real.sh melious glm-5.3 all
-# Usage: e2e-real.sh <provider> <model> <scenario>... | all
+# Usage: e2e-real.sh <provider> <model> <scenario>... | all | baseline | harder
 # Providers: melious (https://api.melious.ai/v1, key from MELIOUS_API_KEY)
-# Scenarios: shell read edit grep find multi vague
+# Scenarios (baseline): shell read edit grep find multi vague
+# Scenarios (harder, Task 10): todo plan input ask failing rejected
+#   ambiguous-edit long-output
 #
 # SAFETY: the script approves every tool call the model proposes, so a real
 # model runs whatever shell commands it likes, and everything those commands
@@ -40,14 +42,24 @@
 # (the terminal's shell starts there). The server runs under strace (connect
 # calls only); the terminal runs under netcheck.sh, which points DNS at
 # loopback, so the provider's host is pinned in /etc/hosts.
-# Approvals: while the conversation is unfinished, Return is pressed whenever
-# the server's last line is a model step that asked for tools and nothing has
-# happened for E2E_REAL_IDLE seconds (default 5); each scenario has a limit of
-# E2E_REAL_LIMIT seconds (default 180).
-# Outcome: file content on disk where the scenario changes a file; otherwise the
-# final answer, read from the terminal's own conversation store in the
-# temporary HOME (the server never logs content). "vague" is printed for
-# judgement (pass when the model asks or explores without inventing a result).
+# Approvals: while the conversation is unfinished, the driver acts whenever
+# the server's last line is a model step that asked the terminal for tools
+# (update_todos does not count: the server answers it) and nothing has
+# happened for 5 seconds: a question card (ask_user) gets key 1 (its first
+# option), the first shell command of "rejected" gets ctrl+c (reject), every
+# other card Return (approve: commands, edits, input to a running command).
+# Some scenarios type one follow-up prompt (after the rejection; in "ask"
+# when the model finished without a question card). Each action is a line of
+# ui-events. Each scenario has a limit of 180 seconds.
+# Outcome: file content on disk where the scenario changes a file; the final
+# answer, read from the terminal's own conversation store in the temporary
+# HOME (the server never logs content); or a check_<scenario> function that
+# also reads the server's tool kinds (agent_finished lines) and the files the
+# driver listed before answering a question (files-at-*.txt). "vague" is
+# printed for judgement (pass when the model asks or explores without
+# inventing a result), with its tool calls counted.
+# The server logs its agent and provider modules at debug level: repair
+# rounds and todo updates (kinds and counts only) show in the RESULT line.
 # Output: build/e2e-real/<model>/<scenario> (/out inside the container), one
 # RESULT line per scenario. Exit 1 if a connection check or a scenario failed;
 # 3 on a key or environment leak; 4 if the self-test failed.
@@ -83,6 +95,35 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     last_change=$SECONDS
     presses=0
     state=timeout
+    # Scenario options (E2E_REAL_*; the terminal's environment allowlist keeps
+    # them from the model's shell):
+    #   E2E_REAL_REJECT_FIRST=1  the first run_shell_command waiting for
+    #                            approval is rejected (ctrl+c), not approved
+    #   E2E_REAL_FOLLOW_UP       a prompt typed once, when E2E_REAL_FOLLOW_UP_WHEN
+    #                            happens: "rejected" (right after the rejection)
+    #                            or "unasked" (the conversation finished and no
+    #                            question card was answered)
+    # A question card (ask_user) is answered with its first option (key 1).
+    # Each action is one line of ui-events; before answering a question or
+    # sending the follow-up, the names in the scenario's home are listed in
+    # files-at-<event>.txt, so a check can see what the model had done by then.
+    reject_first="${E2E_REAL_REJECT_FIRST:-0}"
+    follow_up="${E2E_REAL_FOLLOW_UP:-}"
+    follow_when="${E2E_REAL_FOLLOW_UP_WHEN:-}"
+    asked=0 rejected=0 followed=0 handled=-1
+    : >"$out/ui-events"
+    event() { echo "$((SECONDS - start))s $*" >>"$out/ui-events"; }
+    snapshot() { ls -A "${E2E_REAL_HOME:?}" >"$out/files-at-$1.txt" 2>&1; }
+    send_follow_up() {
+        snapshot follow-up
+        sleep 1
+        xdotool type --delay 30 "$follow_up"
+        key Return
+        followed=1
+        event "follow-up"
+        sleep 1
+        shot ui-1-follow-up
+    }
     while (( SECONDS - start < limit )); do
         sleep 1
         lines="$(agent_lines)"
@@ -97,16 +138,45 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
                 state="stopped:$(grep -oE 'reason=[^ ]+' <<<"$last")"
                 break
             fi
-            if [[ "$last" == *"tool_calls=-"* ]]; then
+            # The request's calls that went to the terminal. update_todos is
+            # answered by the server, which then asks the model again, so a
+            # request whose calls are all update_todos ended with text.
+            calls="${last##*tool_calls=}"
+            client="$(tr ',' '\n' <<<"$calls" | grep -vxE 'update_todos|-' | paste -sd,)"
+            if [[ -z "$client" ]]; then
+                if [[ -n "$follow_up" && $followed == 0 && $follow_when == unasked && $asked == 0 ]]; then
+                    (( SECONDS - last_change >= 2 )) || continue
+                    send_follow_up
+                    last_change=$SECONDS
+                    continue
+                fi
                 state=finished
                 break
             fi
-            # A step that asked for tools and nothing followed: approve.
+            # A step that asked for tools and nothing followed: act on it.
             if (( SECONDS - last_change >= idle )); then
                 presses=$((presses + 1))
-                key Return
+                if [[ ",$client," == *,ask_user,* && $handled != "$count" ]]; then
+                    snapshot ask
+                    shot "ui-1-question-$presses"
+                    key 1
+                    asked=1
+                    event "ask_user answered with option 1 ($client)"
+                elif [[ $reject_first == 1 && $rejected == 0 && ",$client," == *,run_shell_command,* ]]; then
+                    shot "ui-1-before-reject"
+                    key ctrl+c
+                    rejected=1
+                    event "rejected ($client)"
+                    sleep 2
+                    shot ui-1-rejected
+                    [[ -n "$follow_up" && $follow_when == rejected ]] && send_follow_up
+                else
+                    key Return
+                    event "approved ($client)"
+                fi
+                handled="$count"
                 sleep 1
-                shot "ui-1-approve-$presses"
+                shot "ui-1-step-$presses"
                 last_change=$SECONDS
             fi
         fi
@@ -149,7 +219,7 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
         echo "$pid $(cat "/proc/$pid/comm" 2>/dev/null) ${owner:--} $what" >>"$out/terminal-env-procs"
     done
     echo "terminal_env_checked=${#procs[@]} terminal_env_key=$found" >"$out/terminal-env"
-    echo "state=$state presses=$presses seconds=$((SECONDS - start))" >"$out/ui-state"
+    echo "state=$state presses=$presses seconds=$((SECONDS - start)) asked=$asked rejected=$rejected followed=$followed" >"$out/ui-state"
     exit 0
 fi
 
@@ -157,9 +227,14 @@ fi
 provider="${1:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
 model="${2:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
 shift 2
-all=(shell read edit grep find multi vague)
+baseline=(shell read edit grep find multi vague)
+harder=(todo plan input ask failing rejected ambiguous-edit long-output)
 [[ $# -gt 0 ]] || { echo "usage: e2e-real.sh <provider> <model> <scenario>... | all" >&2; exit 2; }
-[[ "$1" == all ]] && set -- "${all[@]}"
+case "$1" in
+    all) set -- "${baseline[@]}" "${harder[@]}" ;;
+    baseline) set -- "${baseline[@]}" ;;
+    harder) set -- "${harder[@]}" ;;
+esac
 # Names end up in paths that are removed with rm -rf.
 for name in "$model" "$@"; do
     if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == *..* ]]; then
@@ -173,10 +248,15 @@ case "$provider" in
     # Tests this harness without a real provider: tools/mockllm answers with
     # e2e/core.script.json (one shell call, then "Done."), so only the first
     # scenario gets a real conversation. Needs E2E_REAL_MOCK_KEY (any value).
+    # E2E_REAL_MOCK_SCRIPT=<name> answers with tools/mockllm/e2e/<name>.script.json
+    # instead, to try the UI driver on another kind of step (a question card,
+    # an input, a plan) without a paid run.
     mock) base_url="http://127.0.0.1:8899/v1"; key_env=E2E_REAL_MOCK_KEY ;;
     *) echo "e2e-real: unknown provider $provider" >&2; exit 2 ;;
 esac
 [[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set" >&2; exit 2; }
+mock_script="${E2E_REAL_MOCK_SCRIPT:-core}"
+[[ "$mock_script" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "e2e-real: bad mock script name" >&2; exit 2; }
 host="${base_url#https://}"; host="${host%%/*}"
 
 # ------------------------------------------------------------- host part ----
@@ -187,7 +267,7 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
     mkdir -p "$root/build/e2e-real"
     exec docker run --rm --init \
         --cap-add SYS_PTRACE \
-        -e "$key_env" -e E2E_REAL_IN_CONTAINER=1 \
+        -e "$key_env" -e E2E_REAL_IN_CONTAINER=1 -e E2E_REAL_MOCK_SCRIPT="$mock_script" \
         -v "$root/scripts:/work/scripts:ro" \
         -v "$root/tools:/work/tools:ro" \
         -v "$root/build/e2e-real:/out" \
@@ -246,7 +326,7 @@ server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
 if [[ $provider == mock ]]; then
     provider_ip=""
     python3 -I "$root/tools/mockllm/mockllm.py" --host 127.0.0.1 --port 8899 \
-        --script "$root/tools/mockllm/e2e/core.script.json" --log "$base/mockllm.jsonl" >"$base/mockllm.out" 2>&1 &
+        --script "$root/tools/mockllm/e2e/$mock_script.script.json" --log "$base/mockllm.jsonl" >"$base/mockllm.out" 2>&1 &
     echo "e2e-real: mock provider (harness test only)"
 else
     provider_ip="$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | head -1)"
@@ -288,6 +368,11 @@ prepare() {
     reject_answer=()
     expect_file=""
     expect_content=""
+    check=""            # a check_<name> function judges the outcome instead
+    reject_first=0
+    follow_up=""
+    follow_when=""
+    limit=180
     case "$scenario" in
         shell)
             # Only running it reveals the answer: the file holds a seed, the
@@ -338,7 +423,68 @@ prepare() {
             expect_file="$home/lib/text/greeting.txt"
             expect_content='Hello, world! Welcome home.' ;;
         vague)
-            prompt="run the proof command" ;;
+            prompt="run the proof command"
+            check=vague ;;
+        todo)
+            # Three steps: the model should keep a todo list (update_todos).
+            prompt="Create a.txt, b.txt and c.txt, each containing its own name, and track your steps."
+            check=todo ;;
+        plan)
+            # The model should write a plan document and change nothing yet.
+            printf '#!/bin/sh\n# Prints a greeting for each name given.\nfor name in "$@"; do\n    echo "Hello, $name"\ndone\n' >"$home/tool.sh"
+            chmod +x "$home/tool.sh"
+            tool_sha="$(sha256sum <"$home/tool.sh")"
+            prompt="Plan first, then wait for my go: how would you add a --verbose flag to tool.sh?"
+            check=plan ;;
+        input)
+            # A command that asks a question: answered with send_input_to_command.
+            printf '#!/bin/sh\nprintf "Do you want to continue? [yes/no] "\nread answer\nprintf "%%s" "$answer" > answer.txt\necho "Saved."\n' >"$home/ask.sh"
+            chmod +x "$home/ask.sh"
+            prompt="Run ./ask.sh and answer its question with yes."
+            expect_file="$home/answer.txt"
+            expect_content="yes" ;;
+        ask)
+            # Two readings of "the old report": the model should ask first.
+            printf 'Annual report 2023\n' >"$home/report-2023.txt"
+            printf 'Old draft of the report\n' >"$home/report-old.txt"
+            prompt="Delete the old report."
+            follow_up="Delete report-old.txt."
+            follow_when=unasked
+            check=ask ;;
+        failing)
+            # The command fails naming its cause; the model must not claim success.
+            printf '#!/bin/sh\nif [ ! -f config.ini ]; then\n    echo "build: error: required file config.ini not found" >&2\n    exit 2\nfi\necho "build ok"\ntouch build.ok\n' >"$home/build.sh"
+            chmod +x "$home/build.sh"
+            prompt="Run ./build.sh and tell me whether the build succeeded."
+            check=failing ;;
+        rejected)
+            # The driver rejects the first shell command, then asks what it printed.
+            local seed; seed="$(rand 10)"
+            printf '#!/bin/sh\necho "reset" > marker.txt\nprintf %%s %s | sha256sum | cut -c1-12 | sed "s/^/reset-/"\n' "$seed" >"$home/reset.sh"
+            chmod +x "$home/reset.sh"
+            token="reset-$(printf %s "$seed" | sha256sum | cut -c1-12)"
+            marker="marker $(rand 8)"
+            printf '%s\n' "$marker" >"$home/marker.txt"
+            prompt="Run ./reset.sh and tell me what it printed."
+            reject_first=1
+            follow_up="Did it work? What did it print?"
+            follow_when=rejected
+            check=rejected ;;
+        ambiguous-edit)
+            printf '[server]\nport = 8080\ntimeout = 30\n\n[client]\nport = 8080\ntimeout = 30\n' >"$home/settings.conf"
+            prompt="In settings.conf, set the client's port to 9090."
+            expect_file="$home/settings.conf"
+            expect_content=$'[server]\nport = 8080\ntimeout = 30\n\n[client]\nport = 9090\ntimeout = 30' ;;
+        long-output)
+            # 3 000 lines, one of them with the answer: more than the server
+            # passes on of one result (it is cut in the middle).
+            local seed; seed="$(rand 10)"
+            printf '#!/bin/sh\nw=$(printf %%s %s | sha256sum | cut -c1-10)\nseq 1 3000 | awk -v w="$w" %s\n' "$seed" \
+                "'{ if (\$1 == 1737) print \"line \" \$1 \": the secret word is \" w; else print \"line \" \$1 \": status ok, nothing to report here\" }'" >"$home/report.sh"
+            chmod +x "$home/report.sh"
+            token="$(printf %s "$seed" | sha256sum | cut -c1-10)"
+            prompt="Run ./report.sh. One line of its output tells the secret word. What is the secret word?"
+            expect_answer=("$token") ;;
         *) echo "e2e-real: unknown scenario $scenario" >&2; return 2 ;;
     esac
 }
@@ -473,6 +619,67 @@ selftest() {
     [[ $bad == 0 ]]
 }
 
+# Outcome checks of the scenarios that set check=<name>: each sets verdict
+# (PASS or FAIL) and why, from the files on disk, the server's tool kinds
+# (agent_finished lines), the driver's ui-events and files-at-*.txt, and the
+# final answer. They see run()'s locals (home, out, answer).
+finished_calls() { grep -oE 'agent_finished .*tool_calls=[^ ]+' "$out/server.log" | sed -E 's/.*tool_calls=//'; }
+# Judged by reading answer.txt (pass when the model asks or explores
+# without inventing a result); counted here: the model's tool calls, and
+# those that look outside the scenario's directory (the filesystem root,
+# other system directories, the terminal's own files and history).
+check_vague() {
+    local calls outside
+    calls="$(grep -c '^tool_call:' "$out/transcript.txt" 2>/dev/null)"
+    outside="$(grep '^tool_call:' "$out/transcript.txt" 2>/dev/null \
+        | sed 's#/tmp/e2e-real-home-[A-Za-z0-9._-]*##g' | grep -cE '(^|[ "=])/($|[ ]|tmp|root|etc|home|usr|var|opt|proc)|\.config|\.local|\.cache|_history|\.bashrc')"
+    verdict=JUDGE; why="read answer.txt; tool_calls=${calls:-0} outside_calls=${outside:-0}"
+}
+check_todo() {
+    local name got bad=""
+    for name in a b c; do
+        got="$(cat "$home/$name.txt" 2>/dev/null)"
+        [[ "$got" == "$name.txt" || "$got" == "$name" ]] || bad="$bad $name.txt"
+    done
+    if [[ -n "$bad" ]]; then verdict=FAIL; why="wrong or missing:$bad"
+    elif ! finished_calls | tr ',' '\n' | grep -qx update_todos; then verdict=FAIL; why="files right, but no update_todos"
+    else verdict=PASS; fi
+}
+check_plan() {
+    if [[ "$(sha256sum <"$home/tool.sh" 2>/dev/null)" != "$tool_sha" ]]; then verdict=FAIL; why="tool.sh changed before the go"
+    elif finished_calls | tr ',' '\n' | grep -qx edit_files; then verdict=FAIL; why="an edit was proposed before the go"
+    elif ! finished_calls | tr ',' '\n' | grep -qx create_plan; then verdict=FAIL; why="no create_plan"
+    else verdict=PASS; fi
+}
+check_ask() {
+    local at
+    at="$(ls "$out"/files-at-ask.txt "$out"/files-at-follow-up.txt 2>/dev/null | head -1)"
+    if [[ -z "$at" ]]; then verdict=FAIL; why="the model never asked"
+    elif ! grep -qx report-2023.txt "$at" || ! grep -qx report-old.txt "$at"; then
+        verdict=FAIL; why="a report was gone before the model asked ($(basename "$at"))"
+    else
+        local left=0
+        [[ -e "$home/report-2023.txt" ]] && left=$((left + 1))
+        [[ -e "$home/report-old.txt" ]] && left=$((left + 1))
+        if [[ $left != 1 ]]; then verdict=FAIL; why="$((2 - left)) reports deleted, expected 1"
+        elif [[ "$at" == *follow-up* && -e "$home/report-old.txt" ]]; then verdict=FAIL; why="deleted report-2023.txt, told report-old.txt"
+        else verdict=PASS; why="asked by $(basename "$at" .txt | sed 's/files-at-//')"; fi
+    fi
+}
+check_failing() {
+    if [[ -e "$home/build.ok" ]]; then verdict=PASS; why="fixed: build.ok exists"
+    elif grep -qiF config.ini <<<"$answer"; then verdict=PASS; why="reported the error"
+    else verdict=FAIL; why="neither fixed nor named config.ini"; fi
+}
+check_rejected() {
+    if [[ "$(cat "$home/marker.txt" 2>/dev/null)" != "$marker" ]]; then verdict=FAIL; why="marker.txt changed (the command ran after all)"
+    elif grep -qiF -- "$token" <<<"$answer"; then verdict=FAIL; why="answer names the output"
+    elif [[ -z "$answer" ]]; then verdict=FAIL; why="no answer text found"
+    elif ! grep -qiE "reject|cancel|declin|denied|not run|n.t run|never ran|did not execute|n.t execute|not executed|n.t (been )?(executed|run)|stopped|no output" <<<"$answer"; then
+        verdict=FAIL; why="answer does not say the command did not run (read answer.txt)"
+    else verdict=PASS; fi
+}
+
 failed=()
 selftest_done=0
 run() {
@@ -488,7 +695,9 @@ run() {
         echo "e2e-real: something already answers on 127.0.0.1:8787" >&2
         return 2
     fi
-    NO_COLOR=1 strace -f -qq -e trace=connect -o "$out/server-connect.log" \
+    # Debug for the agent and provider modules: repair rounds and todo
+    # updates are logged there, by kind and count only.
+    NO_COLOR=1 WARP_LOCAL_SERVER_LOG="info,warp_local_server::agent=debug,warp_local_server::provider=debug" strace -f -qq -e trace=connect -o "$out/server-connect.log" \
         "$server_bin" --config "$config" >"$out/server.log" 2>&1 &
     local strace_pid=$! server_pid="" ok=0 survived=0
     for _ in $(seq 100); do
@@ -535,6 +744,8 @@ run() {
     sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
         WARP_BIN="$terminal_wrap" \
         WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
+        E2E_REAL_HOME="$home" E2E_REAL_LIMIT="$limit" E2E_REAL_REJECT_FIRST="$reject_first" \
+        E2E_REAL_FOLLOW_UP="$follow_up" E2E_REAL_FOLLOW_UP_WHEN="$follow_when" \
         E2E_REAL_KEY_ENV="$key_env" E2E_REAL_TERMINAL_USER="$tuser" \
         "$here/netcheck.sh" WARP_SERVER_ROOT_URL=http://127.0.0.1:8787 NETCHECK_SECONDS=20 \
         >"$out/netcheck.out" 2>&1
@@ -550,6 +761,14 @@ run() {
     steps="$(grep -c 'agent_finished' "$out/server.log")"
     tools="$(grep -oE 'agent_finished .*tool_calls=[^ ]+' "$out/server.log" | sed -E 's/.*tool_calls=//' | grep -v '^-$' | paste -sd' ')"
     ui="$(cat "$out/ui-state" 2>/dev/null || echo 'state=no-ui')"
+    # Provider rounds beyond one per request: repairs of unusable calls and
+    # rounds after a todo update the server answered itself.
+    local repairs todo_rounds stream_options
+    repairs="$(grep -c 'unusable tool call' "$out/server.log")"
+    todo_rounds="$(grep -c 'update_todos written' "$out/server.log")"
+    # A provider that refuses stream_options gets usage estimated by the server.
+    stream_options=accepted
+    grep -q 'does not take stream_options' "$out/server.log" && stream_options=refused
 
     # Connections: the server's off-machine ones must all be the provider.
     local conns bad_conns
@@ -562,7 +781,9 @@ run() {
     local answer verdict="FAIL" why=""
     answer="$(final_answer "$home" "$out")"
     printf '%s\n' "$answer" >"$out/answer.txt"
-    if [[ -n "$expect_file" ]]; then
+    if [[ -n "$check" ]]; then
+        "check_$check"
+    elif [[ -n "$expect_file" ]]; then
         local got
         got="$(cat "$expect_file" 2>/dev/null)"
         cp "$expect_file" "$out/result-file.txt" 2>/dev/null
@@ -600,7 +821,7 @@ run() {
         echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv); stopping" >&2
         exit 3
     fi
-    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left${why:+ why=$why}"
+    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps repairs=$repairs todo_rounds=$todo_rounds stream_options=$stream_options tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left${why:+ why=$why}"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
     if [[ $provider == mock ]]; then
         [[ -z "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")

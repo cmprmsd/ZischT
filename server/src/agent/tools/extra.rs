@@ -753,7 +753,9 @@ fn ask_user_spec() -> (&'static str, Value) {
         "Ask the user one to four multiple-choice questions. The terminal shows them as a \
          card with the options as buttons; the user may also type an answer of their own. \
          Use it only when the request cannot be carried out without a choice the user must \
-         make, not to confirm what you can decide yourself. The result is each question \
+         make, not to confirm what you can decide yourself. Before deleting or overwriting, \
+         ask when more than one file or target fits the request: such a mistake cannot be \
+         undone. The result is each question \
          with the chosen option labels or the user's own words. If the user dismisses the \
          card, continue with your best judgement.",
         object(
