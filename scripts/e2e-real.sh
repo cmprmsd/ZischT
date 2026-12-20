@@ -3,18 +3,30 @@
 # Measures how the agent behaves with a real model; it is not a regression test
 # (real models are not deterministic), so judge its table, not its exit code alone.
 #
-# Run inside the container, with the provider key passed in by name:
-#   WARP_LOCAL_PASS_ENV=MELIOUS_API_KEY scripts/in-container.sh \
-#       scripts/e2e-real.sh melious glm-5.3 all
+# Run it on the HOST, with the key in the environment (never on a command line):
+#   scripts/e2e-real.sh melious glm-5.3 all
 # Usage: e2e-real.sh <provider> <model> <scenario>... | all
 # Providers: melious (https://api.melious.ai/v1, key from MELIOUS_API_KEY)
 # Scenarios: shell read edit grep find multi vague
 #
+# SAFETY: the script approves every tool call the model proposes, so a real
+# model runs whatever shell commands it likes, and everything those commands
+# print (and every file the tools read) is sent to the provider. Therefore the
+# run is isolated from the repository: the host part starts its own container
+# (warp-local-build image) with only scripts/ and tools/ mounted read-only at
+# /work, build/e2e-real/ read-write at /out, the binaries volume read-only at
+# /target, and the key passed by name (docker run -e). No cargo volume, no
+# server/, docs/, patches/, upstream/, packaging/ or .git. The container part
+# refuses to run if /work/server or /work/.git is visible, so going through
+# scripts/in-container.sh (which mounts the whole repository) is refused.
+# The key reaches only the server: the terminal, and so the model's shell, is
+# started without the variable, and each run checks the environment of the
+# terminal and all its descendants for the variable's name.
+#
 # Each scenario runs in a fresh temporary HOME holding only its prepared files
-# (the terminal's shell starts there), so the model sees nothing but those
-# files. The server runs under strace (connect calls only); the terminal runs
-# under netcheck.sh, which points DNS at loopback, so the provider's host is
-# pinned in /etc/hosts. The terminal never gets the key in its environment.
+# (the terminal's shell starts there). The server runs under strace (connect
+# calls only); the terminal runs under netcheck.sh, which points DNS at
+# loopback, so the provider's host is pinned in /etc/hosts.
 # Approvals: while the conversation is unfinished, Return is pressed whenever
 # the server's last line is a model step that asked for tools and nothing has
 # happened for E2E_REAL_IDLE seconds (default 5); each scenario has a limit of
@@ -23,7 +35,7 @@
 # final answer, read from the terminal's own conversation store in the
 # temporary HOME (the server never logs content). "vague" is printed for
 # judgement (pass when the model asks or explores without inventing a result).
-# Output: $WARP_OUT/<model>/<scenario> (default /work/build/e2e-real), one
+# Output: build/e2e-real/<model>/<scenario> (/out inside the container), one
 # RESULT line per scenario. Exit 1 if any connection or key check failed or a
 # scenario failed; 3 if the key appeared in any log.
 #
@@ -88,6 +100,37 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     done
     sleep 3
     shot ui-2-final
+    # The key variable must not be in the environment of the terminal or of
+    # anything it started (the model's shell and its commands). Names only.
+    procs=()
+    queue=($(pgrep -x warp-oss))
+    while [[ ${#queue[@]} -gt 0 ]]; do
+        pid="${queue[0]}"; queue=("${queue[@]:1}")
+        [[ " ${procs[*]} " == *" $pid "* ]] && continue
+        procs+=("$pid")
+        queue+=($(pgrep -P "$pid"))
+    done
+    found=0
+    : >"$out/terminal-env-procs"
+    for pid in "${procs[@]}"; do
+        # An environment that cannot be read counts as found: fail closed.
+        what=clean
+        names="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | cut -d= -f1)"
+        if [[ $? -ne 0 || -z "$names" ]]; then
+            # A short-lived child (the shell's prompt helpers) may be gone by now.
+            # A zombie (exited, not yet reaped) has an empty environment too.
+            if [[ ! -d "/proc/$pid" ]] || grep -q '^State:.*Z' "/proc/$pid/status" 2>/dev/null; then
+                what=exited
+            else
+                what=unreadable
+            fi
+        elif grep -qx "${E2E_REAL_KEY_ENV:?}" <<<"$names"; then
+            what=HAS-KEY-VARIABLE
+        fi
+        [[ $what == clean || $what == exited ]] || found=$((found + 1))
+        echo "$pid $(cat "/proc/$pid/comm" 2>/dev/null) $what" >>"$out/terminal-env-procs"
+    done
+    echo "terminal_env_checked=${#procs[@]} terminal_env_key=$found" >"$out/terminal-env"
     echo "state=$state presses=$presses seconds=$((SECONDS - start))" >"$out/ui-state"
     exit 0
 fi
@@ -104,10 +147,36 @@ case "$provider" in
     melious) base_url="https://api.melious.ai/v1"; key_env=MELIOUS_API_KEY ;;
     *) echo "e2e-real: unknown provider $provider" >&2; exit 2 ;;
 esac
-[[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set (pass it with WARP_LOCAL_PASS_ENV=$key_env)" >&2; exit 2; }
+[[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set" >&2; exit 2; }
 host="${base_url#https://}"; host="${host%%/*}"
 
-base="${WARP_OUT:-/work/build/e2e-real}/$model"
+# ------------------------------------------------------------- host part ----
+if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
+    image="warp-local-build"
+    docker image inspect "$image" >/dev/null 2>&1 \
+        || { echo "e2e-real: image $image missing; build it with scripts/in-container.sh true" >&2; exit 2; }
+    mkdir -p "$root/build/e2e-real"
+    exec docker run --rm --init \
+        --cap-add SYS_PTRACE \
+        -e "$key_env" -e E2E_REAL_IN_CONTAINER=1 \
+        -v "$root/scripts:/work/scripts:ro" \
+        -v "$root/tools:/work/tools:ro" \
+        -v "$root/build/e2e-real:/out" \
+        -v warp-local-target:/target:ro \
+        -w /tmp \
+        "$image" /work/scripts/e2e-real.sh "$provider" "$model" "$@"
+fi
+
+# -------------------------------------------------------- container part ----
+for path in /work/server /work/.git /work/docs /work/patches /work/upstream /work/packaging /cargo/registry; do
+    if [[ -e "$path" ]]; then
+        echo "e2e-real: $path is visible; real-model runs must not see the repository." >&2
+        echo "e2e-real: run scripts/e2e-real.sh on the host, not through in-container.sh." >&2
+        exit 2
+    fi
+done
+
+base="/out/$model"
 mkdir -p "$base"
 server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
 
@@ -261,7 +330,7 @@ for (task,) in db.execute("select task from agent_tasks order by id"):
                 lines.append("agent_output: " + text.replace("\n", "\\n"))
                 answer.append(text)
             elif kind in ("tool_call", "tool_call_result", "user_query"):
-                lines.append(kind + ": " + printable(v)[:600])
+                lines.append(kind + ": " + printable(v)[:20000])
                 if kind != "user_query":
                     answer = []
             else:
@@ -325,6 +394,7 @@ run() {
 
     env -u "$key_env" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
         WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
+        E2E_REAL_KEY_ENV="$key_env" \
         "$here/netcheck.sh" WARP_SERVER_ROOT_URL=http://127.0.0.1:8787 NETCHECK_SECONDS=20 \
         >"$out/netcheck.out" 2>&1
     local netcheck=$?
@@ -371,15 +441,25 @@ run() {
     hits="$(key_hits "$out" "$home")"
     local net="ok"
     [[ $netcheck -eq 0 ]] || net="FAILED($netcheck)"
+    local tenv
+    tenv="$(cat "$out/terminal-env" 2>/dev/null || echo 'terminal_env_checked=0 terminal_env_key=?')"
+    local env_ok=0
+    [[ "$tenv" == *" terminal_env_key=0" && "$tenv" != terminal_env_checked=0* ]] && env_ok=1
 
-    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net key_hits=$hits${why:+ why=$why}"
+    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits${why:+ why=$why}"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
     if [[ "$hits" != 0 ]]; then
         echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out OR $home" >&2
         leaked=1
     fi
     [[ -z "$bad_conns" && -n "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
+    if [[ $env_ok != 1 ]]; then
+        echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv)" >&2
+        leaked=1
+    fi
     [[ "$verdict" == FAIL ]] && failed+=("$scenario")
+    # The next scenario's model must not find this one's files.
+    rm -rf "$home"
     return 0
 }
 
