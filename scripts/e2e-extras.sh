@@ -73,10 +73,13 @@
 #             CLI sub-task; the terminal shows the answer and the write's card
 #             in its CLI-subagent view (screenshot cli-2-answer), Return
 #             approves it. The mock sends hello, then (in the same sub-task,
-#             on the still-running result) world; that write runs without a
-#             second approval (the card's "Always allow" is ticked by
-#             default) and the command ends, which makes the terminal stop
-#             waiting for the write's result and leave the agent view. The
+#             on the still-running result) world; that write asks again
+#             (client patch 0012: the card's "Always allow" starts unticked,
+#             and an Allow with it unticked leaves the profile alone), so the
+#             command's output file must still be absent after the first
+#             approval, and a second Return approves it. The command ends,
+#             which makes the terminal stop waiting for the write's result and
+#             leave the agent view. The
 #             conversation is reopened with its row's chevron and "thanks"
 #             is sent; while its answer streams (the mock holds it open for
 #             12 s), "/queue next please" queues a prompt, which the terminal
@@ -93,7 +96,8 @@
 #             user message holds the sub-task's transcript (the prompt, both
 #             answers, the write, got-hello, and the second write's "no
 #             result came back"); the fourth ends with "next please"; the
-#             command wrote hello-world to /tmp/warp-cli-e2e.out.
+#             command wrote hello-world to /tmp/warp-cli-e2e.out; the
+#             terminal's settings.toml holds no write_to_pty = "always_allow".
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -233,6 +237,8 @@ run() {
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
                 UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'"'"
                 UI_AGENT_PROMPT="answer the prompts of the command"
+                UI_CLI_APPROVALS="${UI_CLI_APPROVALS:-Return Return}"
+                UI_CLI_OUT_FILE=/tmp/warp-cli-e2e.out
                 UI_CLI_QUEUE="next please")
             ;;
         plan)
@@ -260,6 +266,17 @@ run() {
         cat "$base/$phase/mockmcp.log" 2>/dev/null
         grep -q '^tools/call name=proof_token' "$base/$phase/mockmcp.log" 2>/dev/null \
             || { echo "e2e-extras: the MCP server was not called" >&2; return 1; }
+    fi
+    if [[ "$phase" == cli ]]; then
+        # Client patch 0012: the first Allow (box unticked) must not let the
+        # second write run unasked, nor set always-allow in the profile.
+        echo "== approvals"; cat "$base/$phase/cli-approvals.txt" 2>/dev/null
+        grep -qx 'after approval 1: absent' "$base/$phase/cli-approvals.txt" 2>/dev/null \
+            || { echo "e2e-extras: the second write ran without asking" >&2; return 1; }
+        echo "== write_to_pty in the terminal's settings"
+        grep -n 'write_to_pty' /tmp/warp-home/.config/warp-terminal-local/settings.toml
+        ! grep -q 'write_to_pty *= *"always_allow"' /tmp/warp-home/.config/warp-terminal-local/settings.toml \
+            || { echo "e2e-extras: always-allow for writes was persisted" >&2; return 1; }
     fi
     if [[ "$phase" == plan ]]; then
         plan_drive "$base/$phase/drive.sqlite" || { echo "e2e-extras: the plan was not synced to Drive" >&2; return 1; }

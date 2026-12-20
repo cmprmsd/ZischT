@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sun, 20 Dec 2026 18:49:04 +0100
+Subject: [PATCH] Start "Always allow" unticked on the write card and persist
+ it only on Allow
+
+The login-free build is for an owner who keeps control of the agent. The CLI
+view's card for input to a running command pre-ticked "Always allow", and the
+first decision on it, a reject or take-over included, set write_to_pty to
+AlwaysAllow in the active execution profile and retired the checkbox, so no
+later write asked again, on any task. Now the box starts unticked, ticking it
+only changes the card's state, rejecting or taking over neither sets
+always-allow nor retires the box, and an Allow with the box unticked leaves
+the profile as it is. Ticking it and allowing behaves as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/ai/blocklist/block/cli.rs | 24 ++++++++++++------------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
+index 9456494..f7d079e 100644
+--- a/app/src/ai/blocklist/block/cli.rs
++++ b/app/src/ai/blocklist/block/cli.rs
+@@ -324,10 +324,11 @@ impl CLISubagentView {
+ 
+         // We want to default the checkbox to true when rendering the speedbump for the first time.
+         // Otherwise, update it when the permission changes.
++        // The write-to-pty checkbox starts unticked: always-allow is an explicit choice.
+         let scope = subagent_controller.as_ref(ctx).team_context(ctx);
+         let always_allow_write_to_pty_checked =
+             if should_show_write_to_pty_speedbump(&subagent_controller, ctx) {
+-                true
++                false
+             } else {
+                 BlocklistAIPermissions::as_ref(ctx)
+                     .can_write_to_pty(&conversation_id, Some(ctx.view_id()), &scope, ctx)
+@@ -590,7 +591,12 @@ impl CLISubagentView {
+             ctx.notify();
+         }
+ 
+-        self.maybe_update_speedbump(&blocked_action.action, ctx);
++        // Rejecting or taking over a write never sets always-allow nor retires the checkbox.
++        if let AIAgentActionType::WriteToLongRunningShellCommand { .. } = blocked_action.action {
++            self.always_allow_write_to_pty_checked = false;
++        } else {
++            self.maybe_update_speedbump(&blocked_action.action, ctx);
++        }
+     }
+ 
+     fn enable_autoexecute_override(&mut self, ctx: &mut ViewContext<Self>) {
+@@ -621,8 +627,10 @@ impl CLISubagentView {
+     // This is called on any user action instead of on render time to ensure the state is updated correctly.
+     fn maybe_update_speedbump(&mut self, action: &AIAgentActionType, ctx: &mut ViewContext<Self>) {
+         match action {
++            // Only an Allow with the box ticked sets always-allow and retires the checkbox.
+             AIAgentActionType::WriteToLongRunningShellCommand { .. }
+-                if should_show_write_to_pty_speedbump(&self.subagent_controller, ctx) =>
++                if self.always_allow_write_to_pty_checked
++                    && should_show_write_to_pty_speedbump(&self.subagent_controller, ctx) =>
+             {
+                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                     let _ = settings
+@@ -1524,16 +1532,8 @@ impl TypedActionView for CLISubagentView {
+                 self.toggle_allow_menu(ctx);
+             }
+             CLISubagentAction::ToggleAlwaysAllowWriteToPty => {
++                // Persisted only when the write is allowed (maybe_update_speedbump).
+                 self.always_allow_write_to_pty_checked = !self.always_allow_write_to_pty_checked;
+-                BlocklistAIPermissions::handle(ctx).update(ctx, |model, ctx| {
+-                    if let Err(e) = model.set_always_allow_write_to_pty(
+-                        self.always_allow_write_to_pty_checked,
+-                        self.terminal_view_id,
+-                        ctx,
+-                    ) {
+-                        report_error!(e);
+-                    }
+-                });
+                 ctx.notify();
+             }
+             CLISubagentAction::ToggleAlwaysAllowReadFiles => {

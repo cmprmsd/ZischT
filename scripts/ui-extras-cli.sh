@@ -18,6 +18,9 @@
 #                         answer is still streaming (none when empty); it is
 #                         sent by the terminal when that answer is done
 #   UI_CLI_QUEUE_WAIT     seconds to wait for the queued prompt (default 20)
+#   UI_CLI_OUT_FILE       a file the command writes when it ends; after each
+#                         approval "after approval N: present|absent" is
+#                         appended to $WARP_OUT/cli-approvals.txt
 # Run through WARP_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,6 +55,10 @@ for k in ${UI_CLI_APPROVALS:-Return}; do
     sleep 5
     n=$((n + 1))
     shot "cli-3-after-approval-$n"
+    if [[ -n "${UI_CLI_OUT_FILE:-}" ]]; then
+        state=absent; [[ -e "$UI_CLI_OUT_FILE" ]] && state=present
+        echo "after approval $n: $state" >>"${WARP_OUT:-/work/build}/cli-approvals.txt"
+    fi
 done
 sleep 2
 shot cli-4-command-ended

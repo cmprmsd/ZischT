@@ -7,7 +7,7 @@
 pkgname=warp-local
 _commit=4fe8cfccd23c038caa7a86d1d92356b099cd391f
 pkgver=0.2026.12.13.g4fe8cfc
-pkgrel=3
+pkgrel=4
 pkgdesc="Warp terminal without Warp's servers: no account, talks only to your own companion server"
 arch=('x86_64')
 url='https://github.com/warpdotdev/warp'
