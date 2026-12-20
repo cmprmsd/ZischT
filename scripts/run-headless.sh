@@ -2,15 +2,22 @@
 # Start the terminal on a virtual display, wait, take a screenshot, stop it.
 # Run inside the container. Usage: run-headless.sh <seconds> [VAR=value...]
 # WARP_UI_SCRIPT: optional script run before the final screenshot, with DISPLAY set.
+# WARP_HOME: the terminal's home directory (default /tmp/warp-home, emptied first).
+# WARP_KEEP_HOME=1: keep WARP_HOME's contents (only its old *.log files are
+#   removed, so warp.log holds this run alone).
 # Exit 0 if the app was still running at screenshot time, 1 if it had exited.
 set -uo pipefail
 seconds="${1:?usage: run-headless.sh <seconds> [VAR=value...]}"
 shift
 bin="${WARP_BIN:-/target/release/warp-oss}"
 out="${WARP_OUT:-/work/build}"
-home="/tmp/warp-home"
+home="${WARP_HOME:-/tmp/warp-home}"
 mkdir -p "$out"
-rm -rf "$home"
+if [[ "${WARP_KEEP_HOME:-0}" == 1 ]]; then
+    find "$home" -name '*.log' -type f -delete 2>/dev/null
+else
+    rm -rf "$home"
+fi
 mkdir -p "$home" /tmp/warp-runtime
 chmod 700 /tmp/warp-runtime
 

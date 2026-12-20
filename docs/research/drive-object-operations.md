@@ -999,15 +999,22 @@ A folder is returned as `{"__typename":"FolderWithDescendants","descendants":[{"
 
 ## 10. UNKNOWN list
 
-Phrased as experiments against a running client.
+Phrased as experiments against a running client. Items marked **ANSWERED (Task 3)** were settled
+by the first run against the real terminal; details and evidence are in the "Findings from the first
+Drive run (Task 3)" section of `docs/superpowers/plans/2026-12-20-drive-store.md`.
 
 1. **Chrono output format.** Does the client send `revisionTs` as `2026-12-20T10:00:00.000001Z`
    (6 digits, `Z`) or another RFC 3339 spelling (`+00:00`, 9 digits, no fraction when zero)?
    Capture one `UpdateNotebook` body. The server should parse RFC 3339 generally and compare
    instants, not strings.
+   **ANSWERED (Task 3):** every captured value (36) was `...:SS.ffffffZ`, an exact echo of what the
+   server sent. chrono's serde writes `SecondsFormat::AutoSi` with `Z` (0, 3, 6 or 9 fraction
+   digits), so trailing-zero microseconds come back shorter; parse generally, as said.
 2. **Missing nullable keys.** Does cynic accept a response that omits a nullable selected field
    (e.g. no `trashedTs` key) instead of sending `null`? (graphql-notes.md C.5 experiment; same
    answer applies here.) Until tested, always send the key.
+   **ANSWERED (Task 3): no.** A poll answer with its null keys removed fails to decode
+   (`missing field `folderUids``) and the poll is retried until exhausted. Always send every key.
 3. **Unknown error typename.** Does
    `"error":{"__typename":"LocalServerError","message":"x"}` decode via the fallback
    `UserFacingErrorFallback` and show "x" in the create-denied toast, or fail the whole response?
@@ -1041,12 +1048,19 @@ Phrased as experiments against a running client.
 12. **Edit-lock traffic for a single user.** How often are `GrabNotebookEditAccess` /
     `GiveUpNotebookEditAccess` sent (on every focus change? once per open?), and does a 404 on
     them have any visible effect beyond log lines? (Code: optimistic grab failure is silent.)
+    **ANSWERED (Task 3):** one `GrabNotebookEditAccess` per notebook pane restored in editing mode
+    at start; none on create or on re-focusing an open notebook; on 404 three retries (0.5, 1,
+    2 s), then "Edit access still granted on client", nothing visible. `GiveUp` not observed.
 13. **Which object kinds send `RecordObjectAction`** besides workflows (notebooks opened? env vars
     invoked?), and what the history drives in the UI (sort order, "last used"). Run each kind once
     and watch the stub log.
 14. **Is settings sync on by default in this build**, i.e. does a fresh profile immediately send
     `BulkCreateObjects` with dozens of `JsonPreference` objects after the first poll? Watch the
     first minute after the first successful poll.
+    **ANSWERED (Task 3):** settings sync stays off, but the privacy settings sync creates four
+    `JsonPreference` objects in two `BulkCreateObjects` (`TelemetryEnabled`,
+    `CrashReportingEnabled`, `CloudConversationStorageEnabled`; then `CustomSecretRegexList`),
+    keys `Global_<name>`, unique per `User`. Nothing else.
 15. **Start-up race.** If the server is not up when the terminal starts, the 4 poll attempts are
     over in about 15 s and the next is 10 minutes away. Does a network-status change or anything
     else restart polling earlier (UM:733-748 suggests only offline->online)? Start the terminal

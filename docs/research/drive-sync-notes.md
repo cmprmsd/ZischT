@@ -157,12 +157,17 @@ run.
   websocket condition (section 5) or for "has own objects" checks
   (`app/src/workspace/view.rs:4475-4487`, `persistence.rs:1600-1614`). Recommendation:
   seed nothing.
-- UNKNOWN whether the terminal auto-creates objects right after the first successful load
-  (execution profile: `profiles.rs:877-891, 2068`; preferences when settings sync is on:
-  `cloud_preferences_syncer.rs:887`; settings sync defaults to off,
-  `app/src/settings/cloud_preferences.rs:12-14`, and the local user counts as onboarded,
-  `user.rs:181`, so it is not switched on automatically at
-  `cloud_preferences_syncer.rs:458-462`). See section 10.
+- ANSWERED by Task 3: right after the first successful load of an empty store the terminal
+  creates four `JsonPreference` objects through the privacy settings sync
+  (`app/src/settings/privacy.rs`; log "Warp Drive privacy preferences are not set, syncing
+  local PrivacySettings values ..."), in two `BulkCreateObjects`: `TelemetryEnabled`,
+  `CrashReportingEnabled`, `CloudConversationStorageEnabled`, then `CustomSecretRegexList`.
+  So the websocket opens within a second of the first poll on every fresh profile. No
+  execution profile or MCP object is created, and settings sync stays off as the source
+  predicted (`app/src/settings/cloud_preferences.rs:12-14`; the local user counts as
+  onboarded, `user.rs:181`, so it is not switched on at `cloud_preferences_syncer.rs:458-462`;
+  log "Waiting to sync legacy cloud preference ... until it is explicitly set"). Earlier text
+  here called this UNKNOWN and had missed the privacy settings path.
 
 ---
 
@@ -472,7 +477,7 @@ waiting for ack", "connection dropped", "unknown subscription", "too many acknow
 | Subprotocol in the answer | must be `graphql-transport-ws`. Missing -> handshake error "Server sent no subprotocol"; different -> "Server sent an invalid subprotocol" | BINARY (tungstenite `SubProtocolError`), MEMORY for the exact rule |
 | `Authorization` header | **absent** | `object.rs:661-669, 693`; `crates/websocket/src/lib.rs:178-192` |
 | Extra handshake headers | only `iap_headers()`, empty without an IAP provider (a user-supplied server clears `iap_config`, `state.rs:180`) | `crates/warp_server_client/src/base_client.rs:567-572` |
-| `Origin`, `Cookie`, `User-Agent` | not sent (MEMORY: tungstenite adds none) | |
+| `Origin`, `Cookie`, `User-Agent` | not sent. WIRE (Task 3): the upgrade carries exactly `connection`, `host`, `sec-websocket-key`, `sec-websocket-protocol`, `sec-websocket-version`, `upgrade` | |
 | `Host` | authority of the URL, e.g. `127.0.0.1:8787` | |
 | TLS | rustls with the platform certificate verifier for `wss` | `native.rs:24-25, 34` |
 | Proxy | `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` honoured via CONNECT, `NO_PROXY` respected, no loopback exception | `native.rs:27-54`, `proxy.rs:42-56, 158-175` |
@@ -507,8 +512,8 @@ First frame from the client, a text frame:
 
 The key is the lower-case header name `authorization` (`http::header::AUTHORIZATION.as_str()`,
 `crates/http_client/src/lib.rs:15`); accept it case-insensitively. If the terminal has no
-token configured the payload is presumably `{}` (UNKNOWN; treat a missing key like a missing
-header on HTTP).
+token configured the payload is `{}` (WIRE, Task 3; treat a missing key like a missing
+header on HTTP). With `WARP_LOCAL_TOKEN` set it is `{"authorization":"Bearer <token>"}` (WIRE).
 
 Then (MEMORY, graphql-ws-client `ClientBuilder::build`):
 
@@ -536,9 +541,10 @@ Sent immediately after the ack (MEMORY for the envelope; payload keys are cynic'
 
 - One subscription per connection, no variables (`GetWarpDriveUpdates::build(())`,
   `object.rs:679`; root struct `crates/graphql/src/api/subscriptions/get_warp_drive_updates.rs:9-13`).
-- `id` is chosen by the library (MEMORY: a decimal counter as a string; first value
-  UNKNOWN). **Echo whatever arrives**; a `next` with another id is not delivered.
-- `variables` is the serialisation of `()`: JSON `null` (MEMORY; might be omitted).
+- `id` is chosen by the library: the first `subscribe` carries `"0"` (WIRE, Task 3). **Echo
+  whatever arrives**; a `next` with another id is not delivered.
+- `variables` is the serialisation of `()`: JSON `null`, sent; `operationName` is
+  `"GetWarpDriveUpdates"` (WIRE, Task 3; the query text is 13 301 bytes).
 - The subscription has no arguments and no filter: the server decides what this connection
   may see (here: everything of the single user).
 
@@ -952,13 +958,20 @@ as `false` (`object.rs:976-979`).
 
 ## 10. UNKNOWN list (questions for a live experiment)
 
+Items marked **ANSWERED (Task 3)** were settled by the first run against the real terminal;
+evidence in the "Findings from the first Drive run (Task 3)" section of
+`docs/superpowers/plans/2026-12-20-drive-store.md`.
+
 Third-party protocol behaviour (sources absent; section 4 MEMORY items):
 
 1. Does the client fail the handshake when the 101 answer lacks `Sec-WebSocket-Protocol`,
-   and when it names another protocol? (Expected: yes, both.)
+   and when it names another protocol? (Expected: yes, both.) Task 3 only showed that an
+   answer naming `graphql-transport-ws` is accepted.
 2. Exact first frames: is the `connection_init` payload key `authorization` (lower case)?
    What `id` does the first `subscribe` carry ("0" or "1")? Is `variables` sent as `null` or
    omitted? Is `operationName` present? What is the exact subscription query text?
+   **ANSWERED (Task 3):** key `authorization` (lower case); id `"0"`; `variables: null` sent;
+   `operationName: "GetWarpDriveUpdates"`; query 13 301 bytes (4.4 has its shape).
 3. While waiting for `connection_ack`, is there really no timeout? (Stub that accepts the
    upgrade and stays silent; watch for a retry log line.)
 4. How is the end of a connection classified: (a) `complete` then Close 1000, (b) bare Close
@@ -968,7 +981,7 @@ Third-party protocol behaviour (sources absent; section 4 MEMORY items):
 5. Does a protocol-level `{"type":"error"}` message end the subscription as a failure, and
    does a `next` with an undecodable `data` do so too, or is it skipped?
 6. Does the client answer protocol `ping` with `pong`, and websocket Ping frames with Pong?
-   Does it ever send either unprompted?
+   Does it ever send either unprompted? Task 3: no client ping within 20 s of the ack.
 7. After the sixth failed attempt, is the websocket really never retried while the network
    stays Online? How does `NetworkStatus` behave when only the companion server (loopback)
    goes away: does the terminal go Offline, which would re-arm the listener on recovery?
@@ -980,10 +993,14 @@ Client behaviour not settled from source:
 9. Right after the first successful poll with zero objects, does the terminal create
    anything by itself (default execution profile, preference objects, MCP objects)? I.e.
    does the websocket open within seconds of the first successful poll on a fresh profile?
+   **ANSWERED (Task 3): yes.** Four `JsonPreference` objects in two `BulkCreateObjects`
+   (see 1.5); the upgrade follows 16 ms after the first is answered.
 10. If the user switches settings sync on, how many `JsonPreference` objects does the first
     sync upload (`BulkCreateObjects`), and does that alone open the websocket?
 11. `local_token::auth_token()` with no token configured: is the `connection_init` payload
     `{}`, and are HTTP requests sent without `Authorization`?
+    **ANSWERED (Task 3):** the payload is `{}` (`AuthToken::NoAuth`,
+    `crates/warp_server_auth/src/local_token.rs:33-38`).
 12. Echo of a create that overtakes its HTTP answer: does the Drive panel show a duplicate,
     and what remains in `object_metadata` afterwards (two rows, one row, constraint error)?
 13. Trashing a folder: does the client derive "trashed" for the children from the parent,
@@ -1002,7 +1019,8 @@ Client behaviour not settled from source:
 19. Is the `drive` URL scheme registered with the desktop for this build, so that the deep
     link of section 9 can actually reach the app?
 20. Does the one-time "Share" onboarding block really appear after the first object is
-    created against the companion server?
+    created against the companion server? **ANSWERED (Task 3): yes** ("Sharing in Warp
+    Drive ... Share e2e-workflow" in the terminal pane after `CreateWorkflow`).
 
 Server semantics that are only inferred (the real server is not available):
 
