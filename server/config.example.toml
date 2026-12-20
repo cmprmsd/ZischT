@@ -10,6 +10,12 @@ default_model = "melious/model-one"
 # Optional directory holding prompt files that replace the built-in prompts.
 # prompts_dir = "/home/me/.config/warp-local-server/prompts"
 
+# Warp Drive objects live in one SQLite file. Default: $STATE_DIRECTORY/drive.sqlite,
+# else $XDG_STATE_HOME/warp-local-server/drive.sqlite,
+# else ~/.local/state/warp-local-server/drive.sqlite.
+# [drive]
+# database = "/home/me/.local/state/warp-local-server/drive.sqlite"
+
 [[providers]]
 name = "melious"                              # Must not contain "/".
 kind = "openai"                               # "openai" (default) or "scripted".

@@ -63,12 +63,45 @@ pub struct ProviderConfig {
     pub idle_timeout: Duration,
 }
 
+/// Where the Drive store lives.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriveConfig {
+    pub database: Option<PathBuf>,
+}
+
+impl DriveConfig {
+    /// The configured path; else `$STATE_DIRECTORY/drive.sqlite`, then
+    /// `$XDG_STATE_HOME/warp-local-server/drive.sqlite`, then
+    /// `~/.local/state/warp-local-server/drive.sqlite`.
+    pub fn resolved_database(&self) -> PathBuf {
+        self.resolved_database_with(|name| std::env::var_os(name))
+    }
+
+    fn resolved_database_with(&self, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+        if let Some(path) = &self.database {
+            return path.clone();
+        }
+        let set = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        // systemd may list several directories separated by ':'; the first is ours.
+        if let Some(dir) = set("STATE_DIRECTORY") {
+            let first = dir.to_string_lossy().split(':').next().unwrap_or("").to_owned();
+            return PathBuf::from(first).join("drive.sqlite");
+        }
+        let base = set("XDG_STATE_HOME")
+            .or_else(|| set("HOME").map(|home| home.join(".local").join("state")))
+            .unwrap_or_else(|| PathBuf::from(".local/state"));
+        base.join("warp-local-server").join("drive.sqlite")
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub listen: SocketAddr,
     pub token: Option<String>,
     pub default_model: String,
     pub prompts_dir: Option<PathBuf>,
+    pub drive: DriveConfig,
     pub providers: Vec<ProviderConfig>,
 }
 
@@ -98,6 +131,7 @@ impl fmt::Debug for Config {
             .field("token", &redact(&self.token))
             .field("default_model", &self.default_model)
             .field("prompts_dir", &self.prompts_dir)
+            .field("drive", &self.drive)
             .field("providers", &self.providers)
             .finish()
     }
@@ -110,6 +144,8 @@ struct RawConfig {
     token: Option<String>,
     default_model: String,
     prompts_dir: Option<PathBuf>,
+    #[serde(default)]
+    drive: DriveConfig,
     #[serde(default)]
     providers: Vec<RawProvider>,
 }
@@ -193,6 +229,7 @@ impl Config {
             token,
             default_model: raw.default_model,
             prompts_dir: raw.prompts_dir,
+            drive: raw.drive,
             providers,
         };
         if !config.model_ids().contains(&config.default_model) {

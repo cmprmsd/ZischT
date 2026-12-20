@@ -21,7 +21,9 @@ clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 prost = "=0.14.3"
 prost-types = "=0.14.3"
+rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"

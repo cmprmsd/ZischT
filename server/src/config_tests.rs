@@ -236,3 +236,35 @@ fn example_config_parses() {
     assert_eq!(config.providers.len(), 1);
     assert_eq!(config.model_ids().len(), 2);
 }
+
+#[test]
+fn drive_database_defaults_to_the_state_directory() {
+    let drive = DriveConfig::default();
+    let env = |vars: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            vars.iter().find(|(k, _)| *k == name).map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    };
+    assert_eq!(
+        drive.resolved_database_with(env(&[("STATE_DIRECTORY", "/var/lib/x"), ("XDG_STATE_HOME", "/s"), ("HOME", "/h")])),
+        PathBuf::from("/var/lib/x/drive.sqlite")
+    );
+    assert_eq!(
+        drive.resolved_database_with(env(&[("XDG_STATE_HOME", "/s"), ("HOME", "/h")])),
+        PathBuf::from("/s/warp-local-server/drive.sqlite")
+    );
+    assert_eq!(
+        drive.resolved_database_with(env(&[("HOME", "/h")])),
+        PathBuf::from("/h/.local/state/warp-local-server/drive.sqlite")
+    );
+    let config = Config::from_toml(MINIMAL).unwrap();
+    assert_eq!(config.drive, DriveConfig::default());
+}
+
+#[test]
+fn drive_database_can_be_set() {
+    let config = Config::from_toml(&format!("{MINIMAL}\n[drive]\ndatabase = \"/data/d.sqlite\"\n")).unwrap();
+    assert_eq!(config.drive.resolved_database(), PathBuf::from("/data/d.sqlite"));
+    let err = Config::from_toml(&format!("{MINIMAL}\n[drive]\nbogus = 1\n")).map(|_| ()).unwrap_err();
+    assert!(matches!(err, ConfigError::Parse(_)), "{err}");
+}

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use warp_local_server::config::Config;
+use warp_local_server::drive::DriveStore;
 use warp_local_server::http::{router, AppState};
 use warp_local_server::provider::Providers;
 
@@ -48,6 +49,7 @@ async fn main() -> ExitCode {
             config.model_ids().len(),
             config.default_model
         );
+        println!("drive database: {}", config.drive.resolved_database().display());
         return ExitCode::SUCCESS;
     }
 
@@ -60,6 +62,14 @@ async fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
+    let database = config.drive.resolved_database();
+    let _drive = match DriveStore::open(&database) {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("cannot open the drive database {}: {err}", database.display());
+            return ExitCode::from(2);
+        }
+    };
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
         Ok(listener) => listener,
         Err(err) => {
