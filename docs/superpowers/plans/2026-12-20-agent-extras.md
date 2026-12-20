@@ -1,0 +1,240 @@
+# Agent Tools and Extras Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The agent in the login-free terminal uses what the terminal already sends it (attached blocks, selections, Drive rules, MCP tools), gains the remaining tools that work without Warp's cloud (input to running commands, plans, todos, questions to the user), reports context usage, can compact a conversation, and the small AI helpers around the input (next command, `#` command search, commit text, rename) stop failing.
+
+**Architecture:** Everything stays in the existing server. The agent turn (`server/src/agent/`) grows by modules, one per concern: attachments, rules, MCP naming, new tool arms, usage, compaction. One-shot helpers that are not conversations share one small module that makes a single non-streaming completion with a fixed prompt. The server stays stateless about conversations: whatever it needs later it finds in the history the terminal resends, or in the Drive store.
+
+**Tech Stack:** as plans 2 and 3 (Rust 1.100.1, axum 0.8, tokio, `warp_multi_agent_api` at the terminal's revision, rusqlite). No new dependency is expected. Checks run in the `warp-local-build` container through `scripts/in-container.sh`; one cargo process at a time.
+
+**Spec:** `docs/superpowers/specs/2026-12-13-warp-local-design.md` (goal 4, build order step 4). Wire facts come from two research notes, cited as *tools §N* (`docs/research/agent-tools-remaining.md`) and *extras §N* (`docs/research/agent-extras-notes.md`), and from *APN §N* (`docs/research/agent-protocol-notes.md`). Read tools §0 and extras §0 before any task. The notes were written from source; each task that adds behaviour the terminal must accept ends with a run in the real headless terminal, and what that run shows overrides the notes (record it in a "Findings" section at the top of this plan, as plans 2 and 3 did).
+
+## Global Constraints
+
+- All constraints of plans 2 and 3 stay in force: token rules; provider keys and the token never logged; no outbound connection except to configured providers; unknown operations get 404 and one `unhandled` log line; Drive object content never logged at any level; provider and config failures are reported in-band on a 200 stream; `StreamInit.run_id` always empty.
+- Nothing a user typed, selected or attached, no rule text, no tool arguments and no tool results are logged at any level. Log lines name kinds and counts only (as `agent_request … inputs=…` does today).
+- A tool is offered to the model only if it is in the server's own allowlist **and** in the request's `supported_tools` (tools §0 fact 5). Never emit `suggest_plan`, `suggest_create_plan`, `suggest_prompt`, `run_agents`, `send_message_to_agent`, `wait_for_events`, `upload_file_artifact`, `search_codebase`, `fetch_conversation`, `use_computer` or the recording tools (tools §3.2, §4).
+- Shell commands and input written to a running command are `is_risky = true`, `is_read_only = false` unless the model said otherwise; the terminal's profile decides whether to ask.
+- Everything added to the model's context from the request or from Drive is bounded: each item is cut to a stated limit with a visible `[truncated]` marker, and the existing budget (`server/src/agent/budget.rs`) still has the last word.
+- Real providers are contacted only by the `e2e-real` script and only with the key from the environment variable the config names. Cargo tests never open a non-loopback connection.
+- One-shot helpers never block the terminal: a helper that fails, times out (10 s) or has no model configured answers with the neutral body the terminal already tolerates, and logs one `helper_failed kind=<name>` warn line without content.
+- Client patches stay in the `patches/` series (currently 0001-0010), exported with `scripts/export-patches.sh`. This plan expects none; a task that finds it needs one says so in its report before writing it.
+- Commits end with `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
+
+## Review Focus
+
+1. **The model calls a tool with missing, empty or malformed arguments.** For MCP a missing `args` makes the terminal reject the whole action and the conversation hangs (tools §1.3). The owner expects the agent to recover or say what went wrong. Tests in Task 4 (`mcp_call_without_arguments_sends_an_empty_struct`) and Task 6 (`edit_of_a_non_uuid_document_is_repaired_not_sent`).
+2. **The user says no.** A rejected write to a running command, a cancelled question (`error{"Cancelled by user"}`, tools §3.4), a hook that denies a call (`denied_by_hook`): the conversation must continue with the model told what happened. Tests in Task 2 (`denied_by_hook_is_rendered_for_any_tool`), Task 5 and Task 7.
+3. **Large or hostile context.** A 2 MB attached block, a Drive rule the size of a book, or an MCP server with 300 tools must not make every request fail with "too large". Tests in Task 2 (`an_oversized_block_is_truncated_with_a_marker`), Task 3 (`rules_beyond_the_limit_are_dropped_newest_kept`) and Task 4 (`tool_list_is_capped_and_the_cap_is_reported`).
+4. **An MCP server disappears or is renamed while its calls are in the history.** Later turns must still convert the history, and must not offer the vanished tool. Test in Task 4 (`history_with_calls_to_a_vanished_server_still_converts`).
+5. **Compaction goes wrong.** A summarisation the provider fails must leave the conversation usable and unshortened; a successful one must really stop earlier messages reaching the model. Tests in Task 8 (`failed_summary_keeps_the_history`, `messages_before_the_summary_are_not_sent_to_the_model`).
+
+## File Structure
+
+```
+server/src/agent/attachments.rs   render selected text, attached blocks, referenced attachments, images
+server/src/agent/rules.rs         Drive rules for the system message, with citations
+server/src/agent/mcp.rs           function names for MCP tools, Struct <-> JSON, catalogue from mcp_context
+server/src/agent/tools/extra.rs   specs and parse arms: send_input, documents, todos, ask_user_question
+server/src/agent/tools/render.rs  (modify) result rendering for the new variants and denied_by_hook
+server/src/agent/usage.rs         token accounting and conversation_usage_metadata
+server/src/agent/compact.rs       /compact and automatic summarisation
+server/src/agent/{mod,history,context,tools,events}.rs  (modify) wiring
+server/src/helpers/mod.rs         one-shot completion helper (replaces helpers.rs)
+server/src/helpers/{next_command,prompt_suggestion,commands,commit_text,workflow_metadata,rename,title}.rs
+server/src/config.rs              (modify) per-model `vision`, `[helpers] model`, limits
+server/prompts/                   (modify) system prompt; one prompt file per helper
+tools/mockmcp/mockmcp.py          tiny stdio MCP server for the terminal runs
+scripts/e2e-real.sh               the existing scenarios against a real provider
+scripts/e2e-extras.sh, scripts/ui-extras-*.sh   terminal runs for this plan
+```
+
+Tests of a module live beside it as `*_tests.rs`; HTTP-level tests go in `server/tests/turn.rs` (agent) and a new `server/tests/helpers.rs`.
+
+---
+
+### Task 1: Real-model baseline
+
+Nothing is tuned before it is measured. This task runs what exists against the real models and writes down what breaks.
+
+**Files:**
+- Create: `scripts/e2e-real.sh`
+- Modify: `scripts/in-container.sh` (pass named environment variables through), this plan (findings section), `docs/server.md` (one paragraph: how to run it)
+
+**Interfaces:**
+- Produces:
+  - `scripts/in-container.sh` passes through every variable named in `WARP_LOCAL_PASS_ENV` (space-separated names) with `docker run -e NAME`, so a value never appears on a command line.
+  - `scripts/e2e-real.sh <provider> <model> <scenario>…`: inside the container, writes a server config for that provider (`melious` → `https://api.melious.ai/v1`, key from `MELIOUS_API_KEY`), pins the provider host in `/etc/hosts` (netcheck points DNS at loopback), wraps the server in `strace -e trace=connect`, runs each scenario with real prompts, and prints per scenario: pass/fail, number of model steps, tool calls made, the server's off-machine connections, and whether the key appears in any log (must be 0). Scenarios: `shell` (run a named command and report its output), `read` (read a prepared file and quote one line), `edit` (change one word in a prepared file; check the file), `grep` (find which prepared file contains a token), `find` (find a file by name), `multi` (find a file, read it, fix the typo in it), `vague` (the prompt "run the proof command": pass when the model asks or explores without inventing a result).
+- [ ] **Step 1:** Write the script from the scratch version at `build/melious-e2e.sh` (git-ignored; it already does the hosts pin, the strace wrap and the key check for `shell`).
+- [ ] **Step 2:** Run all scenarios on `glm-5.3`, `glm-5.3-flash` and `deepseek-v4.1-flash`. Look at the final screenshot of every failure.
+- [ ] **Step 3: Record findings** in "Findings from the real-model baseline (Task 1)" at the top of this plan: a table model × scenario, and for each failure the cause class (tool schema misunderstood, wrong tool chosen, malformed arguments, no final answer, terminal rejected the call, timing of the UI script). Task 10 works from this table.
+- [ ] **Step 4:** Server tests still pass; idle netcheck still 0/0. **Commit.**
+
+### Task 2: Use what the request already carries
+
+**Files:**
+- Create: `server/src/agent/attachments.rs` (+ tests)
+- Modify: `server/src/agent/{history,context}.rs`, `server/src/agent/tools/render.rs`, `server/src/config.rs`, `server/config.example.toml`
+
+**Interfaces:**
+- Produces:
+  - `attachments::render_user_query(query: &UserQuery, context: Option<&InputContext>, vision: bool) -> UserContent` where `UserContent { text: String, images: Vec<ImagePart> }`; `ChatMessage` gains `images: Vec<ImagePart>` (`ImagePart { mime: String, base64: String }`), sent by the OpenAI provider as `image_url` data URLs.
+  - Config: `[[providers.models]] vision = false` (default).
+  - Limits (constants in `attachments.rs`): block output 16 000 characters each, at most 8 blocks; selected text 8 000; a Drive object payload 16 000; at most 4 images of 4 MiB each.
+- [ ] **Step 1: Failing tests** (`attachments_tests.rs`, `history_tests.rs`, `render_tests.rs`), inputs built from the message types of extras §1.1 and §1.4:
+  - `selected_text_follows_the_query_under_a_heading`; `attached_blocks_show_command_exit_code_and_output`; `a_block_reference_in_the_query_is_resolved_to_its_content` (`<block:42>` with a matching `referenced_attachments` entry); `a_drive_object_reference_is_rendered_with_its_kind_and_title`; `a_file_reference_names_the_path_and_tells_the_model_to_read_it`.
+  - `an_oversized_block_is_truncated_with_a_marker` (Review Focus 3); `more_than_eight_blocks_keeps_the_last_eight_and_says_so`.
+  - `images_are_sent_only_to_vision_models`; for a non-vision model the text says how many images were left out.
+  - `denied_by_hook_is_rendered_for_any_tool` (Review Focus 2): the model sees "The user's hook denied this call: <reason>".
+  - `nothing_attached_leaves_the_query_unchanged`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** The rendered additions go into the user message of the turn they came with, also when that turn is replayed from history (the terminal resends context only for the current input, so the server must find earlier attachments in the stored `user_query` messages, extras §5.1).
+- [ ] **Step 4: Terminal run** (`scripts/e2e-extras.sh context`, mock provider): run `echo block-token-123`, attach that block to an agent prompt with the terminal's own shortcut, and pass when the mock provider's request log contains `block-token-123` in the user message. Record in the findings how attachment is triggered in the UI and what the request held.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 3: Drive rules reach the model
+
+**Files:**
+- Create: `server/src/agent/rules.rs` (+ tests)
+- Modify: `server/src/agent/{mod,context}.rs`, `server/src/drive/mod.rs` (one read method)
+
+**Interfaces:**
+- Consumes: `DriveStore` (plan 3).
+- Produces:
+  - `DriveStore::live_objects_of_format(format: &str) -> Result<Vec<StoredObject>, DriveError>` (not trashed).
+  - `rules::load(store: &DriveStore) -> Vec<Rule>` with `Rule { uid: String, name: String, content: String }`, parsed from `JsonAIFact` objects (extras §1.3 gives the JSON shape); an object that does not parse is skipped and counted in one `rules_skipped count=<n>` debug line.
+  - `context::system_message(prompts_dir, context, rules: &[Rule]) -> String`: rules come after the file rules under "Rules from Warp Drive", each with its name. Total rule text is limited to 24 000 characters.
+- [ ] **Step 1: Failing tests:** `drive_rules_are_added_when_rules_are_enabled`; `rules_disabled_in_the_request_adds_none` (`settings.rules_enabled = false`); `trashed_rules_are_not_used`; `rules_beyond_the_limit_are_dropped_newest_kept` (Review Focus 3) with a line saying how many were left out; `a_rule_that_does_not_parse_is_skipped`; `rule_text_is_not_logged` (trace-level capture).
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** No citations in this task (extras §1.3 marks them optional).
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh rules`): create a rule in the terminal's Rules UI ("Always end answers with RULE-TOKEN-7"), start a conversation, and pass when the mock provider's request log has the rule text in the system message. Record how the rule object looked in the store.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 4: MCP tools
+
+**Files:**
+- Create: `server/src/agent/mcp.rs` (+ tests), `tools/mockmcp/mockmcp.py`
+- Modify: `server/src/agent/{mod,history,tools}.rs`, `server/src/agent/tools/render.rs`
+
+**Interfaces:**
+- Produces:
+  - `mcp::catalogue(request: &Request) -> McpCatalogue`; `McpCatalogue::specs() -> Vec<ToolSpec>`; `McpCatalogue::resolve(function_name: &str) -> Option<McpTarget>` with `McpTarget { server_id: String, tool: String }`; `mcp::function_name(server_name: &str, tool: &str) -> String` = `mcp__<slug(server_name)>__<slug(tool)>`, slug = ASCII letters, digits and `_`, other characters to `_`, whole name cut to 64 characters with an 8-hex-digit hash suffix when cut or when two tools collide.
+  - `mcp::args_to_struct(json: &serde_json::Value) -> prost_types::Struct` (an object becomes its fields; anything else, or nothing, becomes an empty Struct) and `mcp::struct_to_json`.
+  - One extra function `read_mcp_resource(server, uri)` offered when any server lists resources (tools §1.5).
+  - At most 64 MCP tools are offered; when more exist the system message says how many were left out.
+- [ ] **Step 1: Failing tests:**
+  - `each_listed_tool_becomes_a_function_with_its_schema`; `names_are_stable_across_requests` (same catalogue, same names, any order); `colliding_names_get_distinct_suffixes`.
+  - `a_model_call_is_emitted_as_call_mcp_tool_with_server_id`; `mcp_call_without_arguments_sends_an_empty_struct` (Review Focus 1); `non_object_arguments_are_repaired_not_sent` (the model gets a repair message).
+  - `text_image_and_resource_results_are_rendered` (images as "[image omitted]" for non-vision models); `an_error_result_is_rendered_as_the_error_text`.
+  - `history_with_calls_to_a_vanished_server_still_converts` (Review Focus 4): the old call is shown to the model under the name it had, and the function is no longer offered.
+  - `tool_list_is_capped_and_the_cap_is_reported` (Review Focus 3).
+  - `mcp_tools_are_not_offered_when_call_mcp_tool_is_not_supported`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement** from tools §1.2-§1.5. The name a history call had is recomputed from the call's own `server_id` and `name` plus the server name found in the current catalogue, falling back to `mcp__unknown__<tool>` when the server is gone.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh mcp`): `mockmcp.py` is a stdio MCP server with one tool `proof_token()` returning `MCP-TOKEN-9`. Configure it through the terminal's file-based MCP configuration (tools §1.1 names the file), script the mock provider to call it, and pass when the server log shows `tool_calls=mcp` followed by a result and the final answer contains the token. Record what `mcp_context` held and whether the terminal asked for approval. If the terminal cannot start a file-configured server headless, record that and fall back to proving the path with the capture of `mcp_context` alone, saying so plainly.
+- [ ] **Step 5:** All tests pass; netcheck with the MCP server running shows no off-machine connection. **Commit.**
+
+### Task 5: Input to running commands
+
+**Files:**
+- Create: `server/src/agent/tools/extra.rs` (+ tests)
+- Modify: `server/src/agent/{history,tools}.rs`, `server/src/agent/tools/render.rs`, `server/prompts/system.md`
+
+**Interfaces:**
+- Produces:
+  - Function `send_input_to_command(command_id, input, mode)` with `mode` one of `line` (default), `raw`, `block`; `raw` accepts `\xNN` escapes and the names `ctrl-c`, `ctrl-d`, `enter`, `esc` (tools §2.2).
+  - `TurnKind::UserQuery` also covers `cli_agent_user_query` (a prompt typed while a command runs, tools §2.4): its text is the query, and the model is told which command is running.
+- [ ] **Step 1: Failing tests:** `send_input_becomes_a_write_call_with_the_command_id`; `line_mode_appends_no_newline_itself` (the terminal does, tools §2.2); `ctrl_c_is_the_byte_03_in_raw_mode`; `an_unknown_key_name_is_repaired_not_sent`; `the_snapshot_result_is_rendered_with_running_state`; `a_rejected_write_is_rendered_as_rejected` (Review Focus 2); `a_query_typed_while_a_command_runs_starts_a_turn`; `send_input_is_not_offered_without_its_tool_type`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** The system prompt gains three lines on running commands: wait with `wait_for_command`, answer prompts with `send_input_to_command`, stop with `ctrl-c`.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh input`): the mock provider runs `sh -c 'read x; echo got-$x'`, then sends `hello` to it; pass when the block shows `got-hello` (screenshot and the result in the server log). Record the approval behaviour.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 6: Plans and todos
+
+**Files:**
+- Modify: `server/src/agent/tools/extra.rs`, `server/src/agent/{mod,history,tools,events}.rs`, `server/src/agent/tools/render.rs`, `server/prompts/system.md`
+
+**Interfaces:**
+- Produces:
+  - Functions `create_plan(title, content)`, `edit_plan(document_id, search, replace)`, `read_plan(document_id)` mapped to `create_documents`, `edit_documents`, `read_documents` (tools §3.1).
+  - Function `update_todos(todos: [{id?, title, description?, status: pending|in_progress|completed}])` mapped to `Message.update_todos` (tools §3.3). Nothing comes back from the terminal, so the server writes the paired tool result itself as a history-side `tool_call_result{server{serialized_result}}` (tools §6) and continues the turn without waiting.
+  - `events::update_todos(task_id, …) -> Message`.
+- [ ] **Step 1: Failing tests:** `create_plan_emits_create_documents_and_the_id_is_rendered_back`; `edit_of_a_non_uuid_document_is_repaired_not_sent` (Review Focus 1; the terminal drops such ids silently, tools §3.1); `read_plan_renders_the_document`; `todos_are_written_as_a_message_and_the_turn_continues`; `the_todo_call_and_its_result_survive_a_round_trip_through_history` (the next request's history converts to a matching call and tool message, or the provider rejects it); `completed_todos_use_mark_completed`; `todos_are_not_offered_when_the_client_has_no_todo_ui` (`supports_todos_ui`).
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** The system prompt says when to plan (a task of several steps that the user asked to be planned) and when to keep todos (three or more steps); keep it to four lines.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh plan`): scripted provider creates a plan, then a todo list of two items, then completes one; pass when the screenshots show the plan pane and the todo list with one item done, and the next request's history converts without a provider error. Record whether the plan was synced to Drive (tools §3.1 says it is by default) and what the store then holds.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 7: Questions to the user
+
+**Files:**
+- Modify: `server/src/agent/tools/extra.rs`, `server/src/agent/tools.rs`, `server/src/agent/tools/render.rs`, `server/prompts/system.md`
+
+**Interfaces:**
+- Produces: function `ask_user(questions: [{question, options: [label…], multi_select?: bool, recommended?: integer}])` mapped to `ask_user_question` with `multiple_choice` questions (tools §3.4); 1 to 4 questions, 2 to 6 options each.
+- [ ] **Step 1: Failing tests:** `a_question_without_a_recommendation_sends_minus_one` (0 would mark the first option, tools §3.4); `answers_are_rendered_as_question_and_chosen_labels`; `a_cancelled_question_is_rendered_as_cancelled_and_the_turn_continues` (Review Focus 2); `too_many_options_are_repaired_not_sent`; `ask_user_is_not_offered_when_unsupervised_or_unsupported`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** System prompt: one line, ask only when the request cannot be carried out without a choice the user must make.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh ask`): scripted provider asks one question with two options; the UI script picks the second; pass when the next request carries that label. Then the `vague` scenario of Task 1 on `glm-5.3`: record whether the model now asks.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 8: Usage and compaction
+
+**Files:**
+- Create: `server/src/agent/usage.rs`, `server/src/agent/compact.rs` (+ tests)
+- Modify: `server/src/agent/{mod,history,budget,events}.rs`, `server/src/provider/{mod,openai}.rs`, `server/src/config.rs`
+
+**Interfaces:**
+- Produces:
+  - `ProviderEvent::Usage { prompt_tokens: u32, completion_tokens: u32 }` (OpenAI `stream_options.include_usage`; absent usage is estimated at 4 characters per token).
+  - `events::finished_done_with_usage(usage: &ConversationUsage) -> ResponseEvent` filling `conversation_usage_metadata.context_window_usage` and the token rows (extras §5.3).
+  - The context window used for the budget is the smaller of the model's configured window and the request's `base_model_context_window_limit` when that is set (extras §1.5).
+  - `TurnKind::Summarize { prompt: Option<String> }` for `summarize_conversation` (extras §5.2). `compact::summarize(provider, model, messages, prompt) -> Result<String, ProviderError>`; the turn emits one `summarization` message. `history::read_request` treats the last `summarization` message as the start of history: the model gets the summary as one message and nothing before it.
+  - Automatic compaction: when `budget::fit` would have to drop messages, the turn first summarises the part that would be dropped, emits it as a `summarization` message, and continues with the user's request. Config `[agent] auto_compact = true`.
+- [ ] **Step 1: Failing tests:** `usage_from_the_provider_reaches_the_finished_event`; `missing_usage_is_estimated`; `the_request_limit_lowers_the_window`; `compact_emits_one_summarization_message`; `messages_before_the_summary_are_not_sent_to_the_model` (Review Focus 5); `failed_summary_keeps_the_history` (Review Focus 5: an in-band error, no summarization message, the next turn sees everything); `auto_compact_summarises_instead_of_dropping`; `auto_compact_off_drops_as_before`; `the_summary_prompt_and_text_are_not_logged`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** The summary prompt lives in `server/prompts/summary.md`: keep the user's goals, decisions made, files touched, commands run and their outcomes, open problems; no pleasantries.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh compact`): three scripted turns, then `/compact`; pass when the context ring in the screenshot no longer reads 100 % remaining after the first turn, the terminal shows the summary, and the mock provider's next request holds the summary and none of the first turn's text. Record what the terminal displays.
+- [ ] **Step 5:** All tests pass. **Commit.**
+
+### Task 9: One-shot helpers
+
+**Files:**
+- Create: `server/src/helpers/` as in File Structure, `server/tests/helpers.rs`, `server/prompts/helpers/*.md`
+- Modify: `server/src/{http,graphql,config,lib}.rs`, `server/src/agent/mod.rs` (title), `docs/audit/server-endpoints.md`
+
+**Interfaces:**
+- Produces:
+  - `helpers::complete(state: &AppState, kind: &'static str, system: &str, user: &str, max_tokens: u32) -> Option<String>`: one non-streaming completion on `[helpers] model` (default: `default_model`), 10 s timeout, `None` on any failure. `[helpers] enabled = true`.
+  - `POST /ai/generate_input_suggestions` → next command as `most_likely_action` (extras §2).
+  - `POST /ai/generate_am_query_suggestions` → a `simple` suggestion or none; never `coding` (extras §4.1).
+  - GraphQL `GenerateCommands` (extras §6.1) and `GenerateMetadataForCommand` (extras §6.2).
+  - `POST /ai/generate_code_review_content` (extras §6.3).
+  - `POST /api/v1/agent/conversations/{id}/rename` → echoes `{"title"}`; no model call (extras §3.3).
+  - Conversation title: after the first turn's answer, one helper call writes `update_task_description`; on failure the existing first-line title stays (extras §3.1).
+- [ ] **Step 1: Failing tests** in `server/tests/helpers.rs`, with the scripted provider: one `…_returns_the_models_answer_in_the_expected_shape` per endpoint, bodies as in the cited sections; `every_helper_answers_neutrally_when_the_provider_fails` (table test: same status and body as today's neutral answer, one `helper_failed` line); `helpers_disabled_calls_no_provider`; `helper_input_is_never_logged`; `rename_echoes_the_title_and_needs_the_token`; `a_command_suggestion_with_a_newline_or_over_200_characters_is_dropped` (a ghost-text command must be one line); `the_title_is_one_line_of_at_most_60_characters`.
+- [ ] **Step 2: Run**; fail. **Step 3: Implement.** Helper prompts ask for the bare answer; the code strips code fences and surrounding quotes.
+- [ ] **Step 4: Terminal run** (`e2e-extras.sh helpers`, mock provider): run a command and see ghost text for the scripted next command (screenshot); type `# list files` and see the generated command; rename a conversation and see no error toast. Record which helpers fire by themselves in an idle session and how often (cost matters with a paid provider); if next-command suggestions fire after every command, note the request count per minute of ordinary use in the guide.
+- [ ] **Step 5:** All tests pass; idle netcheck 0/0. **Commit.**
+
+### Task 10: Prompt and tool tuning on the real models
+
+**Files:**
+- Modify: `server/prompts/system.md`, tool descriptions in `server/src/agent/tools.rs` and `tools/extra.rs`, `scripts/e2e-real.sh` (new scenarios), this plan (findings), and the parked items of plan 2: `server/src/provider/openai.rs` (tool-call streams without ids get generated ids), `server/src/config.rs` (`idle_timeout_secs` at most 3600), `docs/server.md` or the log level so guide and code agree about in-stream provider errors.
+
+- [ ] **Step 1:** Unit tests for the three parked items (`tool_calls_without_ids_get_ids`, `idle_timeout_above_an_hour_is_a_config_error`, and one that pins the agreed log level). Fail, fix, pass.
+- [ ] **Step 2:** Add real scenarios `todo` (a three-step task: the model keeps a todo list), `plan` ("plan first": the model creates a plan document), `input` (a command that asks a question), `ask` (an ambiguous request with two readings).
+- [ ] **Step 3:** Work through Task 1's failure table and the new scenarios on `glm-5.3` and `deepseek-v4.1-flash`: change one thing at a time (prompt wording, a tool description, a schema), re-run the affected scenarios, keep what helps. Stop when every scenario passes on both models twice in a row, or after three rounds per failing scenario; what still fails is recorded with the evidence, not hidden.
+- [ ] **Step 4:** The mock-provider suites (`e2e-openai.sh core edit wait picker down`, `e2e-drive.sh create restart trash live`, `e2e-extras.sh` all phases) still pass. Record the final table in the findings. **Commit.**
+
+### Task 11: Package, guide, spec
+
+**Files:**
+- Modify: `packaging/warp-local-server/PKGBUILD` (0.3.0), `server/Cargo.toml`, `server/config.example.toml`, `docs/server.md`, the spec (what is supported, what is reported unavailable)
+
+- [ ] **Step 1:** Guide: what the agent can now do (attachments, rules, MCP, input to running commands, plans, todos, questions, `/compact`, the context ring), which helpers call the model by themselves and how to turn them off (`[helpers] enabled = false`), the `vision` flag, the limits of Task 2-4 in one table, how to run `e2e-real.sh` with one's own key, and the list of tools that stay unavailable with the reason in a few words each. Add to the first-real-run checklist: attach a block, ask about it; add a rule, see it followed.
+- [ ] **Step 2:** Build both packages, install them in the container, run every mock suite and the idle netcheck on the installed binaries, and `e2e-real.sh melious glm-5.3 shell edit multi` once. namcap shows no new errors.
+- [ ] **Step 3: Commit.**
+
+## Not in this plan
+
+- Subagents and the CLI "Full Terminal Use" sub-task (tools §2.4, §3.5): deferred; the tab stays in the model picker.
+- Skills (`read_skill`, `invoke_skill`), suggested rules, the unit-test banner after `git commit`, shared-block titles, voice input.
+- Codebase indexing and `search_codebase`, computer use, recording, artifacts, agent-to-agent messaging, cloud conversations: reported unavailable.
+- Drive environment variables and notebooks as automatic context (only explicit `@` references are rendered).
+- The Claude Code provider: plan 5.
