@@ -146,6 +146,7 @@ fn default_prompt_mentions_every_tool_name() {
         "edit_files",
         "grep",
         "find_files",
+        "send_input_to_command",
     ] {
         assert!(
             DEFAULT_PROMPT.contains(&format!("`{name}`")),

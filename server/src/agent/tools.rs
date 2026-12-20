@@ -2,6 +2,7 @@
 //! the model's calls into the terminal's tool calls and back, and the text the
 //! model sees for each tool result.
 
+mod extra;
 mod render;
 mod results;
 
@@ -43,11 +44,18 @@ fn is_offered(tool: ToolType, supported: &[ToolType]) -> bool {
     supported.is_empty() || supported.contains(&tool)
 }
 
-fn offered_names(supported: &[ToolType]) -> Vec<&'static str> {
+/// Every function name with the `supported_tools` entry that enables it: the
+/// core catalogue, then the extra tools.
+fn all_tools() -> impl Iterator<Item = (&'static str, ToolType)> {
     CATALOGUE
-        .iter()
+        .into_iter()
+        .chain(extra::EXTRAS.iter().map(|tool| (tool.name, tool.tool_type)))
+}
+
+fn offered_names(supported: &[ToolType]) -> Vec<&'static str> {
+    all_tools()
         .filter(|(_, tool)| is_offered(*tool, supported))
-        .map(|(name, _)| *name)
+        .map(|(name, _)| name)
         .collect()
 }
 
@@ -57,6 +65,14 @@ pub fn specs(supported: &[ToolType]) -> Vec<ToolSpec> {
 }
 
 fn spec(name: &str) -> ToolSpec {
+    if let Some(tool) = extra::find(name) {
+        let (description, parameters) = (tool.spec)();
+        return ToolSpec {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            parameters,
+        };
+    }
     let (description, parameters) = match name {
         "run_shell_command" => (
             "Run a shell command in the user's terminal session, in its current directory. \
@@ -360,7 +376,7 @@ fn builtin_call(
     supported: &[ToolType],
     available: &str,
 ) -> Result<Tool, String> {
-    let Some(&(name, tool_type)) = CATALOGUE.iter().find(|(name, _)| *name == call.name) else {
+    let Some((name, tool_type)) = all_tools().find(|(name, _)| *name == call.name) else {
         return Err(format!(
             "There is no tool named {:?}. Available tools: {available}.",
             call.name
@@ -373,6 +389,9 @@ fn builtin_call(
     }
     let arguments: Value = serde_json::from_str(&call.arguments)
         .map_err(|err| format!("Arguments were not valid JSON: {err}"))?;
+    if let Some(tool) = extra::find(name) {
+        return (tool.parse)(arguments);
+    }
     let tool = match name {
         "run_shell_command" => shell_call(read_arguments(name, arguments)?)?,
         "wait_for_command" => wait_call(read_arguments(name, arguments)?)?,
@@ -556,6 +575,9 @@ pub fn call_name_and_arguments(
     if let Some(named) = mcp.history_call(tool) {
         return Some(named);
     }
+    if let Some((name, arguments)) = extra::history_call(tool) {
+        return Some((name.to_owned(), arguments.to_string()));
+    }
     let (name, arguments) = match tool {
         Tool::RunShellCommand(run) => (
             "run_shell_command",
@@ -627,7 +649,11 @@ pub fn call_name_and_arguments(
 /// for MCP calls (their names are the user's configuration and are not
 /// logged); None for other tools.
 pub fn call_name(call: &message::ToolCall) -> Option<&'static str> {
-    Some(match call.tool.as_ref()? {
+    let tool = call.tool.as_ref()?;
+    if let Some(name) = extra::call_name(tool) {
+        return Some(name);
+    }
+    Some(match tool {
         Tool::CallMcpTool(_) => "mcp",
         Tool::ReadMcpResource(_) => "mcp_resource",
         Tool::RunShellCommand(_) => "run_shell_command",

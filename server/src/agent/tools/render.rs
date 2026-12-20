@@ -10,16 +10,20 @@ use warp_multi_agent_api::{
     LongRunningShellCommandSnapshot, ShellCommandFinished,
 };
 
+use super::extra;
 use super::results::result_name;
 use crate::agent::mcp;
 
 /// What the model is told for a tool call the user cancelled or rejected.
-pub const CANCELLED: &str = "The user cancelled this tool call.";
+pub const CANCELLED: &str = "The user rejected or cancelled this tool call.";
 
 /// Rendered results longer than this many characters are cut in the middle.
 const MAX_CHARS: usize = 20_000;
 /// Characters kept from each end of a result that is cut.
 const KEPT_CHARS: usize = 9_000;
+/// Longest command output in a result of the extra tools, in characters:
+/// what `cut_in_the_middle` keeps of the output of other command results.
+pub(super) const COMMAND_OUTPUT_CHARS: usize = 2 * KEPT_CHARS;
 
 /// A tool result (history or request side, already re-wrapped) -> text for the model.
 pub fn render_result(result: &ToolCallResult) -> String {
@@ -35,10 +39,12 @@ pub fn render_result(result: &ToolCallResult) -> String {
         Some(HistoryResult::Cancel(())) => CANCELLED.to_owned(),
         // Valid for any tool: a hook in the terminal refused the call.
         Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),
-        Some(other) => format!(
-            "The {} tool returned a result this server cannot read yet.",
-            result_name(other)
-        ),
+        Some(other) => extra::render(other).unwrap_or_else(|| {
+            format!(
+                "The {} tool returned a result this server cannot read yet.",
+                result_name(other)
+            )
+        }),
         None => NO_RESULT.to_owned(),
     };
     match cut_in_the_middle(&text) {

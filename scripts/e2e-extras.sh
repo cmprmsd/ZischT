@@ -31,13 +31,25 @@
 #             name in server.log; the mock was offered mcp__mockmcp__proof_token
 #             and got MCP-TOKEN-9 back as fenced data; the MCP server's own log
 #             (mockmcp.log, method names only) shows the tools/call.
+#   input     ui-extras-input.sh asks "answer the prompt of a command" and
+#             approves two calls (UI_AGENT_APPROVALS, default "Return Return"):
+#             the mock runs `sh -c 'read x; echo got-$x'`, which is still
+#             running after two seconds, then sends `hello` to it with
+#             send_input_to_command (line mode) using the command_id of that
+#             result. Pass: the server logged the three turns by kind
+#             (run_shell_command, send_input_to_command, then a
+#             write_to_long_running_shell_command result and the final
+#             answer) and nothing of the command or its output; the mock got
+#             the snapshot without got-hello, then a result holding got-hello.
+#             The block showing got-hello is checked on the screenshot
+#             input-1-block-expanded.
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras).
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp)
+all=(context rules mcp input)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -98,6 +110,12 @@ run() {
                 UI_AGENT_PROMPT="get the mcp token"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 WARP_HOME="$(mcp_home "$base/$phase")" WARP_KEEP_HOME=1)
+            ;;
+        input)
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
+                UI_AGENT_PROMPT="answer the prompt of a command"
+                UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return Return}"
+                UI_AGENT_FINAL_WAIT=3)
             ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac

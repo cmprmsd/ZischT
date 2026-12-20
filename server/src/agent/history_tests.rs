@@ -157,7 +157,7 @@ fn roles(turn: &Turn) -> Vec<Role> {
     turn.history.iter().map(|m| m.role).collect()
 }
 
-const CANCELLED: &str = "The user cancelled this tool call.";
+const CANCELLED: &str = "The user rejected or cancelled this tool call.";
 
 #[test]
 fn history_maps_message_kinds() {
@@ -245,7 +245,7 @@ fn queries_and_tool_results_become_chat_messages_in_order() {
             shell_result("K1", finished("out\n")),
             shell_result("K2", snapshot),
             query("next"),
-            user_input::Input::CliAgentUserQuery(Default::default()),
+            user_input::Input::AgentWake(Default::default()),
         ]),
         vec![
             history_query("a"),
@@ -336,7 +336,10 @@ fn a_retry_after_a_provider_error_is_a_valid_conversation() {
     assert_valid(&turn);
     assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
     assert_eq!(turn.history[1].content, "Partial ans");
-    assert!(turn.history.iter().all(|m| !m.content.contains("Could not reach")));
+    assert!(turn
+        .history
+        .iter()
+        .all(|m| !m.content.contains("Could not reach")));
 }
 
 #[test]
@@ -344,7 +347,10 @@ fn a_notice_alone_leaves_no_assistant_message() {
     let request = mark_notice(
         with_history(
             inputs(vec![query("again")]),
-            vec![history_query("question"), history_text("Could not reach local")],
+            vec![
+                history_query("question"),
+                history_text("Could not reach local"),
+            ],
         ),
         1,
     );
@@ -384,7 +390,10 @@ fn a_resume_after_a_notice_needs_no_continue() {
     let request = mark_notice(
         with_history(
             resume(),
-            vec![history_query("question"), history_text("Could not reach local")],
+            vec![
+                history_query("question"),
+                history_text("Could not reach local"),
+            ],
         ),
         1,
     );
@@ -770,13 +779,10 @@ fn resume_and_other_inputs_are_classified() {
 
 #[test]
 fn inputs_without_a_usable_entry_name_the_inner_kind() {
-    let turn = read(&inputs(vec![user_input::Input::CliAgentUserQuery(
+    let turn = read(&inputs(vec![user_input::Input::AgentWake(
         Default::default(),
     )]));
-    assert!(matches!(
-        turn.kind,
-        TurnKind::Unsupported("cli_agent_user_query")
-    ));
+    assert!(matches!(turn.kind, TurnKind::Unsupported("agent_wake")));
     assert!(turn.echoes.is_empty());
     assert!(matches!(
         read(&inputs(vec![])).kind,
@@ -800,7 +806,7 @@ fn inputs_are_summarised_by_kind() {
     ]);
     assert_eq!(
         input_summary(&request),
-        "user_query,tool_call_result:run_shell_command,tool_call_result:grep,other:cli_agent_user_query"
+        "user_query,tool_call_result:run_shell_command,tool_call_result:grep,cli_agent_user_query"
     );
     assert_eq!(input_summary(&resume()), "resume");
     assert_eq!(

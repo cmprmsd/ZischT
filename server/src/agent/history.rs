@@ -10,7 +10,9 @@ use std::collections::HashSet;
 use warp_multi_agent_api::message;
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
-use warp_multi_agent_api::{InputContext, Message, Request, Task, ToolType};
+use warp_multi_agent_api::{
+    attachment, Attachment, InputContext, Message, Request, Task, ToolType,
+};
 
 use super::mcp::{self, McpCatalogue};
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
@@ -185,10 +187,7 @@ fn new_inputs(request: &Request) -> (TurnKind, Vec<message::Message>) {
     let context = input.context.as_ref();
     match &input.r#type {
         Some(Type::UserInputs(inputs)) => {
-            let last_query = inputs
-                .inputs
-                .iter()
-                .rposition(|input| matches!(input.input, Some(user_input::Input::UserQuery(_))));
+            let last_query = inputs.inputs.iter().rposition(is_query);
             let payloads: Vec<_> = inputs
                 .inputs
                 .iter()
@@ -196,8 +195,7 @@ fn new_inputs(request: &Request) -> (TurnKind, Vec<message::Message>) {
                 .filter_map(|(index, input)| {
                     // The request's context belongs to its last user query;
                     // tool results keep it as their environment.
-                    let is_query = matches!(input.input, Some(user_input::Input::UserQuery(_)));
-                    let context = if is_query && Some(index) != last_query {
+                    let context = if is_query(input) && Some(index) != last_query {
                         None
                     } else {
                         context
@@ -222,17 +220,44 @@ fn new_inputs(request: &Request) -> (TurnKind, Vec<message::Message>) {
                 query: canned.query.clone(),
                 ..Default::default()
             };
-            (TurnKind::Inputs, vec![user_query_payload(&query, context)])
+            let payload = message::Message::UserQuery(user_query_payload(&query, context));
+            (TurnKind::Inputs, vec![payload])
         }
         _ => (TurnKind::Unsupported(input_kind(request)), Vec::new()),
     }
+}
+
+/// A query the user typed: in the agent input, or while a command runs.
+fn is_query(input: &UserInput) -> bool {
+    matches!(
+        input.input,
+        Some(user_input::Input::UserQuery(_) | user_input::Input::CliAgentUserQuery(_))
+    )
 }
 
 /// A user query or tool result re-wrapped as the task message the terminal
 /// keeps in its history; None for inputs this server does not handle.
 fn echo_payload(input: &UserInput, context: Option<&InputContext>) -> Option<message::Message> {
     match input.input.as_ref()? {
-        user_input::Input::UserQuery(query) => Some(user_query_payload(query, context)),
+        user_input::Input::UserQuery(query) => Some(message::Message::UserQuery(
+            user_query_payload(query, context),
+        )),
+        // A query typed while a command runs (tools §2.4) is answered on the
+        // root task like any query; the command goes with it as an
+        // attachment, so later turns still show which command it was.
+        user_input::Input::CliAgentUserQuery(cli) => {
+            let mut query =
+                user_query_payload(&cli.user_query.clone().unwrap_or_default(), context);
+            query.referenced_attachments.insert(
+                attachments::RUNNING_COMMAND_KEY.to_owned(),
+                Attachment {
+                    value: Some(attachment::Value::RunningShellCommand(
+                        cli.running_command.clone().unwrap_or_default(),
+                    )),
+                },
+            );
+            Some(message::Message::UserQuery(query))
+        }
         user_input::Input::ToolCallResult(result) => {
             Some(message::Message::ToolCallResult(message::ToolCallResult {
                 tool_call_id: result.tool_call_id.clone(),
@@ -247,8 +272,8 @@ fn echo_payload(input: &UserInput, context: Option<&InputContext>) -> Option<mes
 fn user_query_payload(
     query: &input::UserQuery,
     context: Option<&InputContext>,
-) -> message::Message {
-    message::Message::UserQuery(message::UserQuery {
+) -> message::UserQuery {
+    message::UserQuery {
         query: query.query.clone(),
         context: context.cloned(),
         referenced_attachments: query.referenced_attachments.clone(),
@@ -257,7 +282,7 @@ fn user_query_payload(
         origin: query.origin.clone(),
         author: query.author.clone(),
         source_message: query.source_message.clone(),
-    })
+    }
 }
 
 /// Appends the chat form of one task message. Consecutive agent texts form
@@ -447,6 +472,7 @@ fn user_input_summary(input: &UserInput) -> String {
     match &input.input {
         None => "other:none".to_owned(),
         Some(user_input::Input::UserQuery(_)) => "user_query".to_owned(),
+        Some(user_input::Input::CliAgentUserQuery(_)) => "cli_agent_user_query".to_owned(),
         Some(user_input::Input::ToolCallResult(result)) => format!(
             "tool_call_result:{}",
             result.result.as_ref().map_or("none", input_result_name)

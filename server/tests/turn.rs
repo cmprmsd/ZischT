@@ -1935,3 +1935,168 @@ async fn the_request_log_counts_rules_that_reach_the_model() {
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     assert!(text.lines().any(|l| l.ends_with(" rules=1")), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// Input to running commands
+// ---------------------------------------------------------------------------
+
+/// A send_input_to_command call `id` as the terminal keeps it in the task.
+fn history_write(id: &str) -> Message {
+    use warp_multi_agent_api::message::tool_call::write_to_long_running_shell_command::{
+        mode, Mode,
+    };
+    Message {
+        id: format!("call-message-{id}"),
+        task_id: "T".to_owned(),
+        message: Some(message::Message::ToolCall(ToolCall {
+            tool_call_id: id.to_owned(),
+            tool: Some(Tool::WriteToLongRunningShellCommand(
+                warp_multi_agent_api::message::tool_call::WriteToLongRunningShellCommand {
+                    input: b"yes".to_vec(),
+                    mode: Some(Mode {
+                        mode: Some(mode::Mode::Line(())),
+                    }),
+                    command_id: "blk-9".to_owned(),
+                },
+            )),
+        })),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_write_is_rendered_as_rejected() {
+    // The terminal sends no result for a rejected write: the user's next
+    // query follows the unanswered call.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("understood".to_owned())]);
+    let task = Task {
+        id: "T".to_owned(),
+        messages: vec![history_write("W")],
+        ..Default::default()
+    };
+    let events = post_agent(
+        &app,
+        request_with(vec![user_query("do not type that")], vec![task], "C"),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert_eq!(streamed_text(&events), "understood");
+    {
+        let seen = seen.lock().unwrap();
+        let messages = &seen[0].messages;
+        let call = messages
+            .iter()
+            .find(|m| m.role == Role::Assistant)
+            .expect("the write in the history");
+        assert_eq!(call.tool_calls[0].name, "send_input_to_command");
+        assert!(call.tool_calls[0].arguments.contains("blk-9"));
+        let answer = messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("W"))
+            .expect("the write is answered");
+        assert!(answer.content.contains("rejected"), "{}", answer.content);
+        assert_eq!(messages.last().unwrap().content, "do not type that");
+    }
+
+    // The same when the history holds the call as cancelled.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let cancelled = Message {
+        id: "result-W".to_owned(),
+        task_id: "T".to_owned(),
+        message: Some(message::Message::ToolCallResult(message::ToolCallResult {
+            tool_call_id: "W".to_owned(),
+            context: None,
+            result: Some(message::tool_call_result::Result::Cancel(())),
+        })),
+        ..Default::default()
+    };
+    let task = Task {
+        id: "T".to_owned(),
+        messages: vec![history_write("W"), cancelled],
+        ..Default::default()
+    };
+    let events = post_agent(
+        &app,
+        request_with(vec![user_query("stop")], vec![task], "C"),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    let answer = seen[0]
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("W"))
+        .unwrap();
+    assert!(answer.content.contains("rejected"), "{}", answer.content);
+}
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn a_query_typed_while_a_command_runs_starts_a_turn() {
+    use warp_multi_agent_api::request::input::CliAgentUserQuery;
+    use warp_multi_agent_api::{LongRunningShellCommandSnapshot, RunningShellCommand};
+    let (app, seen) = recording(vec![provider_call(
+        "send_input_to_command",
+        r#"{"command_id":"blk-9","input":"q"}"#,
+    )]);
+    let query = user_input::Input::CliAgentUserQuery(CliAgentUserQuery {
+        user_query: Some(UserQuery {
+            query: "quit this pager".to_owned(),
+            ..Default::default()
+        }),
+        running_command: Some(RunningShellCommand {
+            command: "less README".to_owned(),
+            snapshot: Some(LongRunningShellCommandSnapshot {
+                output: "README line 1".to_owned(),
+                command_id: "blk-9".to_owned(),
+                ..Default::default()
+            }),
+        }),
+        run_shell_command_tool_call_id: String::new(),
+    });
+    let mut request = with_model(
+        request_with(vec![query], vec![], "C"),
+        "local/m",
+        &[ToolType::WriteToLongRunningShellCommand],
+    );
+    request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
+        executed_shell_commands: vec![warp_multi_agent_api::ExecutedShellCommand {
+            command: "ls".to_owned(),
+            output: "README".to_owned(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+
+    // The query is echoed as a user query with the running command attached.
+    let echoed: Vec<&message::UserQuery> = added_messages(&events)
+        .into_iter()
+        .filter_map(|m| match &m.message {
+            Some(message::Message::UserQuery(query)) => Some(query),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(echoed.len(), 1);
+    assert_eq!(echoed[0].query, "quit this pager");
+    assert!(echoed[0].context.is_some(), "the request's context stays with the query");
+
+    let seen = seen.lock().unwrap();
+    let user = seen[0].messages.last().unwrap();
+    assert_eq!(user.role, Role::User);
+    assert!(user.content.starts_with("quit this pager"), "{}", user.content);
+    assert!(user.content.contains("command_id blk-9"), "{}", user.content);
+    assert!(user.content.contains("less README"), "{}", user.content);
+    assert!(user.content.contains("README line 1"), "{}", user.content);
+    // The attached block is rendered on the same path as for a plain query.
+    assert!(user.content.contains("## Attached command blocks"), "{}", user.content);
+
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1);
+    let Some(Tool::WriteToLongRunningShellCommand(write)) = &calls[0].tool else {
+        panic!("{:?}", calls[0])
+    };
+    assert_eq!(write.command_id, "blk-9");
+    assert_eq!(write.input, b"q");
+}

@@ -28,6 +28,9 @@ tool's result in the next turn; until then, you do not know what happened.
   input.
 - `wait_for_command` waits for a command that is still running, by its
   `command_id`, and returns its output.
+- For a command that is still running: wait for it with `wait_for_command`,
+  answer its prompts with `send_input_to_command` and the same `command_id`,
+  and stop it by sending `ctrl-c` in `raw` mode.
 - `read_files` returns file contents with a line number and a bar in front of
   every line, as in `12|text`. Read large files in parts with `start_line` and
   `end_line`.

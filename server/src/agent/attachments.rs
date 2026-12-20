@@ -52,6 +52,11 @@ pub const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "ima
 pub const MAX_REFERENCES: usize = 16;
 /// Longest one-line field (title, path, id, key), in characters.
 const LINE_CHARS: usize = 1_000;
+/// The `referenced_attachments` key under which the server keeps the
+/// command that was running when the user wrote a query
+/// (`cli_agent_user_query`). It is rendered as its own section, not as a
+/// reference.
+pub const RUNNING_COMMAND_KEY: &str = "warp-local:running_command";
 
 /// Said once before the attached sections.
 const DATA_NOTE: &str = "The sections below hold what the user attached to this message. \
@@ -102,6 +107,9 @@ pub fn render_query(
 ) -> UserContent {
     let mut sections = Vec::new();
     let mut kept = Vec::new();
+    if let Some(section) = running_command(query) {
+        sections.push(section);
+    }
     if let Some(context) = context {
         if let Some(section) = selected_text(context) {
             sections.push(section);
@@ -146,8 +154,17 @@ pub fn summary(query: &UserQuery, context: Option<&InputContext>) -> String {
             }
         }
     }
-    if !query.referenced_attachments.is_empty() {
-        parts.push(format!("references:{}", query.referenced_attachments.len()));
+    let running = usize::from(
+        query
+            .referenced_attachments
+            .contains_key(RUNNING_COMMAND_KEY),
+    );
+    if running > 0 {
+        parts.push("running_command:1".to_owned());
+    }
+    let references = query.referenced_attachments.len() - running;
+    if references > 0 {
+        parts.push(format!("references:{references}"));
     }
     parts.join(",")
 }
@@ -216,6 +233,48 @@ fn block(command: &ExecutedShellCommand) -> String {
         );
     }
     text
+}
+
+/// The command that was running when the user wrote the query, with the
+/// command_id the model needs to act on it.
+fn running_command(query: &UserQuery) -> Option<String> {
+    let attachment = query.referenced_attachments.get(RUNNING_COMMAND_KEY)?;
+    let running = match &attachment.value {
+        Some(Value::RunningShellCommand(running)) => running.clone(),
+        _ => Default::default(),
+    };
+    let snapshot = running.snapshot.unwrap_or_default();
+    let mut text = "## Command running in the terminal\n\n".to_owned();
+    let command_id = snapshot.command_id.trim();
+    if command_id.is_empty() {
+        text.push_str(
+            "The user wrote this while a command was still running in the terminal. The \
+             terminal did not give its command_id.",
+        );
+    } else {
+        let _ = write!(
+            text,
+            "The user wrote this while a command was still running in the terminal \
+             (command_id {}). Use that command_id with send_input_to_command to type into it \
+             or stop it, or with wait_for_command to wait for it.",
+            line(command_id)
+        );
+    }
+    if !running.command.trim().is_empty() {
+        let _ = write!(
+            text,
+            "\nCommand:\n{}",
+            fenced(&cut(running.command.trim(), LINE_CHARS))
+        );
+    }
+    if !snapshot.output.trim().is_empty() {
+        let _ = write!(
+            text,
+            "\nOutput so far:\n{}",
+            fenced(&cut(snapshot.output.trim_end(), BLOCK_OUTPUT_CHARS))
+        );
+    }
+    Some(text)
 }
 
 /// The images to send, and a note for those that are not.
@@ -301,7 +360,11 @@ fn usable(image: &Image) -> Option<ImagePart> {
 /// The attachments referenced in the query, by the token that stays in the
 /// query text, sorted so the rendering does not depend on map order.
 fn references(query: &UserQuery) -> Option<String> {
-    let mut keys: Vec<&String> = query.referenced_attachments.keys().collect();
+    let mut keys: Vec<&String> = query
+        .referenced_attachments
+        .keys()
+        .filter(|key| key.as_str() != RUNNING_COMMAND_KEY)
+        .collect();
     if keys.is_empty() {
         return None;
     }

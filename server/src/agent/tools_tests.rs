@@ -14,13 +14,14 @@ use warp_multi_agent_api::{
     ReadShellCommandOutputResult, RunShellCommandResult, ShellCommandFinished,
 };
 
-const ALL: [&str; 6] = [
+const ALL: [&str; 7] = [
     "run_shell_command",
     "wait_for_command",
     "read_files",
     "edit_files",
     "grep",
     "find_files",
+    "send_input_to_command",
 ];
 
 fn call(name: &str, arguments: &str) -> ToolCallRequest {
@@ -58,13 +59,14 @@ fn specs_follow_supported_tools() {
 
     let all = specs(&[]);
     assert_eq!(names(&all), ALL.to_vec());
-    let required: [&[&str]; 6] = [
+    let required: [&[&str]; 7] = [
         &["command"],
         &["command_id"],
         &["files"],
         &["summary"],
         &["queries"],
         &["patterns"],
+        &["command_id", "input"],
     ];
     for (spec, required) in all.iter().zip(required) {
         assert_eq!(spec.parameters["type"], "object", "{}", spec.name);
