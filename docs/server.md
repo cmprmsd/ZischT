@@ -229,6 +229,7 @@ The protection has limits. Edit a notebook in one terminal at a time to stay cle
 - After the server restarts, or once no terminal is connected at all, notebooks that terminals were still editing count as not being edited. Two terminals editing the same one are then unprotected until one of them closes and reopens it.
 - A notebook can stay marked as being edited after its terminal is gone: when the terminal was killed or crashed while editing it, or when a new notebook's pane was closed before its first save had been answered. Its changes then reach the other terminals only when they next ask for changes (within 10 to 12 minutes) or after every terminal has disconnected, not live.
 - Some cases end the protection too early, so that a pushed change can replace an editor's text and drop up to the last 2 seconds of typing: a terminal that only views the notebook while it is trashed, moved or listed as changed, and later closes its pane; a "stop editing" request the terminal had to send twice because the first answer was lost; and closing the pane of a copy of an agent's plan document.
+- A terminal's periodic catch-up (every 10 to 12 minutes) or a reconnect can still deliver a held notebook's newer text to a second terminal that has the same notebook open for editing, which resets that editor and can lose its last couple of seconds of typing.
 
 ### Connection
 
