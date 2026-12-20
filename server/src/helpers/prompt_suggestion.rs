@@ -53,7 +53,8 @@ fn none() -> Json<Value> {
 }
 
 pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> {
-    if !enabled(&state) {
+    // Sent after every command, unasked: only with `[helpers] automatic`.
+    if !enabled(&state) || !state.config.helpers.automatic {
         return none();
     }
     let Ok(body) = serde_json::from_slice::<Body>(&body) else {
@@ -67,7 +68,7 @@ pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> 
         .context_messages
         .last()
         .and_then(|message| serde_json::from_str::<Block>(message).ok())
-        .filter(|block| !block.command.trim().is_empty())
+        .filter(|block| !super::not_a_user_command(&block.command))
     else {
         return none();
     };
@@ -89,7 +90,7 @@ pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> 
     if is_none_answer(&query) {
         return none();
     }
-    if query.contains('\n') || query.chars().any(char::is_control) || query.chars().count() > QUERY_CHARS {
+    if query.chars().any(super::is_unsafe) || query.chars().count() > QUERY_CHARS {
         dropped(KIND, "not_one_line");
         return none();
     }

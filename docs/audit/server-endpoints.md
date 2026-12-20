@@ -92,11 +92,11 @@ provider, helpers on). All carried the token; the server now answers each
 
 | Request | When the terminal sends it | Answer | Model requests |
 |---|---|---|---|
-| `POST /ai/generate_input_suggestions` | after every command run in the terminal (not in an agent conversation), input empty | next command as `most_likely_action` (ghost text) | one per command |
-| `POST /ai/generate_am_query_suggestions` | after every such command, success or failure | a `simple` prompt suggestion (banner) | one per failed command only |
+| `POST /ai/generate_input_suggestions` | after every command run in the terminal (not in an agent conversation), input empty | next command as `most_likely_action` (ghost text) | one per command, only with `[helpers] automatic = true` (default off) |
+| `POST /ai/generate_am_query_suggestions` | after every such command, success or failure | a `simple` prompt suggestion (banner) | one per failed command only, only with `[helpers] automatic = true` |
 | `POST /graphql/v2` `GenerateCommands` | `# <description>` in the input, after a 50 ms pause in typing | up to three commands for command search | one per request |
 | `POST /graphql/v2` `GenerateMetadataForCommand` | "autofill" in the Drive workflow editor | title, description, parameterised command | one per click |
-| `POST /ai/generate_code_review_content` | commit dialog opened; PR created with AI text | commit message, PR title, PR description | one per output |
+| `POST /ai/generate_code_review_content` | commit dialog opened; PR created with AI text | commit message, PR title, PR description | one per output; PR title and description only with `[helpers] pr_text = true` (default off: `{"content":""}`, the terminal uses `gh pr create --fill`) |
 | `POST /api/v1/agent/conversations/{id}/rename` | `/rename-conversation`, conversation list | the title echoed | none |
 | (in the first agent turn's stream) | first answer of a conversation | `update_task_description` with a generated title | one per conversation |
 

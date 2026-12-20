@@ -41,6 +41,9 @@ The expectations file is a JSON object; every key is optional:
                        (the mock's <log>-helpers.jsonl)
   "helper_user_contains": {kind: [text...]}, each text in the user message
                        of some helper request of that kind
+  "helper_user_not_contains": {kind: [text...]}, no helper request of that
+                       kind has the text in its user message
+  "helper_requests":   {kind: n}, exactly n helper requests of that kind
 
 Always checked: the mock rejected no request (a conversation a strict
 provider would refuse; the mock logs such a request with "rejected").
@@ -171,6 +174,14 @@ def main():
     for kind, count in expect.get("helper_requests_min", {}).items():
         actual = sum(1 for request in helper_requests if request.get("kind") == kind)
         check(actual >= count, f"mock received at least {count} {kind} helper request(s) (found {actual})")
+    for kind, count in expect.get("helper_requests", {}).items():
+        actual = sum(1 for request in helper_requests if request.get("kind") == kind)
+        check(actual == count, f"mock received exactly {count} {kind} helper request(s) (found {actual})")
+    for kind, texts in expect.get("helper_user_not_contains", {}).items():
+        contents = [request.get("user_content") or "" for request in helper_requests if request.get("kind") == kind]
+        for text in texts:
+            check(all(text not in content for content in contents),
+                  f"no {kind} helper request's user message contains {text!r}")
     for kind, texts in expect.get("helper_user_contains", {}).items():
         contents = [request.get("user_content") or "" for request in helper_requests if request.get("kind") == kind]
         for text in texts:

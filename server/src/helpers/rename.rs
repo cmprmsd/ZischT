@@ -27,7 +27,10 @@ pub async fn handler(body: Bytes) -> Response {
         return StatusCode::BAD_REQUEST.into_response();
     };
     match title(&body.title) {
-        Some(title) => Json(json!({"title": title})).into_response(),
+        Some(title) => {
+            tracing::info!("conversation_renamed title_chars={}", title.chars().count());
+            Json(json!({"title": title})).into_response()
+        }
         None => {
             tracing::warn!("rename_refused reason=empty_or_too_long");
             StatusCode::BAD_REQUEST.into_response()
@@ -39,7 +42,10 @@ pub async fn handler(body: Bytes) -> Response {
 /// when there is none or it is longer than [`TITLE_CHARS`] characters.
 fn title(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let line: String = line.chars().filter(|c| !c.is_control()).collect();
+    let line: String = line
+        .chars()
+        .filter(|c| !c.is_control() && !super::is_hidden_format(*c))
+        .collect();
     let line = line.trim();
     (!line.is_empty() && line.chars().count() <= TITLE_CHARS).then(|| line.to_owned())
 }

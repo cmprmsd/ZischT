@@ -24,7 +24,9 @@ const MAX_TOKENS: u32 = 30;
 /// A title for the conversation of `query` and the start of its `answer`,
 /// if the helper gives a valid one within [`WAIT`].
 pub async fn within(state: &AppState, query: &str, answer: &str) -> Option<String> {
-    if !super::enabled(state) || query.trim().is_empty() {
+    // An empty answer is a first turn that ended in a tool call: the
+    // terminal acts on it after `finished`, which is not held for a title.
+    if !super::enabled(state) || query.trim().is_empty() || answer.trim().is_empty() {
         return None;
     }
     let user = format!(

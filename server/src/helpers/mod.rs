@@ -203,10 +203,60 @@ fn breaks_a_line(c: char) -> bool {
     c.is_control() || c == '\u{2028}' || c == '\u{2029}'
 }
 
+/// An invisible formatting character: bidirectional controls and isolates,
+/// zero-width characters, the soft hyphen, the byte order mark and the tag
+/// block, which make text display differently from what it is (a command
+/// shown as ghost text could read otherwise than what runs). The Unicode
+/// format characters (category Cf) a model could plausibly produce, by range.
+pub(crate) fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// A character a one-line answer that may be run or sent must not hold: a
+/// control character, a line separator or a hidden format character.
+pub(crate) fn is_unsafe(c: char) -> bool {
+    breaks_a_line(c) || is_hidden_format(c)
+}
+
+/// Names only the terminal's own startup scripts use, in
+/// `app/assets/bundled/bootstrap/`: bash (`bash.sh`), zsh (`zsh.sh`) and
+/// the `*_init_shell` lines. The terminal pastes these into the shell and
+/// sends the resulting block as a "command" among the last ones.
+const SETUP_MARKERS: [&str; 5] = [
+    "BASH_PREEXEC_IN_ETC_BASHRC",
+    "WARP_BOOTSTRAP_VAR",
+    "WARP_SESSION_ID",
+    "_warpSessionId",
+    "__bp_imported",
+];
+
+/// A block that is not a command the user ran: empty, or one of the
+/// terminal's startup scripts.
+pub(crate) fn not_a_user_command(command: &str) -> bool {
+    command.trim().is_empty() || SETUP_MARKERS.iter().any(|marker| command.contains(marker))
+}
+
+/// `text` without hidden format characters (for titles and prose).
+pub(crate) fn without_hidden(text: &str) -> String {
+    text.chars().filter(|c| !is_hidden_format(*c)).collect()
+}
+
 /// `text` on one line: every control character a space, cut to `limit`
 /// characters (without a marker: for short display fields).
 pub(crate) fn one_line(text: &str, limit: usize) -> String {
-    text.chars()
+    without_hidden(text)
+        .chars()
         .map(|c| if breaks_a_line(c) { ' ' } else { c })
         .take(limit)
         .collect::<String>()
@@ -218,7 +268,7 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
 /// for multi-line answers (commit messages, PR descriptions).
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|c| (!c.is_control() || *c == '\n' || *c == '\t') && !is_hidden_format(*c))
         .collect()
 }
 
@@ -258,7 +308,7 @@ pub(crate) fn command(text: &str) -> Option<String> {
     let text = unwrap_answer(text);
     let text = text.strip_prefix("$ ").unwrap_or(&text).trim();
     if is_none_answer(text)
-        || text.chars().any(breaks_a_line)
+        || text.chars().any(is_unsafe)
         || text.chars().count() > COMMAND_CHARS
         || text.starts_with('{')
     {
@@ -280,7 +330,10 @@ pub(crate) fn title_line(text: &str, limit: usize) -> Option<String> {
     };
     let line = unwrap_answer(line.trim_end_matches('.').trim());
     let line = line.trim_end_matches('.').trim();
-    let line: String = line.chars().map(|c| if breaks_a_line(c) { ' ' } else { c }).collect();
+    let line: String = without_hidden(line)
+        .chars()
+        .map(|c| if breaks_a_line(c) { ' ' } else { c })
+        .collect();
     let line = line.trim();
     if is_none_answer(line) || line.chars().count() > limit {
         return None;

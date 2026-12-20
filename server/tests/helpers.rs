@@ -125,8 +125,11 @@ fn app_with(provider: Arc<dyn Provider>, helpers: &str, token: Option<&str>) -> 
     })
 }
 
+/// Every helper on: the automatic ones and PR text too (both off by default).
+const ALL_ON: &str = "[helpers]\nautomatic = true\npr_text = true\n";
+
 fn app(provider: Arc<dyn Provider>) -> Router {
-    app_with(provider, "", None)
+    app_with(provider, ALL_ON, None)
 }
 
 async fn post(app: &Router, uri: &str, auth: Option<&str>, body: &Value) -> (StatusCode, Value) {
@@ -534,6 +537,10 @@ async fn a_command_suggestion_with_a_newline_or_over_200_characters_is_dropped()
         ("echo \u{1b}[2J".to_owned(), ""),
         (long, ""),
         ("{\"command\": \"ls\"}".to_owned(), ""),
+        // Shown as ghost text, it would read differently from what runs.
+        ("ls \u{202E}txt.exe".to_owned(), ""),
+        ("rm\u{200B} -rf x".to_owned(), ""),
+        ("\u{FEFF}ls".to_owned(), ""),
         (fits.clone(), fits.as_str()),
         ("`ls -la`".to_owned(), "ls -la"),
         ("$ ls -la".to_owned(), "ls -la"),
@@ -815,7 +822,7 @@ async fn a_helper_that_times_out_answers_neutrally() {
 #[tokio::test]
 async fn the_helper_model_is_used() {
     let (provider, seen) = answering(&["ls"]);
-    let app = app_with(provider, "[helpers]\nmodel = \"local/small\"\n", None);
+    let app = app_with(provider, "[helpers]\nmodel = \"local/small\"\nautomatic = true\n", None);
     post(&app, NEXT_COMMAND, None, &next_command_body(&[("ls", "a", 0)])).await;
     assert_eq!(seen.lock().unwrap()[0].model, "small");
 }
@@ -829,4 +836,232 @@ async fn a_body_the_helper_cannot_read_gets_the_neutral_answer() {
     let (status, answer) = post(&app, CODE_REVIEW, None, &json!({"output_type": "poem", "diff": "+a"})).await;
     assert_eq!((status, answer), (StatusCode::OK, parse(NEUTRAL_CODE_REVIEW)));
     assert!(seen.lock().unwrap().is_empty());
+}
+
+// ---- Hidden format characters ----
+
+/// Characters that make text display differently from what it is: the soft
+/// hyphen, Arabic letter mark, Mongolian vowel separator, zero-width
+/// characters and directional marks, line and paragraph separators,
+/// directional embeddings and overrides, word joiner and isolates, the byte
+/// order mark, and the tag block.
+const HIDDEN: [char; 21] = [
+    '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}',
+    '\u{2028}', '\u{2029}', '\u{202A}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2066}', '\u{2067}',
+    '\u{2069}', '\u{FEFF}', '\u{E0001}', '\u{E0041}', '\u{E007F}',
+];
+
+#[tokio::test]
+async fn hidden_format_characters_are_refused_in_commands_and_removed_from_text() {
+    for c in HIDDEN {
+        let name = format!("U+{:04X}", c as u32);
+        let hidden = format!("ls {c}-la");
+        // Next command: dropped.
+        let (provider, _) = answering(&[hidden.as_str()]);
+        let (_, answer) = post(&app(provider), NEXT_COMMAND, None, &next_command_body(&[("ls", "a", 0)])).await;
+        assert_eq!(answer, parse(NEUTRAL_NEXT_COMMAND), "{name}");
+        // Prompt suggestion: dropped.
+        let query = format!("Fix {c}the build");
+        let (provider, _) = answering(&[query.as_str()]);
+        let (_, answer) = post(&app(provider), PROMPT_SUGGESTION, None, &prompt_suggestion_body("make", "error", 2)).await;
+        assert_eq!(answer, parse(NEUTRAL_PROMPT_SUGGESTION), "{name}");
+        // `#` search: that command is left out.
+        let commands = json!([{"command": hidden, "description": "a"}, {"command": "ls", "description": "b"}]).to_string();
+        let (provider, _) = answering(&[commands.as_str()]);
+        let (_, body) = post(&app(provider), GENERATE_COMMANDS, None, &graphql_body("GenerateCommands", json!({"prompt": "x"}))).await;
+        assert_eq!(
+            body["data"]["generateCommands"]["status"]["commands"],
+            json!([{"command": "ls", "description": "b", "parameters": []}]),
+            "{name}"
+        );
+        // Workflow autofill: a parameterised command or a value holding one
+        // is not used; the command stays as it was.
+        for (parameterized, value) in [(format!("ls {c}{{{{dir}}}}"), "x".to_owned()), ("ls {{dir}}".to_owned(), format!("{c}x"))] {
+            let metadata = json!({"title": "T", "description": "D", "parameterized_command": parameterized,
+                "parameters": [{"name": "dir", "description": "d", "value": value}]})
+            .to_string();
+            let (provider, _) = answering(&[metadata.as_str()]);
+            let command = format!("ls {c}x");
+            let body = graphql_body("GenerateMetadataForCommand", json!({"command": command}));
+            let (_, body) = post(&app(provider), WORKFLOW_METADATA, None, &body).await;
+            let status = &body["data"]["generateMetadataForCommand"]["status"];
+            assert_eq!(status["parameters"], json!([]), "{name}");
+        }
+        // Commit message, PR title and description, conversation title:
+        // the characters are removed.
+        let text = format!("Fix{c} the build");
+        let (provider, _) = answering(&[text.as_str()]);
+        let app = app(provider);
+        for output in ["commit_message", "pr_title", "pr_description"] {
+            let (_, body) = post(&app, CODE_REVIEW, None, &code_review_body(output, "+a")).await;
+            assert_eq!(body, json!({"content": "Fix the build"}), "{name} {output}");
+        }
+        let (provider, _) = answering(&["An answer.", text.as_str()]);
+        let events = post_agent(&app_with(provider, "", None), first_request("q")).await;
+        assert_eq!(titles(&events), vec!["Fix the build".to_owned()], "{name}");
+    }
+}
+
+// ---- Settings: automatic helpers, PR text ----
+
+#[tokio::test]
+async fn automatic_helpers_are_off_by_default_and_call_no_provider() {
+    let (logs, _guard) = capture(tracing::Level::TRACE);
+    let commands = r#"[{"command": "git status", "description": "d"}]"#;
+    let (provider, seen) = answering(&[commands, "{}", "Commit text", "An answer.", "A title"]);
+    let app = app_with(provider, "", None);
+    let (status, answer) = post(&app, NEXT_COMMAND, None, &next_command_body(&[("ls", "a", 0)])).await;
+    assert_eq!((status, answer), (StatusCode::OK, parse(NEUTRAL_NEXT_COMMAND)));
+    let (status, answer) = post(&app, PROMPT_SUGGESTION, None, &prompt_suggestion_body("make", "error", 2)).await;
+    assert_eq!((status, answer), (StatusCode::OK, parse(NEUTRAL_PROMPT_SUGGESTION)));
+    assert!(seen.lock().unwrap().is_empty());
+    let lines = logs.lines();
+    assert!(!lines.iter().any(|l| l.contains("next_command") || l.contains("prompt_suggestion")), "{lines:#?}");
+    // The helpers the user asks for still work.
+    let (_, body) = post(&app, GENERATE_COMMANDS, None, &graphql_body("GenerateCommands", json!({"prompt": "x"}))).await;
+    assert_eq!(body["data"]["generateCommands"]["status"]["commands"][0]["command"], "git status");
+    let (_, body) = post(&app, WORKFLOW_METADATA, None, &graphql_body("GenerateMetadataForCommand", json!({"command": "ls"}))).await;
+    assert_eq!(body["data"]["generateMetadataForCommand"]["status"]["parameterizedCommand"], "ls");
+    let (_, body) = post(&app, CODE_REVIEW, None, &code_review_body("commit_message", "+a")).await;
+    assert_eq!(body, json!({"content": "Commit text"}));
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    let (status, _) = post(&app, "/api/v1/agent/conversations/c/rename", None, &json!({"title": "t"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let events = post_agent(&app, first_request("q")).await;
+    assert_eq!(titles(&events), vec!["A title".to_owned()], "the title helper too");
+}
+
+#[tokio::test]
+async fn automatic_helpers_can_be_enabled() {
+    let (provider, seen) = answering(&["git status", "Fix the build"]);
+    let app = app_with(provider, "[helpers]\nautomatic = true\n", None);
+    let (_, answer) = post(&app, NEXT_COMMAND, None, &next_command_body(&[("ls", "a", 0)])).await;
+    assert_eq!(answer["most_likely_action"], "git status");
+    let (_, answer) = post(&app, PROMPT_SUGGESTION, None, &prompt_suggestion_body("make", "error", 2)).await;
+    assert_eq!(answer["suggestion"]["simple"]["query"], "Fix the build");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn pr_text_is_off_by_default_and_calls_no_provider() {
+    let (logs, _guard) = capture(tracing::Level::TRACE);
+    let (provider, seen) = answering(&["Add a feature"]);
+    let app = app_with(provider, "", None);
+    for output in ["pr_title", "pr_description"] {
+        let (status, body) = post(&app, CODE_REVIEW, None, &code_review_body(output, "+a")).await;
+        assert_eq!((status, body), (StatusCode::OK, parse(NEUTRAL_CODE_REVIEW)), "{output}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    let lines = logs.lines();
+    assert!(!lines.iter().any(|l| l.contains("pr_title") || l.contains("pr_description")), "{lines:#?}");
+}
+
+#[tokio::test]
+async fn commit_messages_still_work_with_pr_text_off() {
+    let (provider, seen) = answering(&["Add a feature"]);
+    let app = app_with(provider, "[helpers]\npr_text = false\n", None);
+    let (status, body) = post(&app, CODE_REVIEW, None, &code_review_body("commit_message", "+a")).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"content": "Add a feature"})));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn pr_text_can_be_enabled() {
+    let (provider, seen) = answering(&["Add a feature", "It adds a feature."]);
+    let app = app_with(provider, "[helpers]\npr_text = true\n", None);
+    let (_, body) = post(&app, CODE_REVIEW, None, &code_review_body("pr_title", "+a")).await;
+    assert_eq!(body, json!({"content": "Add a feature"}));
+    let (_, body) = post(&app, CODE_REVIEW, None, &code_review_body("pr_description", "+a")).await;
+    assert_eq!(body, json!({"content": "It adds a feature."}));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+// ---- Next command material: only the user's commands ----
+
+#[tokio::test]
+async fn empty_and_terminal_startup_blocks_are_not_sent() {
+    let (provider, seen) = answering(&["ls"]);
+    let app = app(provider);
+    let bootstrap = " if [[ $bash_preexec_imported == \"defined\" || $__bp_imported == \"defined\" ]]; then >  BASH_PREEXEC_IN_ETC_BASHRC=1 >  fi";
+    let blocks = [(bootstrap, "", 0), ("", "", 0), ("  ", "", 0), ("echo user-command", "user-command", 0)];
+    post(&app, NEXT_COMMAND, None, &next_command_body(&blocks)).await;
+    let user = user_of(&seen.lock().unwrap()[0]).to_owned();
+    assert!(user.contains("echo user-command"), "{user}");
+    assert!(!user.contains("bash_preexec") && !user.contains("BASH_PREEXEC"), "{user}");
+    assert_eq!(user.matches("$ ").count(), 1, "one block: {user}");
+    // Only startup or empty blocks: no model call at all.
+    let zsh = " read -r -d '' WARP_BOOTSTRAP_VAR << 'EOM'; eval \"$WARP_BOOTSTRAP_VAR\"";
+    let (status, answer) = post(&app, NEXT_COMMAND, None, &next_command_body(&[(zsh, "", 0), ("", "", 0)])).await;
+    assert_eq!((status, answer), (StatusCode::OK, parse(NEUTRAL_NEXT_COMMAND)));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+// ---- Title: not waited for after a tool call; its place in the stream ----
+
+#[tokio::test(start_paused = true)]
+async fn no_title_call_when_the_first_turn_has_no_answer_text() {
+    use warp_local_server::provider::ToolCallRequest;
+    struct ToolCallThenHang(Seen);
+    #[async_trait::async_trait]
+    impl Provider for ToolCallThenHang {
+        async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
+            let mut seen = self.0.lock().unwrap();
+            seen.push(request);
+            if seen.len() == 1 {
+                let call = ToolCallRequest {
+                    id: "call_1".into(),
+                    name: "run_shell_command".into(),
+                    arguments: r#"{"command": "ls"}"#.into(),
+                };
+                Ok(futures::stream::iter(vec![Ok(ProviderEvent::ToolCall(call))]).boxed())
+            } else {
+                Ok(futures::stream::pending().boxed())
+            }
+        }
+    }
+    let seen = Seen::default();
+    let app = app(Arc::new(ToolCallThenHang(Arc::clone(&seen))));
+    let start = tokio::time::Instant::now();
+    let events = post_agent(&app, first_request("List my files\nplease")).await;
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert_eq!(titles(&events), vec!["List my files".to_owned()]);
+    assert!(is_finished(events.last().unwrap()));
+    assert_eq!(seen.lock().unwrap().len(), 1, "no title call");
+}
+
+#[tokio::test]
+async fn the_title_comes_before_the_usage_and_finished() {
+    struct AnswerWithUsage(Seen);
+    #[async_trait::async_trait]
+    impl Provider for AnswerWithUsage {
+        async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
+            let mut seen = self.0.lock().unwrap();
+            seen.push(request);
+            let events = if seen.len() == 1 {
+                vec![
+                    Ok(ProviderEvent::TextDelta("An answer.".into())),
+                    Ok(ProviderEvent::Usage { prompt_tokens: 1_000, completion_tokens: 20 }),
+                ]
+            } else {
+                vec![Ok(ProviderEvent::TextDelta("A generated title".into()))]
+            };
+            Ok(futures::stream::iter(events).boxed())
+        }
+    }
+    let seen = Seen::default();
+    let app = app(Arc::new(AnswerWithUsage(Arc::clone(&seen))));
+    let events = post_agent(&app, first_request("q")).await;
+    let position = |wanted: fn(&Action) -> bool| {
+        events.iter().position(|event| match &event.r#type {
+            Some(EventType::ClientActions(batch)) => {
+                batch.actions.iter().any(|a| a.action.as_ref().is_some_and(wanted))
+            }
+            _ => false,
+        })
+    };
+    let title = position(|a| matches!(a, Action::UpdateTaskDescription(u) if u.description == "A generated title"))
+        .expect("the generated title");
+    let usage = position(|a| matches!(a, Action::UpdateTaskServerData(_))).expect("the usage");
+    let finished = events.iter().position(is_finished).expect("finished");
+    assert!(title < usage && usage < finished, "title {title}, usage {usage}, finished {finished}");
 }

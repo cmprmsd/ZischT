@@ -1,0 +1,12 @@
+{
+  "server_log_counts": {
+    "helper_answered": 0,
+    "helper_failed": 0,
+    "kind=next_command": 0,
+    "kind=prompt_suggestion": 0,
+    "unhandled .*(generate_input_suggestions|generate_am_query_suggestions)": 0,
+    "helper-default": 0, "nonexistent-default-dir": 0
+  },
+  "requests": 0,
+  "helper_requests": {"next_command": 0, "prompt_suggestion": 0}
+}

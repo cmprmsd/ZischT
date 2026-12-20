@@ -132,6 +132,15 @@ pub struct HelpersConfig {
     /// The model the helpers use, "<provider>/<model>" (default:
     /// `default_model`).
     pub model: Option<String>,
+    /// The helpers the terminal calls without the user asking, after every
+    /// command run: next command and prompt suggestion (default false).
+    /// They send the last commands and the ends of their output.
+    #[serde(default)]
+    pub automatic: bool,
+    /// Pull request title and description (default false): the terminal
+    /// publishes them with `gh pr create` without showing them first.
+    #[serde(default)]
+    pub pr_text: bool,
 }
 
 fn default_helpers_enabled() -> bool {
@@ -143,6 +152,8 @@ impl Default for HelpersConfig {
         HelpersConfig {
             enabled: default_helpers_enabled(),
             model: None,
+            automatic: false,
+            pr_text: false,
         }
     }
 }

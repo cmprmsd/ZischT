@@ -99,6 +99,10 @@ fn parameters(command: &str, answer: &Value) -> Option<(String, Vec<Value>)> {
         .as_str()
         .or_else(|| answer["parameterizedCommand"].as_str())?
         .trim();
+    // What the editor would show must be what it holds.
+    if parameterized.chars().any(|c| super::is_hidden_format(c) || (c.is_control() && c != '\n' && c != '\t')) {
+        return None;
+    }
     let items = match &answer["parameters"] {
         Value::Array(items) => items.as_slice(),
         Value::Null => &[],
@@ -118,7 +122,11 @@ fn parameters(command: &str, answer: &Value) -> Option<(String, Vec<Value>)> {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             && !names.contains(&name);
         let placeholder = format!("{{{{{name}}}}}");
-        if !valid || !parameterized.contains(&placeholder) || value.contains("{{") {
+        if !valid
+            || !parameterized.contains(&placeholder)
+            || value.contains("{{")
+            || value.chars().any(super::is_hidden_format)
+        {
             return None;
         }
         names.push(name);

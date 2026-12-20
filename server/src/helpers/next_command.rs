@@ -78,7 +78,8 @@ fn answer(command: &str) -> Json<Value> {
 }
 
 pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> {
-    if !enabled(&state) {
+    // Sent after every command, unasked: only with `[helpers] automatic`.
+    if !enabled(&state) || !state.config.helpers.automatic {
         return answer("");
     }
     let Ok(body) = serde_json::from_slice::<Body>(&body) else {
@@ -114,7 +115,8 @@ fn user_message(body: &Body) -> Option<String> {
     let blocks: Vec<Block> = body
         .context_messages
         .iter()
-        .filter_map(|message| serde_json::from_str(message).ok())
+        .filter_map(|message| serde_json::from_str::<Block>(message).ok())
+        .filter(|block| !super::not_a_user_command(&block.input))
         .collect();
     let newest = &blocks[blocks.len().saturating_sub(BLOCKS)..];
     if newest.is_empty() {

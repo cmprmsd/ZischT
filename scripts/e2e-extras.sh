@@ -171,7 +171,15 @@
 #             from the model, logged no helper_failed, no unhandled helper
 #             route and none of the commands, prompts, answers or titles; the
 #             mock got one agent request, and each helper request kind with
-#             its material (fenced, with the do-not-follow note).
+#             its material (fenced, with the do-not-follow note) and none
+#             holding the terminal's startup script; the rename was logged
+#             (`conversation_renamed`, its length only). Runs with
+#             `[helpers] automatic = true`.
+#   helpers-default  the default helper settings (automatic off): runs `echo
+#             helper-default-1` and a failing `ls` (helpers-default-1/2,
+#             no ghost text or banner expected). Pass: the mock got no
+#             next-command or prompt-suggestion request and the server
+#             logged no helper line.
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras),
 # which each phase clears first.
 # Exit 0 only if every phase passed.
@@ -179,7 +187,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact helpers)
+all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact helpers helpers-default)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -189,6 +197,14 @@ drive_config() {
     mkdir -p "$dir"
     rm -f "$dir/drive.sqlite" "$dir/drive.sqlite-wal" "$dir/drive.sqlite-shm"
     { cat "$fixtures/mock.toml"; printf '\n[drive]\ndatabase = "%s"\n' "$dir/drive.sqlite"; } >"$dir/server.toml"
+    echo "$dir/server.toml"
+}
+
+# helpers_config <dir>: mock.toml with the automatic helpers on; prints its path.
+helpers_config() {
+    local dir="$1"
+    mkdir -p "$dir"
+    { cat "$fixtures/mock.toml"; printf '\n[helpers]\nautomatic = true\n'; } >"$dir/server.toml"
     echo "$dir/server.toml"
 }
 
@@ -236,7 +252,7 @@ plan_drive() {
 
 run() {
     local phase="$1"
-    local config="$fixtures/mock.toml"
+    local config="$fixtures/mock.toml" script="$phase"
     local -a ui
     # Nothing of an earlier run may pass for this one's output.
     [[ -n "$phase" ]] && rm -rf "${base:?}/$phase"
@@ -292,11 +308,18 @@ run() {
                 UI_ASK_KEYS="${UI_ASK_KEYS:-$keys}" UI_ASK_FOLLOW_UP="$follow_up")
             ;;
         compact) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-compact.sh") ;;
-        helpers) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers.sh") ;;
+        helpers)
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers.sh")
+            config="$(helpers_config "$base/$phase")"
+            ;;
+        helpers-default)
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers-default.sh")
+            script=helpers
+            ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac
     echo "=== phase $phase"
-    env "${ui[@]}" WARP_OUT="$base/$phase" MOCKLLM_SCRIPT="$fixtures/$phase.script.json" \
+    env "${ui[@]}" WARP_OUT="$base/$phase" MOCKLLM_SCRIPT="$fixtures/$script.script.json" \
         E2E_EXPECT="$fixtures/$phase.expect.json" \
         "$root/scripts/e2e-agent.sh" "$config" || return 1
     if [[ "$phase" == mcp ]]; then

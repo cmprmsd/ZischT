@@ -31,12 +31,20 @@ default_model = "melious/model-one"
 
 # The one-shot helpers: next-command ghost text, a prompt suggestion after a
 # failed command, `#` command search, workflow autofill, commit and pull
-# request text, conversation titles. Each makes one short model request; the
-# next-command one fires after every command you run. enabled = false turns
-# them all off; model (default: default_model) names a "<provider>/<model id>"
-# to use for them, ideally a small fast one.
+# request text, conversation titles. Each makes one short model request to the
+# provider; docs/server.md lists what each one sends.
+# enabled = false turns them all off. model (default: default_model) names a
+# "<provider>/<model id>" to use for them, ideally a small fast one.
+# automatic = true turns on the two that fire by themselves after every command
+# you run (next command, prompt suggestion): they send your last 5 commands and
+# the last 2 000 characters of their output. Off by default.
+# pr_text = true lets the model write pull request titles and descriptions,
+# which the terminal publishes with `gh pr create` without showing them to you.
+# Off by default (the terminal then uses `gh pr create --fill`).
 # [helpers]
 # enabled = true
+# automatic = false
+# pr_text = false
 # model = "melious/model-two"
 
 [[providers]]

@@ -5,7 +5,8 @@
     "helper_answered kind=commands ",
     "agent_request .*inputs=user_query( |$)",
     "helper_answered kind=title ",
-    "agent_finished .*reason=done .*tool_calls=-( |$)"
+    "agent_finished .*reason=done .*tool_calls=-( |$)",
+    "conversation_renamed title_chars=14( |$)"
   ],
   "server_log_counts": {
     "helper_failed": 0,
@@ -23,5 +24,8 @@
     "prompt_suggestion": ["ls /nonexistent-helper-dir", "exit code"],
     "commands": ["list files"],
     "title": ["name this chat", "naming things"]
+  },
+  "helper_user_not_contains": {
+    "next_command": ["BASH_PREEXEC_IN_ETC_BASHRC", "bash_preexec_imported", "$  (exit code"]
   }
 }

@@ -48,3 +48,19 @@ fn json_is_found_in_the_answer() {
     assert_eq!(json_answer("Here you go: [{\"a\": 1}] Enjoy."), Some(serde_json::json!([{"a": 1}])));
     assert_eq!(json_answer("no json"), None);
 }
+
+#[test]
+fn hidden_format_characters_are_recognised_and_ordinary_text_is_not() {
+    for c in [
+        '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}',
+        '\u{202E}', '\u{2060}', '\u{2066}', '\u{2069}', '\u{206F}', '\u{FEFF}', '\u{FFF9}', '\u{E0000}',
+        '\u{E007F}',
+    ] {
+        assert!(is_hidden_format(c), "U+{:04X}", c as u32);
+    }
+    for c in ['a', 'é', ' ', '-', '\u{2010}', '\u{2030}', '\u{20AC}', '\u{1F600}', '\u{E0080}', 'ש'] {
+        assert!(!is_hidden_format(c), "U+{:04X}", c as u32);
+    }
+    assert_eq!(command("ls \u{202E}-la"), None);
+    assert_eq!(title_line("Fix\u{200B} the build", 60).as_deref(), Some("Fix the build"));
+}

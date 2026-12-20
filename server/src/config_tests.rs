@@ -288,6 +288,11 @@ fn helpers_are_on_with_the_default_model_unless_configured() {
     let (provider, model) = config.helper_model();
     assert_eq!((provider.name.as_str(), model.id.as_str()), ("melious", "glm-5.3"));
 
+    assert!(!config.helpers.automatic && !config.helpers.pr_text);
+    let on = format!("{MINIMAL}\n[helpers]\nautomatic = true\npr_text = true\n");
+    let on = Config::from_toml(&on).unwrap();
+    assert!(on.helpers.automatic && on.helpers.pr_text);
+
     let off = format!("{MINIMAL}\n[helpers]\nenabled = false\n");
     assert!(!Config::from_toml(&off).unwrap().helpers.enabled);
 

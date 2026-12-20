@@ -166,24 +166,33 @@ Restart the service once after adding `prompts_dir`. After that, the file is rea
 
 ## One-shot helpers
 
-Besides agent conversations, the terminal asks the server for small things, and the server answers each with one short request to a model:
+Besides agent conversations, the terminal asks the server for small things, and the server answers each with one short request to the configured provider. This is what each one sends to the provider (everything below leaves your machine when the provider is not local):
 
-- **Next command**: after every command you run in the terminal (not in an agent conversation), the predicted next command appears as grey text in the empty input; the right-arrow key takes it into the input, and nothing runs until you press Enter.
-- **Prompt suggestion**: after a command fails, a banner under it offers a prompt for the agent; it is sent only when you click it or press its keys. The terminal asks after successful commands too, but the server only asks the model about failed ones.
-- **`#` command search**: typing `#` and a description in the input lists up to three generated commands; choosing one puts it in the input.
-- **Workflow autofill** in the Warp Drive workflow editor, **commit messages and pull request text** in the code review dialogs, and the **title** of a new agent conversation (from your first message and the start of the answer; the turn waits for it at most 2 seconds, otherwise the first line of your message stays the title).
+| Helper | When it fires | What is sent to the provider | What the terminal does with the answer | Setting (default) |
+|---|---|---|---|---|
+| Next command | By itself, after **every** command you run in the terminal (not in an agent conversation) | Your shell and OS, and your last 5 commands: each command line (up to 1 000 characters), its exit code and the last 2 000 characters of its output. Empty blocks and the terminal's own startup script are left out. | Shows the predicted next command as grey text in the empty input; the right-arrow key takes it into the input, and nothing runs until you press Enter. | `automatic` (off) |
+| Prompt suggestion | By itself, after every command; the server only asks the model about **failed** ones | The failed command line (up to 1 000 characters), its exit code and the last 2 000 characters of its output | Shows a banner under the command offering a prompt for the agent; the prompt is sent only when you click it or press its keys. | `automatic` (off) |
+| `#` command search | While you type `#` and a description in the input, whenever the typing pauses for 50 ms (slow typing makes several requests; the earlier ones are cancelled) | What you typed after `#` (up to 2 000 characters) | Lists up to three commands; choosing one puts it in the input. | `enabled` (on) |
+| Workflow autofill | When you click **Autofill** in the Warp Drive workflow editor | The workflow's command (up to 4 000 characters) | Fills in the title, description and parameters for you to edit and save. | `enabled` (on) |
+| Commit message | When the code review commit dialog opens (the terminal's own "generate git operations with AI" setting must be on) | The diff (its first 24 000 characters), the branch name and up to 20 of the branch's commit messages | Puts the message in the dialog's editor, where you can change it before committing. | `enabled` (on) |
+| Pull request title and description | When you choose "Create PR" in the code review dialog (same terminal setting) | The same as for the commit message | **Not shown to you**: the terminal publishes them directly with `gh pr create --title … --body …`. When the server answers nothing, the terminal uses `gh pr create --fill` (title and body from your commits). | `pr_text` (off) |
+| Conversation title | After the first answer of a new agent conversation that ends in text | Your first message and the start of the answer (up to 2 000 characters each) | Names the conversation; the turn waits for it at most 2 seconds, otherwise the first line of your message stays the title. | `enabled` (on) |
 
 Renaming a conversation is answered without a model.
 
-With a paid provider, mind the ones that fire by themselves: the next-command suggestion makes one model request per command you run, plus one for each failed command; in a measured minute of six commands, two of them failing, that was 8 requests. Nothing is sent while the terminal is idle. `#` search asks whenever the typing pauses for 50 ms, so slow typing makes several requests (the earlier ones are cancelled). At most two helper requests run at once; another one gets no suggestion rather than waiting.
+The terminal's own setting for AI-generated git text (`git_operations_autogen_enabled`) turns commit and pull request text on or off together; the server's `pr_text` lets you keep commit messages and still never have a model write text that is published without you seeing it.
+
+The automatic helpers are off by default because they send your recent commands and their output after every command without you asking. With them on and a paid provider, mind the cost too: in a measured minute of six commands, two of them failing, that was 8 model requests. Nothing is sent while the terminal is idle. At most two helper requests run at once; another one gets no suggestion rather than waiting.
 
 ```toml
 [helpers]
 enabled = true                  # false: no helper calls a model; the terminal shows no suggestions
+automatic = false               # true: next command and prompt suggestion after every command
+pr_text = false                 # true: pull request title and description (published unseen)
 model = "openrouter/small-fast" # optional; default: default_model
 ```
 
-A small, fast model is a good choice for `model`. A helper that fails or takes longer than 10 seconds shows nothing in the terminal and logs `helper_failed kind=<kind> reason=<reason>`; what you typed and what the model answered are never logged. Each helper's prompt can be replaced like the system prompt: put `helpers/<kind>.md` in your `prompts_dir` (kinds: `next_command`, `prompt_suggestion`, `commands`, `workflow_metadata`, `commit_message`, `pr_title`, `pr_description`, `title`; the built-in ones are in the source tree under `server/prompts/helpers/`).
+A small, fast model is a good choice for `model`. A helper that fails or takes longer than 10 seconds shows nothing in the terminal and logs `helper_failed kind=<kind> reason=<reason>`; what you typed, your commands, their output, diffs and what the model answered are never logged. Each helper's prompt can be replaced like the system prompt: put `helpers/<kind>.md` in your `prompts_dir` (kinds: `next_command`, `prompt_suggestion`, `commands`, `workflow_metadata`, `commit_message`, `pr_title`, `pr_description`, `title`; the built-in ones are in the source tree under `server/prompts/helpers/`).
 
 ## Warp Drive
 
