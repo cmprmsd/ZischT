@@ -12,8 +12,8 @@ use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
 use warp_multi_agent_api::{InputContext, Message, Request, Task, ToolType};
 
-use super::events;
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
+use super::{attachments, events};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
 
 /// `server_message_data` of a text message written by the server rather than
@@ -65,16 +65,15 @@ pub enum TurnKind {
     Unsupported(&'static str),
 }
 
-pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
+/// Reads `request`. `vision` says whether the model can see images; when it
+/// cannot, the images the user attached are left out and the model is told so.
+pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> Turn {
     let conversation_id = conversation_id(request).unwrap_or_else(|| ids.next());
     let request_id = ids.next();
     let root = root_task(request);
     let task_id = root.map_or_else(|| ids.next(), |task| task.id.clone());
     let settings = request.settings.as_ref();
-    let wire_model = settings
-        .and_then(|settings| settings.model_config.as_ref())
-        .map(|model| model.base.clone())
-        .unwrap_or_default();
+    let wire_model = wire_model(request);
     let supported_tools = settings.map_or_else(Vec::new, |settings| {
         settings
             .supported_tools
@@ -101,7 +100,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         .or_else(|| past.iter().rev().find_map(message_context));
     let mut history = Vec::new();
     for message in past.iter().chain(&echoes) {
-        push_chat_message(&mut history, message);
+        push_chat_message(&mut history, message, vision);
     }
 
     Turn {
@@ -116,6 +115,16 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource) -> Turn {
         kind,
         context,
     }
+}
+
+/// The model id the request asks for; empty when it names none.
+pub fn wire_model(request: &Request) -> String {
+    request
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.model_config.as_ref())
+        .map(|model| model.base.clone())
+        .unwrap_or_default()
 }
 
 /// The input context a user query or tool result in the history carries.
@@ -226,7 +235,7 @@ fn user_query_payload(
 /// the tool messages directly after the assistant message holding its call,
 /// once. The server's own notices, reasoning and bookkeeping messages are
 /// skipped.
-fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message) {
+fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, vision: bool) {
     let Some(payload) = message.message.as_ref() else {
         return;
     };
@@ -235,9 +244,16 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message) {
         content: content.to_owned(),
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     };
     match payload {
-        message::Message::UserQuery(query) => chat.push(plain(Role::User, &query.query)),
+        message::Message::UserQuery(query) => {
+            let content = attachments::render_user_query(query, query.context.as_ref(), vision);
+            chat.push(ChatMessage {
+                images: content.images,
+                ..plain(Role::User, &content.text)
+            });
+        }
         message::Message::AgentOutput(output) => {
             if message.server_message_data == SERVER_NOTICE || output.text.is_empty() {
                 return;
@@ -291,6 +307,7 @@ fn ask_to_continue(mut chat: Vec<ChatMessage>) -> Vec<ChatMessage> {
             content: CONTINUE.to_owned(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            images: Vec::new(),
         });
     }
     chat
@@ -364,6 +381,7 @@ fn answer_dangling_calls(chat: Vec<ChatMessage>) -> Vec<ChatMessage> {
             content: CANCELLED.to_owned(),
             tool_calls: Vec::new(),
             tool_call_id: Some(id),
+            images: Vec::new(),
         }));
     }
     answered

@@ -1307,3 +1307,59 @@ async fn client_strings_in_the_request_log_cannot_forge_lines() {
     assert!(text.contains("conversation=C\\nINFO agent_finished"), "{text}");
     assert!(text.contains("model=m\\nINFO forged"), "{text}");
 }
+
+#[tokio::test]
+async fn a_call_denied_by_the_users_hook_is_shown_to_the_model_and_the_turn_goes_on() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("understood".to_owned())]);
+    let result = user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: "K".to_owned(),
+        result: Some(tool_call_result::Result::DeniedByHook(
+            warp_multi_agent_api::DeniedByHook {
+                reason: "no network commands".to_owned(),
+            },
+        )),
+    });
+    let task = Task {
+        id: "T".to_owned(),
+        messages: vec![history_call("K")],
+        ..Default::default()
+    };
+    let events = post_agent(&app, request_with(vec![result], vec![task], "C")).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert_eq!(streamed_text(&events), "understood");
+    let seen = seen.lock().unwrap();
+    let tool = seen[0].messages.last().unwrap();
+    assert_eq!(tool.role, Role::Tool);
+    assert_eq!(
+        tool.content,
+        "The user's hook denied this call: no network commands"
+    );
+}
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn a_huge_attached_block_is_cut_and_the_request_still_goes_out() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let output = format!("{}block-token-end", "y\n".repeat(3_000_000));
+    let mut request = with_model(
+        request_with(vec![user_query("why so long?")], vec![], ""),
+        "local/m",
+        &[],
+    );
+    request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
+        executed_shell_commands: vec![warp_multi_agent_api::ExecutedShellCommand {
+            command: "yes".to_owned(),
+            output,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    let user = seen[0].messages.last().unwrap();
+    assert!(user.content.starts_with("why so long?"));
+    assert!(user.content.contains("[truncated]"));
+    assert!(user.content.contains("block-token-end"));
+    assert!(user.content.chars().count() < 20_000);
+}

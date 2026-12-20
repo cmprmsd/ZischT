@@ -137,6 +137,7 @@ fn user(text: &str) -> ChatMessage {
         content: text.into(),
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     }
 }
 
@@ -246,6 +247,7 @@ async fn request_carries_model_messages_tools_and_key() {
                 content: "be brief".into(),
                 tool_calls: Vec::new(),
                 tool_call_id: None,
+                images: Vec::new(),
             },
             user("list files"),
             ChatMessage {
@@ -257,12 +259,14 @@ async fn request_carries_model_messages_tools_and_key() {
                     arguments: "{\"command\":\"ls\"}".into(),
                 }],
                 tool_call_id: None,
+                images: Vec::new(),
             },
             ChatMessage {
                 role: Role::Tool,
                 content: "a.txt".into(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some("c0".into()),
+                images: Vec::new(),
             },
         ],
         tools: vec![ToolSpec {
@@ -773,6 +777,7 @@ fn an_assistant_message_with_only_tool_calls_has_null_content() {
             arguments: "{}".into(),
         }],
         tool_call_id: None,
+        images: Vec::new(),
     };
     assert_eq!(message_json(&message)["content"], Value::Null);
     let with_text = ChatMessage {
@@ -790,4 +795,24 @@ fn the_idle_limit_comes_from_the_config() {
     cfg.idle_timeout = Duration::from_secs(300);
     let provider = OpenAiProvider::new(&cfg).unwrap();
     assert_eq!(provider.idle_timeout, Duration::from_secs(300));
+}
+
+#[test]
+fn images_are_sent_as_image_url_data_parts() {
+    let message = ChatMessage {
+        images: vec![crate::provider::ImagePart {
+            mime: "image/png".into(),
+            base64: "aW1n".into(),
+        }],
+        ..user("what is this?")
+    };
+    assert_eq!(
+        message_json(&message),
+        json!({"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1n"}},
+        ]})
+    );
+    // Without images the content stays a string.
+    assert_eq!(message_json(&user("hi"))["content"], "hi");
 }

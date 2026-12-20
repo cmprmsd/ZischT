@@ -145,7 +145,17 @@ fn message_json(message: &ChatMessage) -> Value {
         Role::Tool => "tool",
     };
     // Strict providers want no text as null, not "", beside tool calls.
-    let content = if message.content.is_empty() && !message.tool_calls.is_empty() {
+    let content = if !message.images.is_empty() {
+        // Images go as content parts after the text, as data URLs.
+        let mut parts = vec![json!({"type": "text", "text": message.content})];
+        parts.extend(message.images.iter().map(|image| {
+            json!({
+                "type": "image_url",
+                "image_url": {"url": format!("data:{};base64,{}", image.mime, image.base64)},
+            })
+        }));
+        Value::Array(parts)
+    } else if message.content.is_empty() && !message.tool_calls.is_empty() {
         Value::Null
     } else {
         json!(message.content)

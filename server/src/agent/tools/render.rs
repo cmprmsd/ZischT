@@ -30,6 +30,8 @@ pub fn render_result(result: &ToolCallResult) -> String {
         Some(HistoryResult::Grep(found)) => grep(found.result.as_ref()),
         Some(HistoryResult::FileGlobV2(glob)) => find_files(glob.result.as_ref()),
         Some(HistoryResult::Cancel(())) => CANCELLED.to_owned(),
+        // Valid for any tool: a hook in the terminal refused the call.
+        Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),
         Some(other) => format!(
             "The {} tool returned a result this server cannot read yet.",
             result_name(other)
@@ -43,6 +45,16 @@ pub fn render_result(result: &ToolCallResult) -> String {
 }
 
 const NO_RESULT: &str = "The tool returned no result.";
+
+/// What the model is told for a call a hook of the user's denied.
+fn denied_by_hook(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        "The user's hook denied this call; it did not run. No reason was given.".to_owned()
+    } else {
+        format!("The user's hook denied this call: {reason}")
+    }
+}
 
 fn error(message: &str) -> String {
     format!("Error: {message}")
@@ -285,3 +297,7 @@ fn cut_in_the_middle(text: &str) -> Cow<'_, str> {
         total - 2 * KEPT_CHARS
     ))
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

@@ -34,6 +34,10 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # A model id or display name containing "auto" is treated by the terminal as an
 # automatic-model entry: it is listed first and gets a different icon. Avoid
 # that word in names unless that is what you want.
+#
+# `vision = true` (default false) sends images the user attaches to a prompt to
+# the model, as image_url parts; for other models they are left out and the
+# model is told how many were.
 [[providers.models]]
 id = "model-one"
 display_name = "Model One"

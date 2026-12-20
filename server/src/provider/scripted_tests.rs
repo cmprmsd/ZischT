@@ -9,6 +9,7 @@ fn message(role: Role, content: &str) -> ChatMessage {
         content: content.into(),
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     }
 }
 

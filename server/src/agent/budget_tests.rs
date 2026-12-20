@@ -7,6 +7,7 @@ fn plain(role: Role, content: &str) -> ChatMessage {
         content: content.to_owned(),
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     }
 }
 
@@ -163,5 +164,26 @@ fn system_message_is_never_removed() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].role, Role::System);
     assert_eq!(messages[0].content, text(500));
+    assert_eq!(messages[1].content, "q2");
+}
+
+#[test]
+fn images_count_toward_the_budget() {
+    let with_image = |content: &str| ChatMessage {
+        images: vec![crate::provider::ImagePart {
+            mime: "image/png".to_owned(),
+            base64: "aW1n".to_owned(),
+        }],
+        ..plain(Role::User, content)
+    };
+    let mut messages = vec![
+        plain(Role::System, "s"),
+        with_image("q1"),
+        plain(Role::Assistant, "a1"),
+        with_image("q2"),
+    ];
+    // Two images do not fit 1 500 tokens; the older turn goes.
+    assert_eq!(fit(&mut messages, window(1_500)), Ok(()));
+    assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].content, "q2");
 }

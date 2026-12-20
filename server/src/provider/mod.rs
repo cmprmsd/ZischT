@@ -10,9 +10,10 @@ use async_trait::async_trait;
 
 use crate::config::{Config, ProviderKind};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
     System,
+    #[default]
     User,
     Assistant,
     Tool,
@@ -26,12 +27,44 @@ pub struct ToolCallRequest {
     pub arguments: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChatMessage {
     pub role: Role,
     pub content: String,
     pub tool_calls: Vec<ToolCallRequest>,
     pub tool_call_id: Option<String>,
+    /// Images sent with a user message; only for models with `vision`.
+    pub images: Vec<ImagePart>,
+}
+
+impl ChatMessage {
+    /// A message of `role` with text only.
+    pub fn text(role: Role, content: impl Into<String>) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// One image of a user message, as the terminal sent it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImagePart {
+    /// The MIME type, such as `image/png`.
+    pub mime: String,
+    /// The image data, base64-encoded.
+    pub base64: String,
+}
+
+// The data is what the user attached: never shown, only its size.
+impl std::fmt::Debug for ImagePart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImagePart")
+            .field("mime", &self.mime)
+            .field("base64_len", &self.base64.len())
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::ImagePart;
 use std::collections::HashMap;
 use warp_multi_agent_api::message::tool_call::{RunShellCommand, Tool};
 use warp_multi_agent_api::message::{
@@ -28,7 +29,11 @@ impl IdSource for Counter {
 }
 
 fn read(request: &Request) -> Turn {
-    read_request(request, &mut Counter::default())
+    read_request(request, &mut Counter::default(), false)
+}
+
+fn read_for_vision(request: &Request) -> Turn {
+    read_request(request, &mut Counter::default(), true)
 }
 
 fn request_of(r#type: Type) -> Request {
@@ -861,4 +866,94 @@ fn context_comes_from_the_input_or_else_the_latest_history_message() {
     assert_eq!(turn.context, Some(context()));
 
     assert_eq!(read(&inputs(vec![query("q")])).context, None);
+}
+
+#[allow(deprecated)]
+fn attached(output: &str) -> InputContext {
+    InputContext {
+        executed_shell_commands: vec![warp_multi_agent_api::ExecutedShellCommand {
+            command: "make".into(),
+            output: output.into(),
+            exit_code: 2,
+            ..Default::default()
+        }],
+        selected_text: vec![warp_multi_agent_api::input_context::SelectedText {
+            text: "picked text".into(),
+        }],
+        images: vec![warp_multi_agent_api::input_context::Image {
+            data: b"aW1n".to_vec(),
+            mime_type: "image/png".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_new_query_carries_its_attachments_to_the_model() {
+    let mut request = inputs(vec![query("why did it fail?")]);
+    request.input.as_mut().unwrap().context = Some(attached("block-output-1"));
+    let turn = read(&request);
+    let user = &turn.history[0];
+    assert!(
+        user.content.starts_with("why did it fail?\n"),
+        "{}",
+        user.content
+    );
+    assert!(user.content.contains("block-output-1"), "{}", user.content);
+    assert!(user.content.contains("picked text"), "{}", user.content);
+    assert!(user.images.is_empty());
+    assert!(user.content.contains("1 image"), "{}", user.content);
+
+    let turn = read_for_vision(&request);
+    assert_eq!(
+        turn.history[0].images,
+        vec![ImagePart {
+            mime: "image/png".into(),
+            base64: "aW1n".into()
+        }]
+    );
+
+    // The echo keeps the context, so a later request can replay it.
+    let Some(message::Message::UserQuery(echo)) = &turn.echoes[0].message else {
+        panic!("not a user query")
+    };
+    assert_eq!(echo.context, Some(attached("block-output-1")));
+}
+
+#[test]
+fn attachments_of_a_replayed_query_reach_the_model() {
+    let mut referenced = HashMap::new();
+    referenced.insert(
+        "<block:7>".to_owned(),
+        Attachment {
+            value: Some(
+                warp_multi_agent_api::attachment::Value::ExecutedShellCommand(
+                    warp_multi_agent_api::ExecutedShellCommand {
+                        command: "ls".into(),
+                        output: "referenced-output".into(),
+                        ..Default::default()
+                    },
+                ),
+            ),
+        },
+    );
+    let past = vec![
+        message::Message::UserQuery(message::UserQuery {
+            query: "explain <block:7>".into(),
+            context: Some(attached(&"x".repeat(200_000))),
+            referenced_attachments: referenced,
+            ..Default::default()
+        }),
+        history_text("It failed."),
+    ];
+    // The terminal sends the context of the new input only.
+    let turn = read(&with_history(inputs(vec![query("and now?")]), past));
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    let first = &turn.history[0].content;
+    assert!(first.contains("referenced-output"), "{}", &first[..200]);
+    assert!(first.contains("picked text"));
+    // Limits apply to replayed turns too.
+    assert!(first.contains("[truncated]"));
+    assert!(first.chars().count() < 20_000, "{}", first.chars().count());
+    assert_eq!(turn.history[2].content, "and now?");
 }

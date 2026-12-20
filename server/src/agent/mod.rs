@@ -1,6 +1,7 @@
 //! The agent endpoints: one request is one turn against a provider, streamed
 //! back as server-sent events.
 
+pub mod attachments;
 pub mod budget;
 pub mod context;
 pub mod events;
@@ -207,13 +208,17 @@ async fn run_turn(
     request: Request,
     sender: mpsc::Sender<Bytes>,
 ) {
-    let mut turn = history::read_request(&request, &mut UuidIds);
+    let vision = config
+        .resolve_model(&history::wire_model(&request))
+        .1
+        .vision;
+    let mut turn = history::read_request(&request, &mut UuidIds, vision);
     let tasks = request
         .task_context
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={} model={} inputs={} tasks={} messages={}",
+        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={}",
         log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
             "-".to_owned()
@@ -221,6 +226,7 @@ async fn run_turn(
             log_field(&turn.wire_model)
         },
         history::input_summary(&request),
+        attached_summary(&turn.echoes),
         tasks.len(),
         tasks.iter().map(|task| task.messages.len()).sum::<usize>()
     );
@@ -283,6 +289,26 @@ async fn run_turn(
     }
     .await;
     output.log_finished(result.unwrap_or("cancelled"));
+}
+
+/// What the new user queries carry besides their text, for the log: kinds
+/// and counts only (`blocks:1,selected:1`), or `-`.
+fn attached_summary(echoes: &[Message]) -> String {
+    let parts: Vec<String> = echoes
+        .iter()
+        .filter_map(|echo| match &echo.message {
+            Some(message::Message::UserQuery(query)) => {
+                Some(attachments::summary(query, query.context.as_ref()))
+            }
+            _ => None,
+        })
+        .filter(|summary| !summary.is_empty())
+        .collect();
+    if parts.is_empty() {
+        "-".to_owned()
+    } else {
+        parts.join(";")
+    }
 }
 
 /// The conversation title: the first line of the first user message, cut to
@@ -358,6 +384,7 @@ async fn respond(
         content: context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref()),
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     });
     messages.extend(turn.history.iter().cloned());
     if budget::fit(&mut messages, model.context_window).is_err() {
@@ -503,6 +530,7 @@ fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) 
             },
             tool_calls: Vec::new(),
             tool_call_id: Some(call.id.clone()),
+            images: Vec::new(),
         })
         .collect();
     chat.messages.push(ChatMessage {
@@ -510,6 +538,7 @@ fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) 
         content: round.text,
         tool_calls: calls,
         tool_call_id: None,
+        images: Vec::new(),
     });
     chat.messages.extend(answers);
 }

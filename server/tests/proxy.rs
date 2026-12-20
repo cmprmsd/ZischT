@@ -62,6 +62,7 @@ async fn proxy_variables_are_ignored() {
             content: "hi".to_owned(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            images: Vec::new(),
         }],
         tools: Vec::new(),
     };

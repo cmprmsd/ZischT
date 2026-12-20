@@ -1,0 +1,14 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query attached=[^ ]*blocks:1",
+    "agent_finished .*reason=done"
+  ],
+  "requests": 1,
+  "request": [
+    {"n": 1, "last_role": "user",
+     "contains": ["what did that command print?", "## Attached command blocks",
+                  "block-token-123", "Exit code: 0"],
+     "matches": ["Command: echo block-token-\\$\\(\\(100\\+23\\)\\)"]}
+  ],
+  "show": [1]
+}

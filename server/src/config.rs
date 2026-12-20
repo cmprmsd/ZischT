@@ -48,6 +48,7 @@ pub struct ModelConfig {
     pub id: String,
     pub display_name: Option<String>,
     pub context_window: u32,
+    /// The model accepts images: attached images are sent to it (default false).
     pub vision: bool,
 }
 
