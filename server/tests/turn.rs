@@ -2042,6 +2042,7 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
     let query = user_input::Input::CliAgentUserQuery(CliAgentUserQuery {
         user_query: Some(UserQuery {
             query: "quit this pager".to_owned(),
+            intended_agent: warp_multi_agent_api::AgentType::Cli as i32,
             ..Default::default()
         }),
         running_command: Some(RunningShellCommand {
@@ -2080,6 +2081,9 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
         .collect();
     assert_eq!(echoed.len(), 1);
     assert_eq!(echoed[0].query, "quit this pager");
+    // The answer is on the root task, so the query is not marked for the CLI
+    // agent until the terminal's handling of that is known.
+    assert_eq!(echoed[0].intended_agent, 0);
     assert!(echoed[0].context.is_some(), "the request's context stays with the query");
 
     let seen = seen.lock().unwrap();
@@ -2087,6 +2091,7 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
     assert_eq!(user.role, Role::User);
     assert!(user.content.starts_with("quit this pager"), "{}", user.content);
     assert!(user.content.contains("command_id blk-9"), "{}", user.content);
+    assert!(user.content.contains("send_input_to_command"), "{}", user.content);
     assert!(user.content.contains("less README"), "{}", user.content);
     assert!(user.content.contains("README line 1"), "{}", user.content);
     // The attached block is rendered on the same path as for a plain query.
@@ -2098,7 +2103,7 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
         panic!("{:?}", calls[0])
     };
     assert_eq!(write.command_id, "blk-9");
-    assert_eq!(write.input, b"q");
+    assert_eq!(write.input, b"q\r");
 }
 
 // ---------------------------------------------------------------------------
@@ -2618,4 +2623,86 @@ async fn plan_and_todo_contents_are_not_logged() {
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("tool_calls=update_todos,create_plan"), "{text}");
     assert!(!text.contains("SECRET-"), "{text}");
+}
+
+#[tokio::test]
+async fn send_input_is_mentioned_only_where_it_is_offered() {
+    use warp_multi_agent_api::request::input::CliAgentUserQuery;
+    use warp_multi_agent_api::{LongRunningShellCommandSnapshot, RunningShellCommand};
+    let snapshot = || LongRunningShellCommandSnapshot {
+        output: "Password:".to_owned(),
+        command_id: "blk-9".to_owned(),
+        ..Default::default()
+    };
+    // A still-running run_shell_command result, then a query typed while it runs.
+    let request = |tools: &[ToolType]| {
+        let result = user_input::Input::ToolCallResult(ToolCallResult {
+            tool_call_id: "K".to_owned(),
+            result: Some(tool_call_result::Result::RunShellCommand(
+                RunShellCommandResult {
+                    command: "sudo true".to_owned(),
+                    result: Some(run_shell_command_result::Result::LongRunningCommandSnapshot(
+                        snapshot(),
+                    )),
+                    ..Default::default()
+                },
+            )),
+        });
+        let query = user_input::Input::CliAgentUserQuery(CliAgentUserQuery {
+            user_query: Some(UserQuery {
+                query: "type my password".to_owned(),
+                ..Default::default()
+            }),
+            running_command: Some(RunningShellCommand {
+                command: "sudo true".to_owned(),
+                snapshot: Some(snapshot()),
+            }),
+            run_shell_command_tool_call_id: String::new(),
+        });
+        let task = Task {
+            id: "T".to_owned(),
+            messages: vec![history_call("K")],
+            ..Default::default()
+        };
+        with_model(request_with(vec![result, query], vec![task], "C"), "local/m", tools)
+    };
+    for (tools, offered) in [
+        (
+            vec![
+                ToolType::RunShellCommand,
+                ToolType::ReadShellCommandOutput,
+                ToolType::WriteToLongRunningShellCommand,
+            ],
+            true,
+        ),
+        (
+            vec![ToolType::RunShellCommand, ToolType::ReadShellCommandOutput],
+            false,
+        ),
+    ] {
+        let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+        let events = post_agent(&app, request(&tools)).await;
+        assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+        let seen = seen.lock().unwrap();
+        let messages = &seen[0].messages;
+        let tool = messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("K"))
+            .unwrap();
+        assert!(tool.content.contains("wait_for_command"), "{}", tool.content);
+        assert_eq!(
+            tool.content.contains("send_input_to_command"),
+            offered,
+            "{}",
+            tool.content
+        );
+        let user = messages.last().unwrap();
+        assert!(user.content.contains("command_id blk-9"), "{}", user.content);
+        assert_eq!(
+            user.content.contains("send_input_to_command"),
+            offered,
+            "{}",
+            user.content
+        );
+    }
 }

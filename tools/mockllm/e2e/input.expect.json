@@ -14,7 +14,8 @@
     {"n": 2, "last_role": "tool",
      "matches": ["^Still running \\(command_id [^)\\s]+\\)"],
      "excludes": ["got-hello"]},
-    {"n": 3, "last_role": "tool", "contains": ["got-hello"]}
+    {"n": 3, "last_role": "tool", "contains": ["hello\ngot-hello"],
+     "excludes": ["^A", "\u0001"]}
   ],
   "show": [2, 3]
 }

@@ -99,15 +99,26 @@ pub fn render_user_query(
 /// Nothing attached gives the query text unchanged.
 // `executed_shell_commands` is deprecated in the protocol, but it is where
 // the terminal sends attached blocks.
-#[allow(deprecated)]
 pub fn render_query(
     query: &UserQuery,
     context: Option<&InputContext>,
     images: Images,
 ) -> UserContent {
+    render_query_offering(query, context, images, false)
+}
+
+/// `render_query`; the section on a running command names
+/// `send_input_to_command` only when the session offers it (`send_input`).
+#[allow(deprecated)]
+pub fn render_query_offering(
+    query: &UserQuery,
+    context: Option<&InputContext>,
+    images: Images,
+    send_input: bool,
+) -> UserContent {
     let mut sections = Vec::new();
     let mut kept = Vec::new();
-    if let Some(section) = running_command(query) {
+    if let Some(section) = running_command(query, send_input) {
         sections.push(section);
     }
     if let Some(context) = context {
@@ -237,7 +248,7 @@ fn block(command: &ExecutedShellCommand) -> String {
 
 /// The command that was running when the user wrote the query, with the
 /// command_id the model needs to act on it.
-fn running_command(query: &UserQuery) -> Option<String> {
+fn running_command(query: &UserQuery, send_input: bool) -> Option<String> {
     let attachment = query.referenced_attachments.get(RUNNING_COMMAND_KEY)?;
     let running = match &attachment.value {
         Some(Value::RunningShellCommand(running)) => running.clone(),
@@ -251,12 +262,20 @@ fn running_command(query: &UserQuery) -> Option<String> {
             "The user wrote this while a command was still running in the terminal. The \
              terminal did not give its command_id.",
         );
-    } else {
+    } else if send_input {
         let _ = write!(
             text,
             "The user wrote this while a command was still running in the terminal \
              (command_id {}). Use that command_id with send_input_to_command to type into it \
              or stop it, or with wait_for_command to wait for it.",
+            line(command_id)
+        );
+    } else {
+        let _ = write!(
+            text,
+            "The user wrote this while a command was still running in the terminal \
+             (command_id {}). Use that command_id with wait_for_command to wait for it; \
+             this session cannot send input to it.",
             line(command_id)
         );
     }

@@ -25,11 +25,18 @@ const KEPT_CHARS: usize = 9_000;
 /// what `cut_in_the_middle` keeps of the output of other command results.
 pub(super) const COMMAND_OUTPUT_CHARS: usize = 2 * KEPT_CHARS;
 
-/// A tool result (history or request side, already re-wrapped) -> text for the model.
+/// A tool result (history or request side, already re-wrapped) -> text for
+/// the model, in a session that does not offer `send_input_to_command`.
 pub fn render_result(result: &ToolCallResult) -> String {
+    render_result_offering(result, false)
+}
+
+/// `render_result`; a command still running also points to
+/// `send_input_to_command` when the session offers it (`send_input`).
+pub fn render_result_offering(result: &ToolCallResult, send_input: bool) -> String {
     let text = match &result.result {
-        Some(HistoryResult::RunShellCommand(run)) => shell(run.result.as_ref()),
-        Some(HistoryResult::ReadShellCommandOutput(read)) => wait(read.result.as_ref()),
+        Some(HistoryResult::RunShellCommand(run)) => shell(run.result.as_ref(), send_input),
+        Some(HistoryResult::ReadShellCommandOutput(read)) => wait(read.result.as_ref(), send_input),
         Some(HistoryResult::ReadFiles(read)) => read_files(read.result.as_ref()),
         Some(HistoryResult::ApplyFileDiffs(apply)) => edit_files(apply.result.as_ref()),
         Some(HistoryResult::Grep(found)) => grep(found.result.as_ref()),
@@ -72,11 +79,11 @@ fn error(message: &str) -> String {
     format!("Error: {message}")
 }
 
-fn shell(result: Option<&run_shell_command_result::Result>) -> String {
+fn shell(result: Option<&run_shell_command_result::Result>, send_input: bool) -> String {
     use run_shell_command_result::Result as Shell;
     match result {
         Some(Shell::CommandFinished(finished)) => command_finished(finished),
-        Some(Shell::LongRunningCommandSnapshot(snapshot)) => still_running(snapshot),
+        Some(Shell::LongRunningCommandSnapshot(snapshot)) => still_running(snapshot, send_input),
         Some(Shell::PermissionDenied(_)) => {
             "The command was not run: it matches the user's denylist of commands that the \
              agent may not run."
@@ -91,11 +98,11 @@ fn shell(result: Option<&run_shell_command_result::Result>) -> String {
     }
 }
 
-fn wait(result: Option<&read_shell_command_output_result::Result>) -> String {
+fn wait(result: Option<&read_shell_command_output_result::Result>, send_input: bool) -> String {
     use read_shell_command_output_result::Result as Wait;
     match result {
         Some(Wait::CommandFinished(finished)) => command_finished(finished),
-        Some(Wait::LongRunningCommandSnapshot(snapshot)) => still_running(snapshot),
+        Some(Wait::LongRunningCommandSnapshot(snapshot)) => still_running(snapshot, send_input),
         Some(Wait::Error(failure)) => match failure.r#type {
             Some(shell_command_error::Type::CommandNotFound(())) | None => {
                 "No running command has that command_id.".to_owned()
@@ -120,12 +127,19 @@ fn command_finished(finished: &ShellCommandFinished) -> String {
     }
 }
 
-fn still_running(snapshot: &LongRunningShellCommandSnapshot) -> String {
-    format!(
+fn still_running(snapshot: &LongRunningShellCommandSnapshot, send_input: bool) -> String {
+    let mut text = format!(
         "Still running (command_id {}). Output so far:\n{}\nCall wait_for_command to wait for it to finish.",
         snapshot.command_id,
         cut_in_the_middle(&snapshot.output)
-    )
+    );
+    if send_input {
+        text.push_str(
+            " If it waits for input, answer it with send_input_to_command; stop it with ctrl-c \
+             in raw mode.",
+        );
+    }
+    text
 }
 
 fn read_files(result: Option<&read_files_result::Result>) -> String {

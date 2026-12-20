@@ -46,10 +46,10 @@ fn send_input_becomes_a_write_call_with_the_command_id() {
         panic!("{parsed:?}")
     };
     assert_eq!(line.command_id, "blk-9");
-    assert_eq!(line.input, b"hello");
-    // line is the default, and the mode is always sent: an unset mode is raw
-    // for the terminal.
-    assert_eq!(mode_of(line), Some(mode::Mode::Line(())));
+    assert_eq!(line.input, b"hello\r");
+    // line is the default; it goes out as raw bytes, and the mode is always
+    // sent.
+    assert_eq!(mode_of(line), Some(mode::Mode::Raw(())));
     assert_eq!(call_name(&parsed), Some("send_input_to_command"));
 
     let block = write(r#"{"command_id":"c","input":"a\nb","mode":"block"}"#);
@@ -66,19 +66,122 @@ fn send_input_becomes_a_write_call_with_the_command_id() {
 }
 
 #[test]
-fn line_mode_appends_no_newline_itself() {
-    // The terminal presses Enter after a line; the server adds nothing.
-    assert_eq!(
-        write(r#"{"command_id":"c","input":"hello"}"#).input,
-        b"hello"
-    );
-    // One trailing line break from the model would be a second Enter.
-    assert_eq!(
-        write(r#"{"command_id":"c","input":"hello\n","mode":"line"}"#).input,
-        b"hello"
-    );
+fn line_mode_sends_the_text_and_a_carriage_return_as_raw_bytes() {
+    // The terminal's own line mode types Ctrl-A first, which a plain prompt
+    // (sh read, a password prompt) reads as a character: line goes out raw,
+    // the text and Enter.
+    let line = write(r#"{"command_id":"c","input":"hello"}"#);
+    assert_eq!(line.input, b"hello\r");
+    assert_eq!(mode_of(&line), Some(mode::Mode::Raw(())));
+    assert!(!line.input.contains(&0x01));
+    // One trailing line break from the model is not a second Enter.
+    for ending in ["hello\n", "hello\r\n", "hello\r"] {
+        let arguments = serde_json::json!({"command_id": "c", "input": ending, "mode": "line"});
+        assert_eq!(
+            write(&arguments.to_string()).input,
+            b"hello\r",
+            "{ending:?}"
+        );
+    }
     // An empty line is just Enter.
-    assert_eq!(write(r#"{"command_id":"c","input":""}"#).input, b"");
+    assert_eq!(write(r#"{"command_id":"c","input":""}"#).input, b"\r");
+    // The limit counts the carriage return.
+    let fits = "a".repeat(MAX_INPUT_BYTES - 1);
+    let arguments = serde_json::json!({"command_id": "c", "input": fits});
+    assert_eq!(write(&arguments.to_string()).input.len(), MAX_INPUT_BYTES);
+    let over = "a".repeat(MAX_INPUT_BYTES);
+    let arguments = serde_json::json!({"command_id": "c", "input": over});
+    assert!(send(&arguments.to_string()).unwrap_err().contains("4096"));
+
+    // History shows it as line again, and a call in the terminal's own line
+    // mode (older history) as line too.
+    let (_, arguments) = call_name_and_arguments(
+        &send(r#"{"command_id":"c","input":"hello"}"#).unwrap(),
+        &McpCatalogue::default(),
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&arguments).unwrap();
+    assert_eq!(value["mode"], "line", "{arguments}");
+    assert_eq!(value["input"], "hello", "{arguments}");
+    let protocol_line = ToolCall {
+        tool_call_id: "K".into(),
+        tool: Some(Tool::WriteToLongRunningShellCommand(
+            WriteToLongRunningShellCommand {
+                input: b"print(1)".to_vec(),
+                mode: Some(Mode {
+                    mode: Some(mode::Mode::Line(())),
+                }),
+                command_id: "c".into(),
+            },
+        )),
+    };
+    let (_, arguments) = call_name_and_arguments(&protocol_line, &McpCatalogue::default()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&arguments).unwrap();
+    assert_eq!(value["mode"], "line", "{arguments}");
+    assert_eq!(value["input"], "print(1)", "{arguments}");
+
+    let description = specs(&[ToolType::WriteToLongRunningShellCommand])
+        .into_iter()
+        .find(|spec| spec.name == "send_input_to_command")
+        .unwrap()
+        .description;
+    assert!(!description.contains("ctrl-a"), "{description}");
+}
+
+fn raw_write(bytes: &[u8]) -> ToolCall {
+    ToolCall {
+        tool_call_id: "K".into(),
+        tool: Some(Tool::WriteToLongRunningShellCommand(
+            WriteToLongRunningShellCommand {
+                input: bytes.to_vec(),
+                mode: Some(Mode {
+                    mode: Some(mode::Mode::Raw(())),
+                }),
+                command_id: "c".into(),
+            },
+        )),
+    }
+}
+
+#[test]
+fn raw_bytes_survive_the_round_trip_through_history() {
+    let cases: [&[u8]; 14] = [
+        "grüße 你好".as_bytes(),
+        &[0xff],
+        &[b'a', 0xff, 0xfe, b'z'],
+        b" enter",
+        b"  ctrl-c ",
+        b"\r",
+        b"yes\r",
+        b"two\r\r",
+        b"a\tb\r",
+        b"\r\n",
+        b"back\\slash\r",
+        b"tab",
+        &[0x03, 0x03],
+        b"\x1b[A",
+    ];
+    for bytes in cases {
+        let (_, arguments) =
+            call_name_and_arguments(&raw_write(bytes), &McpCatalogue::default()).unwrap();
+        let again = match send(&arguments).unwrap().tool {
+            Some(Tool::WriteToLongRunningShellCommand(write)) => write,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(again.input, bytes, "{bytes:?} -> {arguments}");
+        assert_eq!(mode_of(&again), Some(mode::Mode::Raw(())), "{arguments}");
+    }
+    // Text and one carriage return reads as a line; a lone one as enter.
+    let shown = |bytes: &[u8]| -> serde_json::Value {
+        let (_, arguments) =
+            call_name_and_arguments(&raw_write(bytes), &McpCatalogue::default()).unwrap();
+        serde_json::from_str(&arguments).unwrap()
+    };
+    assert_eq!(shown(b"yes\r")["mode"], "line");
+    assert_eq!(shown(b"yes\r")["input"], "yes");
+    assert_eq!(shown(b"\r")["input"], "enter");
+    assert_eq!(shown(b"a\tb\r")["mode"], "raw");
+    assert_eq!(shown(b"two\r\r")["mode"], "raw");
 }
 
 #[test]
@@ -102,7 +205,7 @@ fn ctrl_c_is_the_byte_03_in_raw_mode() {
     // In line mode a key name is text.
     assert_eq!(
         write(r#"{"command_id":"c","input":"ctrl-c"}"#).input,
-        b"ctrl-c"
+        b"ctrl-c\r"
     );
 
     // History gives back what the model recognises and parses to the same bytes.
@@ -182,6 +285,10 @@ fn an_unknown_key_name_is_repaired_not_sent() {
         let error = raw(name).unwrap_err();
         assert!(error.contains("not a key name"), "{name}: {error}");
         assert!(error.contains(r"\xNN"), "{name}: {error}");
+        // and the model is told how to send the word itself.
+        assert!(error.contains("line mode"), "{name}: {error}");
+        let escaped = format!(r"\x{:02x}", name.as_bytes()[0]);
+        assert!(error.contains(&escaped), "{name}: {error}");
     }
     let empty = raw("").unwrap_err();
     assert!(empty.contains("empty"), "{empty}");
@@ -247,6 +354,8 @@ fn the_snapshot_result_is_rendered_with_running_state() {
         "{gone}"
     );
     assert!(gone.contains("nothing was sent"), "{gone}");
+    let unknown = written(Written::Error(ShellCommandError { r#type: None }));
+    assert_eq!(unknown, "The terminal reported an error; nothing was sent.");
 
     // Output is bounded like other command output, with a marker.
     let huge = written(Written::LongRunningCommandSnapshot(
@@ -329,14 +438,28 @@ fn plan_bounds_are_repaired_not_cut() {
     assert_eq!(create.new_documents[0].title, "T");
     assert_eq!(call_name(&created), Some("create_plan"));
 
-    let long_title = plan("create_plan", json!({"title": "t".repeat(201), "content": "c"}));
+    let long_title = plan(
+        "create_plan",
+        json!({"title": "t".repeat(201), "content": "c"}),
+    );
     assert!(long_title.unwrap_err().contains("200"));
-    assert!(plan("create_plan", json!({"title": "t".repeat(200), "content": "c"})).is_ok());
+    assert!(plan(
+        "create_plan",
+        json!({"title": "t".repeat(200), "content": "c"})
+    )
+    .is_ok());
     let two_lines = plan("create_plan", json!({"title": "a\nb", "content": "c"}));
     assert!(two_lines.unwrap_err().contains("one line"));
-    let huge = plan("create_plan", json!({"title": "T", "content": "x".repeat(64_001)}));
+    let huge = plan(
+        "create_plan",
+        json!({"title": "T", "content": "x".repeat(64_001)}),
+    );
     assert!(huge.unwrap_err().contains("64000"));
-    assert!(plan("create_plan", json!({"title": "T", "content": "x".repeat(64_000)})).is_ok());
+    assert!(plan(
+        "create_plan",
+        json!({"title": "T", "content": "x".repeat(64_000)})
+    )
+    .is_ok());
     assert!(plan("create_plan", json!({"title": "T", "content": " "})).is_err());
 
     for bad in ["plan-1", "", "0b9c3f9e6a434c1e9d552f1f3c8b7a1"] {

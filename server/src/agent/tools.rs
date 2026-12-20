@@ -23,7 +23,7 @@ use super::events;
 use super::mcp::McpCatalogue;
 use crate::provider::{ToolCallRequest, ToolSpec};
 
-pub use render::{render_result, CANCELLED};
+pub use render::{render_result, render_result_offering, CANCELLED};
 pub use results::{input_result_name, rewrap_result};
 
 /// The longest wait `wait_for_command` asks for; the terminal caps waits there too.
@@ -39,6 +39,12 @@ const CATALOGUE: [(&str, ToolType); 6] = [
     ("grep", ToolType::Grep),
     ("find_files", ToolType::FileGlobV2),
 ];
+
+/// Whether the session offers `send_input_to_command`, which the text of
+/// other results and of queries mentions only then.
+pub fn offers_send_input(supported: &[ToolType]) -> bool {
+    is_offered(ToolType::WriteToLongRunningShellCommand, supported)
+}
 
 /// An empty list means the terminal accepts every tool.
 fn is_offered(tool: ToolType, supported: &[ToolType]) -> bool {

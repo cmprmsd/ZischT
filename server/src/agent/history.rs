@@ -123,13 +123,14 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
     let mut history = Vec::new();
     let mut todos = TodoLists::default();
+    let send_input = tools::offers_send_input(&supported_tools);
     for (index, message) in messages.into_iter().enumerate() {
         let images = match (Some(index) == newest_query, vision) {
             (true, true) => attachments::Images::Send,
             (true, false) => attachments::Images::Unsupported,
             (false, _) => attachments::Images::Earlier,
         };
-        push_chat_message(&mut history, message, images, &mcp, &mut todos);
+        push_chat_message(&mut history, message, images, &mcp, &mut todos, send_input);
     }
 
     Turn {
@@ -261,6 +262,10 @@ fn echo_payload(input: &UserInput, context: Option<&InputContext>) -> Option<mes
         user_input::Input::CliAgentUserQuery(cli) => {
             let mut query =
                 user_query_payload(&cli.user_query.clone().unwrap_or_default(), context);
+            // The terminal marks it for its CLI agent; the answer is on the
+            // root task, and how the terminal takes a root-task query marked
+            // so is unknown (tools U2), so the mark is not kept.
+            query.intended_agent = 0;
             query.referenced_attachments.insert(
                 attachments::RUNNING_COMMAND_KEY.to_owned(),
                 Attachment {
@@ -313,6 +318,7 @@ fn push_chat_message(
     images: attachments::Images,
     mcp: &McpCatalogue,
     todos: &mut TodoLists,
+    send_input: bool,
 ) {
     let Some(payload) = message.message.as_ref() else {
         return;
@@ -326,7 +332,12 @@ fn push_chat_message(
     };
     match payload {
         message::Message::UserQuery(query) => {
-            let content = attachments::render_query(query, query.context.as_ref(), images);
+            let content = attachments::render_query_offering(
+                query,
+                query.context.as_ref(),
+                images,
+                send_input,
+            );
             chat.push(ChatMessage {
                 images: content.images,
                 ..plain(Role::User, &content.text)
@@ -389,7 +400,10 @@ fn push_chat_message(
             if answers_an_open_call(chat, &result.tool_call_id) {
                 chat.push(ChatMessage {
                     tool_call_id: Some(result.tool_call_id.clone()),
-                    ..plain(Role::Tool, &tools::render_result(result))
+                    ..plain(
+                        Role::Tool,
+                        &tools::render_result_offering(result, send_input),
+                    )
                 });
             } else {
                 tracing::debug!(

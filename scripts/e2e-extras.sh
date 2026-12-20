@@ -35,12 +35,13 @@
 #             approves two calls (UI_AGENT_APPROVALS, default "Return Return"):
 #             the mock runs `sh -c 'read x; echo got-$x'`, which is still
 #             running after two seconds, then sends `hello` to it with
-#             send_input_to_command (line mode) using the command_id of that
-#             result. Pass: the server logged the three turns by kind
+#             send_input_to_command (line mode, sent as raw `hello\r`)
+#             using the command_id of that result. Pass: the server logged the three turns by kind
 #             (run_shell_command, send_input_to_command, then a
 #             write_to_long_running_shell_command result and the final
 #             answer) and nothing of the command or its output; the mock got
-#             the snapshot without got-hello, then a result holding got-hello.
+#             the snapshot without got-hello, then a result holding
+#             hello and got-hello and no ^A or 0x01 (no Ctrl-A was typed).
 #             The block showing got-hello is checked on the screenshot
 #             input-1-block-expanded.
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and

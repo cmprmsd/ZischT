@@ -7,7 +7,9 @@
 //! `send_input_to_command` writes to a command that is still running
 //! (`write_to_long_running_shell_command`, tools §2.2). The protocol call has
 //! no approval field: the terminal's profile decides whether the user is
-//! asked (by default for every write).
+//! asked (by default for every write). The function's `line` mode is sent
+//! as protocol `raw`, the text and a carriage return: the terminal's own
+//! line mode types Ctrl-A first, which a plain prompt reads as a character.
 //!
 //! `create_plan`, `edit_plan` and `read_plan` are the terminal's documents
 //! (`create_documents`, `edit_documents`, `read_documents`, tools §3.1): a
@@ -31,8 +33,8 @@ use warp_multi_agent_api::{
     ShellCommandFinished,
 };
 
-pub use warp_multi_agent_api::message::tool_call::{Tool, WriteToLongRunningShellCommand};
-pub use warp_multi_agent_api::ToolType;
+use warp_multi_agent_api::message::tool_call::{Tool, WriteToLongRunningShellCommand};
+use warp_multi_agent_api::ToolType;
 
 use super::render::COMMAND_OUTPUT_CHARS;
 use super::{object, read_arguments, require};
@@ -171,10 +173,8 @@ fn send_input_spec() -> (&'static str, Value) {
         "Send input to a command that is still running, by the command_id that \
          run_shell_command or wait_for_command gave for it: answer a prompt, type into a \
          REPL, or stop the command. The user may be asked to approve each input. Modes: \
-         line (default) types the text and presses Enter, so do not end it with a newline \
-         (it first sends ctrl-a, start of line, which a plain prompt such as the shell's \
-         read takes as a character: there send raw text ending in \\x0d); block pastes \
-         multi-line text as it is; raw sends bytes, with \\xNN for one byte \
+         line (default) types the text and presses Enter, so do not end it with a \
+         newline; block pastes multi-line text as it is; raw sends bytes, with \\xNN for one byte \
          (\\x1b[A is the Up key) and \\\\ for a backslash, or the whole input one of the key \
          names ctrl-c (interrupt), ctrl-d (end of input), enter and esc. At most 4096 bytes \
          per call. The result is the command's output shortly after the input, or its final \
@@ -214,7 +214,7 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
         "command_id is empty: give the command_id of the still-running command.",
     )?;
     let (input, mode) = match arguments.mode.as_deref().unwrap_or("line") {
-        "line" => (line_input(&arguments.input), mode::Mode::Line(())),
+        "line" => (line_input(&arguments.input), mode::Mode::Raw(())),
         "block" => {
             require(
                 !arguments.input.is_empty(),
@@ -246,16 +246,18 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
     ))
 }
 
-/// The terminal presses Enter after a line itself (tools §2.2), so one line
-/// break the model put at the end is dropped rather than sent as a second
-/// Enter.
+/// The text and a carriage return (Enter), sent raw. One line break the
+/// model put at the end is dropped rather than sent as a second Enter.
 fn line_input(input: &str) -> Vec<u8> {
     let input = input
         .strip_suffix("\r\n")
         .or_else(|| input.strip_suffix('\n'))
         .or_else(|| input.strip_suffix('\r'))
         .unwrap_or(input);
-    input.as_bytes().to_vec()
+    let mut bytes = Vec::with_capacity(input.len() + 1);
+    bytes.extend_from_slice(input.as_bytes());
+    bytes.push(b'\r');
+    bytes
 }
 
 /// The whole input as a key name is matched without surrounding spaces and
@@ -270,9 +272,13 @@ fn decode_raw(input: &str) -> Result<Vec<u8>, String> {
         return Ok(bytes.to_vec());
     }
     if looks_like_a_key(name) {
+        let first = name.as_bytes()[0];
         return Err(format!(
             "{name:?} is not a key name this tool knows. {RAW_SYNTAX} Write other keys as \
-             bytes, for example \\x09 for Tab, \\x1a for ctrl-z, \\x1b[A for Up."
+             bytes, for example \\x09 for Tab, \\x1a for ctrl-z, \\x1b[A for Up. To send \
+             the word {name:?} itself, use line mode, or in raw mode escape its first letter: \
+             \\x{first:02x}{}.",
+            &name[1..]
         ));
     }
     require(!input.is_empty(), "input is empty: give the bytes to send.")?;
@@ -321,14 +327,27 @@ fn looks_like_a_key(name: &str) -> bool {
 /// gives the same call back.
 fn send_input_arguments(write: &WriteToLongRunningShellCommand) -> Value {
     let (mode, input) = match write.mode.as_ref().and_then(|mode| mode.mode) {
+        // The terminal's own line mode, from history written before the
+        // server sent lines raw.
         Some(mode::Mode::Line(())) => ("line", String::from_utf8_lossy(&write.input).into_owned()),
         Some(mode::Mode::Block(())) => {
             ("block", String::from_utf8_lossy(&write.input).into_owned())
         }
         // An unset mode is raw for the terminal.
-        Some(mode::Mode::Raw(())) | None => ("raw", encode_raw(&write.input)),
+        Some(mode::Mode::Raw(())) | None => match as_line(&write.input) {
+            Some(text) => ("line", text.to_owned()),
+            None => ("raw", encode_raw(&write.input)),
+        },
     };
     json!({"command_id": write.command_id, "input": input, "mode": mode})
+}
+
+/// The text of raw bytes that a `line` call sends: printable UTF-8 with no
+/// control characters, then exactly one carriage return. A lone carriage
+/// return is shown as the key `enter` instead.
+fn as_line(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes.strip_suffix(b"\r")?).ok()?;
+    (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
 }
 
 /// Raw bytes as the model writes them: a key name for a key's bytes alone,
@@ -376,9 +395,10 @@ fn send_input_result(
         Some(Written::LongRunningCommandSnapshot(snapshot)) => still_running(snapshot),
         Some(Written::CommandFinished(finished)) => command_finished(finished),
         Some(Written::Error(failure)) => match failure.r#type {
-            Some(shell_command_error::Type::CommandNotFound(())) | None => {
+            Some(shell_command_error::Type::CommandNotFound(())) => {
                 "No running command has that command_id; nothing was sent.".to_owned()
             }
+            None => "The terminal reported an error; nothing was sent.".to_owned(),
         },
         None => "The tool returned no result.".to_owned(),
     }
@@ -533,13 +553,15 @@ fn create_plan_call(arguments: Value) -> Result<Tool, String> {
 /// drops an id that is not a UUID without a word (tools §3.1).
 fn document_id(id: &str) -> Result<String, String> {
     let id = id.trim();
-    uuid::Uuid::try_parse(id).map(|_| id.to_owned()).map_err(|_| {
-        format!(
-            "document_id {:?} is not a plan id. Use the document_id (a UUID such as \
+    uuid::Uuid::try_parse(id)
+        .map(|_| id.to_owned())
+        .map_err(|_| {
+            format!(
+                "document_id {:?} is not a plan id. Use the document_id (a UUID such as \
              0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10) that the create_plan result gave.",
-            line(id)
-        )
-    })
+                line(id)
+            )
+        })
 }
 
 fn edit_plan_call(arguments: Value) -> Result<Tool, String> {
