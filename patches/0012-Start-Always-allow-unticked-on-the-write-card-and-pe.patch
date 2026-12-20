@@ -11,22 +11,37 @@ AlwaysAllow in the active execution profile and retired the checkbox, so no
 later write asked again, on any task. Now the box starts unticked, ticking it
 only changes the card's state, rejecting or taking over neither sets
 always-allow nor retires the box, and an Allow with the box unticked leaves
-the profile as it is. Ticking it and allowing behaves as before.
+the profile as it is. A tick applies to the card it was given on: a new
+blocked write starts unticked even if an earlier card was left ticked. Ticking
+it and allowing behaves as before.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- app/src/ai/blocklist/block/cli.rs | 24 ++++++++++++------------
- 1 file changed, 12 insertions(+), 12 deletions(-)
+ app/src/ai/blocklist/block/cli.rs | 43 ++++++++++++++++++++-----------
+ 1 file changed, 28 insertions(+), 15 deletions(-)
 
 diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
-index 9456494..f7d079e 100644
+index 9456494..75aae33 100644
 --- a/app/src/ai/blocklist/block/cli.rs
 +++ b/app/src/ai/blocklist/block/cli.rs
-@@ -324,10 +324,11 @@ impl CLISubagentView {
+@@ -218,6 +218,8 @@ pub struct CLISubagentView {
+     allow_menu: ViewHandle<Menu<CLISubagentAction>>,
+     is_allow_menu_open: bool,
+     always_allow_write_to_pty_checked: bool,
++    /// The blocked write the box was ticked on: a new blocked write starts unticked.
++    always_allow_write_to_pty_action: Option<ai_types::AIAgentActionId>,
+     always_allow_read_files_checked: bool,
  
-         // We want to default the checkbox to true when rendering the speedbump for the first time.
-         // Otherwise, update it when the permission changes.
-+        // The write-to-pty checkbox starts unticked: always-allow is an explicit choice.
+     is_input_dismissed: bool,
+@@ -322,12 +324,13 @@ impl CLISubagentView {
+             MenuEvent::ItemSelected | MenuEvent::ItemHovered => {}
+         });
+ 
+-        // We want to default the checkbox to true when rendering the speedbump for the first time.
+-        // Otherwise, update it when the permission changes.
++        // While the speedbump is shown, the write-to-pty checkbox starts unticked (always-allow is
++        // an explicit choice, persisted only on Allow); the read-files one starts ticked. Once a
++        // speedbump is retired, its box follows the permission.
          let scope = subagent_controller.as_ref(ctx).team_context(ctx);
          let always_allow_write_to_pty_checked =
              if should_show_write_to_pty_speedbump(&subagent_controller, ctx) {
@@ -35,7 +50,26 @@ index 9456494..f7d079e 100644
              } else {
                  BlocklistAIPermissions::as_ref(ctx)
                      .can_write_to_pty(&conversation_id, Some(ctx.view_id()), &scope, ctx)
-@@ -590,7 +591,12 @@ impl CLISubagentView {
+@@ -489,6 +492,7 @@ impl CLISubagentView {
+             allow_menu,
+             is_allow_menu_open: false,
+             always_allow_write_to_pty_checked,
++            always_allow_write_to_pty_action: None,
+             always_allow_read_files_checked,
+             is_input_dismissed: false,
+             input_dismiss_timer_handle: None,
+@@ -511,6 +515,10 @@ impl CLISubagentView {
+             action_model.execute_next_action_for_user(self.conversation_id, ctx);
+         });
+ 
++        // A tick left on an earlier card does not carry over to this one.
++        if self.always_allow_write_to_pty_action.as_ref() != Some(&blocked_action.id) {
++            self.always_allow_write_to_pty_checked = false;
++        }
+         self.maybe_update_speedbump(&blocked_action.action, ctx);
+     }
+ 
+@@ -590,7 +598,12 @@ impl CLISubagentView {
              ctx.notify();
          }
  
@@ -49,7 +83,7 @@ index 9456494..f7d079e 100644
      }
  
      fn enable_autoexecute_override(&mut self, ctx: &mut ViewContext<Self>) {
-@@ -621,8 +627,10 @@ impl CLISubagentView {
+@@ -621,8 +634,10 @@ impl CLISubagentView {
      // This is called on any user action instead of on render time to ensure the state is updated correctly.
      fn maybe_update_speedbump(&mut self, action: &AIAgentActionType, ctx: &mut ViewContext<Self>) {
          match action {
@@ -61,7 +95,18 @@ index 9456494..f7d079e 100644
              {
                  AISettings::handle(ctx).update(ctx, |settings, ctx| {
                      let _ = settings
-@@ -1524,16 +1532,8 @@ impl TypedActionView for CLISubagentView {
+@@ -1345,7 +1360,9 @@ impl View for CLISubagentView {
+                             app,
+                         )
+                         .then_some(PermissionsSpeedbumpProps {
+-                            always_allow_checked: self.always_allow_write_to_pty_checked,
++                            always_allow_checked: self.always_allow_write_to_pty_checked
++                                && self.always_allow_write_to_pty_action.as_ref()
++                                    == Some(&action.id),
+                             speedbump_checkbox_handle: &self
+                                 .state_handles
+                                 .speedbump_checkbox_handle,
+@@ -1524,16 +1541,12 @@ impl TypedActionView for CLISubagentView {
                  self.toggle_allow_menu(ctx);
              }
              CLISubagentAction::ToggleAlwaysAllowWriteToPty => {
@@ -76,6 +121,10 @@ index 9456494..f7d079e 100644
 -                        report_error!(e);
 -                    }
 -                });
++                self.always_allow_write_to_pty_action = self
++                    .model
++                    .blocked_action(&self.action_model, ctx)
++                    .map(|action| action.id);
                  ctx.notify();
              }
              CLISubagentAction::ToggleAlwaysAllowReadFiles => {
