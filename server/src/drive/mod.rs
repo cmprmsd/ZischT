@@ -1,11 +1,13 @@
 //! The Drive object store: the server's only persistent state, one SQLite file.
 
 mod clock;
+pub mod hub;
 mod ids;
 mod model;
 pub mod ops;
 mod schema;
 pub mod wire;
+pub mod ws;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -152,6 +154,12 @@ impl DriveStore {
             Ok(histories)
         })
         .await
+    }
+
+    /// A fresh timestamp from the store's clock, for a message that stores nothing
+    /// (the websocket's re-poll nudge).
+    pub fn now(&self) -> Timestamp {
+        self.inner.clock.next()
     }
 
     pub async fn get(&self, uid: &str) -> Result<Option<StoredObject>, DriveError> {

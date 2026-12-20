@@ -34,6 +34,7 @@ fn app_with(token: Option<&str>, capture: Option<Capture>) -> (Router, DriveStor
         providers: Arc::new(providers),
         drive: drive.clone(),
         capture,
+        hub: warp_local_server::drive::hub::Hub::new(),
     });
     (app, drive)
 }
@@ -1328,7 +1329,8 @@ async fn upgrade_attempt_logs_header_names_but_no_token() {
         .body(Body::empty())
         .unwrap();
     let status = app.clone().oneshot(request).await.unwrap().status();
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Without a real connection there is nothing to upgrade (tests/drive_ws.rs has the real one).
+    assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let line = text.lines().find(|line| line.contains("upgrade_attempt")).unwrap_or_else(|| panic!("{text}"));
     assert!(line.contains("method=GET path=/graphql/v2"), "{line}");

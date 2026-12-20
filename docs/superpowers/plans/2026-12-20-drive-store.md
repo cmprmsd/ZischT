@@ -37,6 +37,13 @@ Runs of 2026-12-20: `scripts/e2e-drive.sh create restart trash` and `create rest
 16. **A deleted notebook's restored pane** comes back as an empty "Untitled" notebook pane; nothing is sent for it.
 17. **UI scripts:** a trashed workflow's open pane gets a "moved to trash / Restore" banner that moves its "Add environment variables" button under the old focus click (800, 500), which then opened a new environment-variables pane in the relaunch run. `focus_window` now clicks into the terminal pane (1100, 300); the phases check that no `CreatePersonal...` action is dispatched.
 
+## Findings from the websocket run (Task 5)
+
+Run of 2026-12-20: `scripts/e2e-drive.sh create` (passed) against the Task 5 endpoint, plus `tools/drivecheck/drivecheck.py listen` against the release server.
+
+18. **The terminal accepts the handshake, the ack and the nudge.** `warp.log`: `Attempting to start websocket connection in CloudObjects::Listener`, `Initial websocket connection established; skipping out-of-band refresh.`, `Received TeamMembershipsChanged message in CloudObjects::Listener`, then `fetching updated cloud objects`; the capture shows the nudge's `GetWorkspacesMetadataForUser` and `GetUpdatedCloudObjects` right after. No `websocket connection failed`. Killing the terminal ends the socket (`drive_ws closed by the client`).
+19. **Keep-alive (sync §4.7, from the vendored graphql-ws-client 0.11.1 source).** The library answers a protocol `{"type":"ping"}` with `{"type":"pong"}`, both while waiting for the ack (`next/builder.rs`) and afterwards (`next/actor.rs`, `Event::Ping => graphql_pong()`); websocket Ping frames are passed up as `Message::Ping` and ignored by the actor, the Pong frame coming from tungstenite. The server therefore sends protocol pings every 25 s; any frame from the client counts as an answer. The library never pings on its own (keep-alive off), as finding 6 saw.
+
 ## Global Constraints
 
 - All plan 2 constraints stay in force: token rules, no secrets in logs, no outbound connection except to configured providers, unknown operations get 404 and one `unhandled` log line.

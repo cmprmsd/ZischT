@@ -55,6 +55,7 @@ context_window = 2000
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
+        hub: warp_local_server::drive::hub::Hub::new(),
     })
 }
 

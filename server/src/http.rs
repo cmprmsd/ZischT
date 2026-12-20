@@ -19,6 +19,7 @@ use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
 use crate::config::Config;
+use crate::drive::hub::Hub;
 use crate::drive::ops::OpError;
 use crate::drive::DriveStore;
 use crate::provider::Providers;
@@ -32,6 +33,8 @@ pub struct AppState {
     /// The opt-in GraphQL capture (`WARP_LOCAL_SERVER_CAPTURE_DIR`); `None` in
     /// normal operation.
     pub capture: Option<Capture>,
+    /// Committed Drive changes for the live-update websocket.
+    pub hub: Hub,
 }
 
 /// Name of the environment variable that switches the capture on.
@@ -111,7 +114,10 @@ fn routes(state: AppState) -> Router {
     let agent_limit = DefaultBodyLimit::max(AGENT_BODY_BYTES);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/graphql/v2", post(graphql_handler).layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES)))
+        .route(
+            "/graphql/v2",
+            post(graphql_handler).layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES)).get(drive::ws::upgrade),
+        )
         .route("/ai/generate_input_suggestions", post(helpers::generate_input_suggestions))
         .route("/ai/generate_am_query_suggestions", post(helpers::generate_am_query_suggestions))
         .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
@@ -152,6 +158,10 @@ fn collapse_slashes(uri: &Uri) -> Uri {
 /// `Sec-Fetch-Site`) are refused, agent requests must have the protobuf body
 /// type that a page cannot send without a preflight, and without a token the
 /// `Host` must be a loopback name, which defeats DNS rebinding.
+///
+/// The Drive websocket upgrade carries no `Authorization` header (sync §4.2); it
+/// passes without one and is authenticated by its `connection_init` instead
+/// (`drive::ws`). The browser and `Host` checks apply to it as to every request.
 async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path == "/healthz" {
@@ -172,13 +182,14 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
+        Some(_) if is_websocket_upgrade(&request) => {}
         Some(expected) => {
             let presented = headers
                 .get(header::AUTHORIZATION)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .unwrap_or("");
-            if !bool::from(presented.as_bytes().ct_eq(expected.as_bytes())) {
+            if !token_matches(presented, expected) {
                 if TOKEN_REJECTIONS.due(Instant::now()) {
                     tracing::warn!("rejected: bad or missing token (reported at most once a minute)");
                 }
@@ -191,6 +202,23 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
     next.run(request).await
+}
+
+/// A websocket upgrade of the Drive subscription endpoint.
+fn is_websocket_upgrade(request: &Request) -> bool {
+    request.method() == Method::GET
+        && request.uri().path() == "/graphql/v2"
+        && request
+            .headers()
+            .get(header::UPGRADE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+}
+
+/// The presented token equals the configured one; constant time in the
+/// presented bytes.
+pub(crate) fn token_matches(presented: &str, expected: &str) -> bool {
+    bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 /// Headers whose values may be logged for an upgrade attempt. Every other
@@ -286,7 +314,7 @@ impl Throttle {
 
 /// Reports of rejected tokens; a client retrying with a wrong token would
 /// otherwise fill the log.
-static TOKEN_REJECTIONS: Throttle = Throttle::new(Duration::from_secs(60));
+pub(crate) static TOKEN_REJECTIONS: Throttle = Throttle::new(Duration::from_secs(60));
 
 /// A client-supplied string made safe for a log line: control characters
 /// (newlines included) escaped, and cut to 100 characters.

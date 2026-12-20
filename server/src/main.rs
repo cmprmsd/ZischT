@@ -1,10 +1,15 @@
+use std::future::IntoFuture;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::Notify;
 use warp_local_server::config::Config;
+use warp_local_server::drive::hub::Hub;
 use warp_local_server::drive::DriveStore;
 use warp_local_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
 use warp_local_server::provider::Providers;
@@ -98,19 +103,76 @@ async fn main() -> ExitCode {
         }
     };
     let providers = Providers::from_config(&config);
+    let hub = Hub::new();
     let app = router(AppState {
         config: Arc::new(config),
         providers: Arc::new(providers),
         drive,
         capture,
+        hub: hub.clone(),
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),
         Err(err) => tracing::warn!("listening, but the address is unknown: {err}"),
     }
-    if let Err(err) = axum::serve(listener, app).await {
-        tracing::error!("server stopped: {err}");
-        return ExitCode::from(1);
+    let draining = Arc::new(Notify::new());
+    let stop = {
+        let draining = Arc::clone(&draining);
+        async move {
+            termination_signal().await;
+            tracing::info!("shutting down");
+            // Websockets first: each subscription gets `complete` and a Close 1000,
+            // so that terminals reconnect with a fresh retry budget.
+            if tokio::time::timeout(WEBSOCKET_SHUTDOWN, hub.shutdown()).await.is_err() {
+                tracing::warn!("websocket connections still open after {WEBSOCKET_SHUTDOWN:?}; stopping anyway");
+            }
+            draining.notify_one();
+        }
+    };
+    let serve = axum::serve(listener, app).with_graceful_shutdown(stop).into_future();
+    let drain_limit = async {
+        draining.notified().await;
+        tokio::time::sleep(HTTP_DRAIN).await;
+    };
+    tokio::select! {
+        result = serve => {
+            if let Err(err) = result {
+                tracing::error!("server stopped: {err}");
+                return ExitCode::from(1);
+            }
+        }
+        () = drain_limit => tracing::warn!("requests still open after {HTTP_DRAIN:?}; stopping anyway"),
     }
     ExitCode::SUCCESS
+}
+
+/// How long the websocket shutdown may take.
+const WEBSOCKET_SHUTDOWN: Duration = Duration::from_secs(3);
+/// How long open HTTP requests (a streaming agent turn) may take after that.
+const HTTP_DRAIN: Duration = Duration::from_secs(2);
+
+/// Resolves on SIGTERM or SIGINT. A handler that cannot be installed is logged
+/// and never fires.
+async fn termination_signal() {
+    let interrupt = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::warn!("cannot listen for SIGINT: {err}");
+            std::future::pending::<()>().await;
+        }
+    };
+    let terminate = async {
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!("cannot listen for SIGTERM: {err}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
+    }
 }
