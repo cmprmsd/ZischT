@@ -237,6 +237,63 @@ fn example_config_parses() {
     assert_eq!(config.model_ids().len(), 2);
 }
 
+/// The example with every commented-out setting ("# name = value") and
+/// section header ("# [name]") uncommented.
+fn example_with_every_setting() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines()
+        .map(|line| match line.strip_prefix("# ") {
+            Some(rest)
+                if rest.starts_with('[')
+                    || rest
+                        .split_once(" = ")
+                        .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')) =>
+            {
+                rest
+            }
+            _ => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn every_setting_of_the_example_is_one_the_loader_takes() {
+    // Unknown settings are refused (deny_unknown_fields), so this fails when
+    // the example names a setting the server no longer has.
+    let config = Config::from_toml(&example_with_every_setting()).unwrap();
+    assert_eq!(config.providers.len(), 2);
+    assert_eq!(config.token.as_deref(), Some("change-me"));
+    assert!(config.prompts_dir.is_some());
+    assert!(config.drive.database.is_some());
+    assert!(config.agent.auto_compact);
+    assert_eq!(config.helpers, HelpersConfig { model: Some("melious/model-two".into()), ..HelpersConfig::default() });
+    // The defaults the example states are the loader's.
+    let plain = Config::from_toml(MINIMAL).unwrap();
+    assert_eq!(plain.helpers, HelpersConfig::default());
+    assert!(plain.helpers.enabled && !plain.helpers.automatic && !plain.helpers.pr_text);
+    assert_eq!(plain.listen.to_string(), "127.0.0.1:8787");
+    let model = &plain.providers[0].models[0];
+    assert_eq!(model.context_window, 128_000);
+    assert!(!model.vision);
+    assert_eq!(model.max_tokens_field, MaxTokensField::MaxTokens);
+    assert_eq!(plain.providers[0].idle_timeout, Duration::from_secs(120));
+}
+
+#[test]
+fn the_example_names_every_setting() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    for name in [
+        "listen", "token", "default_model", "prompts_dir", "database", "auto_compact", "enabled",
+        "automatic", "pr_text", "model", "name", "kind", "base_url", "api_key", "api_key_env",
+        "idle_timeout_secs", "id", "display_name", "context_window", "vision", "max_tokens_field",
+    ] {
+        assert!(text.contains(&format!("{name} = ")), "{name} is not in the example");
+    }
+}
+
 #[test]
 fn drive_database_defaults_to_the_state_directory() {
     let drive = DriveConfig::default();

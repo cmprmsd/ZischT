@@ -1,13 +1,21 @@
-# Address the server listens on. Anything other than a loopback address requires `token`.
+# Example configuration for warp-local-server. Every setting the server knows
+# appears here, set or commented out, with its default. Lines of the form
+# "# name = value" are settings you can uncomment; docs/server.md explains them.
+
+# Address the server listens on (default "127.0.0.1:8787"). Anything other
+# than a loopback address requires `token`.
 listen = "127.0.0.1:8787"
 
-# Shared secret the terminal must present. Optional on loopback, required otherwise.
+# Shared secret the terminal must present (default: none). Optional on
+# loopback, required otherwise. Visible ASCII characters only, no spaces.
 # token = "change-me"
 
 # Model used for "auto" and unknown model ids, written "<provider name>/<model id>".
+# Required; it must be one of the models listed below.
 default_model = "melious/model-one"
 
-# Optional directory holding prompt files that replace the built-in prompts.
+# Optional directory holding prompt files that replace the built-in prompts
+# (system.md, and helpers/<kind>.md for the one-shot helpers). Default: none.
 # prompts_dir = "/home/me/.config/warp-local-server/prompts"
 
 # Warp Drive objects live in one SQLite file. Default: $STATE_DIRECTORY/drive.sqlite,
@@ -22,7 +30,7 @@ default_model = "melious/model-one"
 # When a conversation outgrows the model's context window, the oldest turns no
 # longer fit. With auto_compact (default true) the server first asks the model
 # to summarise those turns, shows the summary in the conversation ("Conversation
-# summarized") and continues from it; if that fails, or with auto_compact =
+# summarized") and continues from it; if that fails, or with auto_compact
 # false, they are left out without a summary. /compact in the terminal
 # summarises the whole conversation at any time. The window is the model's
 # context_window, or the profile's context window limit when that is smaller.
@@ -33,14 +41,16 @@ default_model = "melious/model-one"
 # failed command, `#` command search, workflow autofill, commit and pull
 # request text, conversation titles. Each makes one short model request to the
 # provider; docs/server.md lists what each one sends.
-# enabled = false turns them all off. model (default: default_model) names a
-# "<provider>/<model id>" to use for them, ideally a small fast one.
-# automatic = true turns on the two that fire by themselves after every command
-# you run (next command, prompt suggestion): they send your last 5 commands and
-# the last 2 000 characters of their output. Off by default.
-# pr_text = true lets the model write pull request titles and descriptions,
-# which the terminal publishes with `gh pr create` without showing them to you.
-# Off by default (the terminal then uses `gh pr create --fill`).
+#   enabled (default true): false turns them all off; the terminal then shows
+#     no suggestions and keeps the first line of a prompt as the title.
+#   automatic (default false): true turns on the two that fire by themselves
+#     after every command you run (next command, prompt suggestion); they send
+#     your last 5 commands and the last 2 000 characters of their output.
+#   pr_text (default false): true lets the model write pull request titles and
+#     descriptions, which the terminal publishes with `gh pr create` without
+#     showing them to you (off, the terminal uses `gh pr create --fill`).
+#   model (default: default_model): the "<provider>/<model id>" the helpers
+#     use, ideally a small fast one; it must be listed below.
 # [helpers]
 # enabled = true
 # automatic = false
@@ -49,12 +59,17 @@ default_model = "melious/model-one"
 
 [[providers]]
 name = "melious"                              # Must not contain "/".
-kind = "openai"                               # "openai" (default) or "scripted".
-base_url = "https://api.melious.ai/v1"
-api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key (or use `api_key`).
+kind = "openai"                               # "openai" (the default; "scripted" is for tests only).
+base_url = "https://api.melious.ai/v1"        # Required for "openai": http:// or https://.
+api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key.
+# Or write the key itself into this file (not both; prefer api_key_env):
+#   api_key = "your-key"
+# A provider without either (a local server) is sent no key.
+#
 # Token usage (the terminal's context ring) is asked for with
 # stream_options.include_usage; a server that refuses that field is asked again
 # without it, and from then on its usage is estimated.
+#
 # Seconds a response may stay silent before the server gives up on it
 # (default 120, minimum 5, maximum 3600). Raise it for a local model that
 # loads slowly.
@@ -67,19 +82,23 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # automatic-model entry: it is listed first and gets a different icon. Avoid
 # that word in names unless that is what you want.
 #
-# `vision = true` (default false) sends images the user attaches to a prompt to
-# the model, as image_url parts; for other models they are left out and the
-# model is told how many were.
-#
-# `max_tokens_field` names the request field for a limit on the answer's
-# length, which the one-shot helpers set: "max_tokens" (default) or
-# "max_completion_tokens" (OpenAI's o-series and gpt-5 models refuse
-# max_tokens).
+# Per model:
+#   id: required, as the provider names it.
+#   display_name (default: the id): the name in the terminal's model picker.
+#   context_window (default 128000): the model's real window in tokens; the
+#     server keeps every request within it (for Ollama: its num_ctx).
+#   vision (default false): true sends images attached to the newest prompt
+#     to the model, as image_url parts; for other models they are left out and
+#     the model is told how many were.
+#   max_tokens_field (default "max_tokens"): the request field for a limit on
+#     the answer's length, which the one-shot helpers set; "max_completion_tokens"
+#     for models that refuse max_tokens (OpenAI's o-series and gpt-5).
 [[providers.models]]
 id = "model-one"
 display_name = "Model One"
 context_window = 128000
 vision = false
+# max_tokens_field = "max_tokens"
 
 [[providers.models]]
 id = "model-two"
@@ -94,3 +113,4 @@ vision = true
 #
 # [[providers.models]]
 # id = "llama3"
+# context_window = 8192                       # Ollama's num_ctx, not the model's maximum
