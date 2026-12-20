@@ -39,6 +39,9 @@ fn app_with(provider: Option<Arc<dyn Provider>>) -> Router {
 fn app_with_drive(provider: Option<Arc<dyn Provider>>, drive: DriveStore) -> Router {
     let text = r#"
 default_model = "local/m"
+# The title helper would make one more provider call per first turn.
+[helpers]
+enabled = false
 [[providers]]
 name = "local"
 kind = "scripted"
@@ -60,6 +63,7 @@ context_window = 2000
         drive,
         capture: None,
         hub: warp_local_server::drive::hub::Hub::new(),
+        helper_slots: warp_local_server::helpers::Slots::new(),
     })
 }
 
@@ -3850,6 +3854,9 @@ fn small_app(
     let text = format!(
         r#"
 default_model = "local/small"
+# The title helper would make one more provider call per first turn.
+[helpers]
+enabled = false
 [[providers]]
 name = "local"
 kind = "scripted"
@@ -3875,6 +3882,7 @@ context_window = 4000
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
         hub: warp_local_server::drive::hub::Hub::new(),
+        helper_slots: warp_local_server::helpers::Slots::new(),
     });
     (app, seen)
 }

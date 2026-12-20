@@ -155,6 +155,23 @@
 #             conversation and the instructions in its user message; its
 #             fifth holds exactly system, the summary, the new prompt: none
 #             of the first three prompts or the first answer.
+#   helpers   the one-shot helpers (the mock answers helper requests by the
+#             "(helper: <kind>)" mark of their system prompt, from the
+#             script's "helpers"). ui-extras-helpers.sh runs `echo
+#             helper-token-1` (the next command shows as ghost text,
+#             helpers-1-ghost; Right puts it in the input unrun,
+#             helpers-2-accepted), then a failing `ls` (prompt suggestion
+#             banner, helpers-3-failed), types `# list files` (generated
+#             commands in command search, helpers-4-search), sends "name this
+#             chat" to the agent (titled by the title helper) and renames the
+#             conversation (helpers-6-renamed: no error toast), then stays
+#             idle for a minute and runs six commands in about a minute,
+#             recording the helper requests the mock got after each stage
+#             (helpers-rate.txt). Pass: the server answered each helper kind
+#             from the model, logged no helper_failed, no unhandled helper
+#             route and none of the commands, prompts, answers or titles; the
+#             mock got one agent request, and each helper request kind with
+#             its material (fenced, with the do-not-follow note).
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras),
 # which each phase clears first.
 # Exit 0 only if every phase passed.
@@ -162,7 +179,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact)
+all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact helpers)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -275,6 +292,7 @@ run() {
                 UI_ASK_KEYS="${UI_ASK_KEYS:-$keys}" UI_ASK_FOLLOW_UP="$follow_up")
             ;;
         compact) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-compact.sh") ;;
+        helpers) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers.sh") ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac
     echo "=== phase $phase"
@@ -301,6 +319,9 @@ run() {
             || { echo "e2e-extras: always-allow for writes was persisted" >&2; return 1; }
         grep -q '^ *write_to_pty *= *"always_ask"' "$settings" \
             || { echo "e2e-extras: the profile does not hold write_to_pty = \"always_ask\"" >&2; return 1; }
+    fi
+    if [[ "$phase" == helpers ]]; then
+        echo "== helper requests by stage"; cat "$base/$phase/helpers-rate.txt" 2>/dev/null
     fi
     if [[ "$phase" == plan ]]; then
         plan_drive "$base/$phase/drive.sqlite" || { echo "e2e-extras: the plan was not synced to Drive" >&2; return 1; }

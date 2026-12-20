@@ -83,6 +83,7 @@ fn app(token: Option<&str>) -> (axum::Router, Hub, DriveStore) {
         drive: drive.clone(),
         capture: None,
         hub: hub.clone(),
+        helper_slots: warp_local_server::helpers::Slots::new(),
     });
     (app, hub, drive)
 }

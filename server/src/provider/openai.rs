@@ -129,6 +129,9 @@ fn request_body(request: &ChatRequest, usage: bool) -> Value {
     if usage {
         body["stream_options"] = json!({"include_usage": true});
     }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
     if !request.tools.is_empty() {
         body["tools"] = request
             .tools

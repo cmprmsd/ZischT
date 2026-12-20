@@ -36,6 +36,8 @@ pub struct AppState {
     pub capture: Option<Capture>,
     /// Committed Drive changes for the live-update websocket.
     pub hub: Hub,
+    /// The one-shot helper completions in flight (at most two).
+    pub helper_slots: helpers::Slots,
 }
 
 /// Name of the environment variable that switches the capture on.
@@ -119,8 +121,10 @@ fn routes(state: AppState) -> Router {
             "/graphql/v2",
             post(graphql_handler).layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES)).get(drive::ws::upgrade),
         )
-        .route("/ai/generate_input_suggestions", post(helpers::generate_input_suggestions))
-        .route("/ai/generate_am_query_suggestions", post(helpers::generate_am_query_suggestions))
+        .route("/ai/generate_input_suggestions", post(helpers::next_command::handler))
+        .route("/ai/generate_am_query_suggestions", post(helpers::prompt_suggestion::handler))
+        .route("/ai/generate_code_review_content", post(helpers::commit_text::handler))
+        .route("/api/v1/agent/conversations/{id}/rename", post(helpers::rename::handler))
         .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
         .route("/ai/passive-suggestions", post(agent::passive_suggestions).layer(agent_limit))
         .fallback(unhandled)
@@ -340,7 +344,8 @@ pub(crate) fn log_field(text: &str) -> String {
     shown
 }
 
-/// Drive operations first, then the canned answers, else 404. The variables are
+/// Drive operations first, then the helpers' operations, then the canned
+/// answers, else 404. The variables are
 /// handed to the Drive module unread; they are never logged (the opt-in capture
 /// file is the one place they are written).
 async fn graphql_handler(
@@ -419,6 +424,9 @@ async fn graphql_answer(
                 (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new())
             }
         };
+    }
+    if let Some(answer) = helpers::graphql(state, operation, variables).await {
+        return (StatusCode::OK, Some(answer), Vec::new());
     }
     match graphql::graphql_answer(&state.config, operation) {
         Some(answer) => (StatusCode::OK, Some(answer), Vec::new()),

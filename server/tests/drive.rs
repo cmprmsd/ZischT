@@ -38,6 +38,7 @@ fn app_on(token: Option<&str>, capture: Option<Capture>, drive: DriveStore) -> (
         drive: drive.clone(),
         capture,
         hub: warp_local_server::drive::hub::Hub::new(),
+        helper_slots: warp_local_server::helpers::Slots::new(),
     });
     (app, drive)
 }

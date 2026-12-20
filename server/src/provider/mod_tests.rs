@@ -22,6 +22,7 @@ fn request() -> ChatRequest {
             images: Vec::new(),
         }],
         tools: Vec::new(),
+        max_tokens: None,
     }
 }
 

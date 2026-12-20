@@ -37,6 +37,10 @@ The expectations file is a JSON object; every key is optional:
                        with exactly this content
   "show":              mock request numbers whose last message is printed,
                        for recording what the model was given
+  "helper_requests_min": {kind: n}, at least n helper requests of that kind
+                       (the mock's <log>-helpers.jsonl)
+  "helper_user_contains": {kind: [text...]}, each text in the user message
+                       of some helper request of that kind
 
 Always checked: the mock rejected no request (a conversation a strict
 provider would refuse; the mock logs such a request with "rejected").
@@ -68,6 +72,13 @@ def main():
     rejected = [request for request in requests if request.get("rejected")]
     requests = [request for request in requests if not request.get("rejected")]
     by_number = {request["n"]: request for request in requests}
+
+    helper_log = args.mock_log[:-len(".jsonl")] if args.mock_log.endswith(".jsonl") else args.mock_log
+    try:
+        with open(helper_log + "-helpers.jsonl") as f:
+            helper_requests = [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        helper_requests = []
 
     failures = []
 
@@ -156,6 +167,15 @@ def main():
         for pattern in spec.get("matches", []):
             check(re.search(pattern, content) is not None,
                   f"request {number} last message matches {pattern!r}")
+
+    for kind, count in expect.get("helper_requests_min", {}).items():
+        actual = sum(1 for request in helper_requests if request.get("kind") == kind)
+        check(actual >= count, f"mock received at least {count} {kind} helper request(s) (found {actual})")
+    for kind, texts in expect.get("helper_user_contains", {}).items():
+        contents = [request.get("user_content") or "" for request in helper_requests if request.get("kind") == kind]
+        for text in texts:
+            check(any(text in content for content in contents),
+                  f"a {kind} helper request's user message contains {text!r}")
 
     for spec in expect.get("files", []):
         try:

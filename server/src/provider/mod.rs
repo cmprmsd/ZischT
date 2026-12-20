@@ -81,6 +81,9 @@ pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<ChatMessage>,
     pub tools: Vec<ToolSpec>,
+    /// The longest answer wanted, in tokens; `None` leaves it to the
+    /// provider (agent turns). The one-shot helpers set it.
+    pub max_tokens: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

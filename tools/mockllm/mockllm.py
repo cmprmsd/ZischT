@@ -21,6 +21,16 @@ runs names the command there), so a script can wait for a command whose id
 the terminal chose. Likewise "{{document_id}}" is replaced by the last
 "document_id <uuid>" any tool message names (a plan the terminal created).
 
+The script may instead be a JSON object {"rounds": [...], "helpers": {...}}.
+A request whose system message names a helper ("(helper: <kind>)", as the
+companion server's one-shot helper prompts do) is a helper request: it uses
+up no round and is answered with helpers[<kind>], a text or a list of texts
+answering that kind's first, second, ... request (the last repeats); a kind
+the script does not name is answered with an empty text. Helper requests are
+logged, one JSON line each, to <log>-helpers.jsonl (the log's name without
+.jsonl): kind, the kind's request number, max_tokens, the system message's
+first line and the user message (cut to 4000 characters).
+
 Like a strict provider, the mock answers HTTP 400 with an OpenAI-style error
 body, and uses up no round, when the conversation is not one such a provider
 accepts: a tool message that answers no call of the assistant message it
@@ -44,6 +54,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXHAUSTED = {"text": "script exhausted"}
+HELPER = re.compile(r"\(helper: ([a-z_]+)\)")
 COMMAND_ID = re.compile(r"command_id ([^)\s]+)")
 DOCUMENT_ID = re.compile(r"document_id ([0-9a-fA-F-]{36})")
 TOOL_CONTENT_CHARS = 400
@@ -175,13 +186,41 @@ def log_entry(number, body):
     }
 
 
+def helper_kind(body):
+    """The helper a request comes from, or None for an agent request."""
+    messages = body.get("messages") or []
+    if messages and messages[0].get("role") == "system":
+        match = HELPER.search(str(messages[0].get("content") or "").split("\n", 1)[0])
+        if match:
+            return match.group(1)
+    return None
+
+
+def helper_log_path(log_path):
+    base = log_path[:-len(".jsonl")] if log_path.endswith(".jsonl") else log_path
+    return base + "-helpers.jsonl"
+
+
+def helper_answer(helpers, kind, number):
+    """The text answering the number-th request (from 1) of this kind."""
+    answer = helpers.get(kind, "")
+    if isinstance(answer, list):
+        answer = answer[min(number, len(answer)) - 1] if answer else ""
+    return answer
+
+
 def make_server(host: str, port: int, script_path: str, log_path: str) -> ThreadingHTTPServer:
     with open(script_path) as f:
         script = json.load(f)
+    helpers = {}
+    if isinstance(script, dict):
+        helpers = script.get("helpers") or {}
+        script = script.get("rounds") or []
     if not isinstance(script, list):
         raise ValueError(f"{script_path}: the script must be a JSON list of rounds")
     lock = threading.Lock()
     counter = itertools.count(1)
+    helper_counts = {}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -198,6 +237,10 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
                 self._plain(400, b'{"error":{"message":"body is not JSON"}}')
                 return
             messages = body.get("messages") or []
+            kind = helper_kind(body)
+            if kind is not None:
+                self._helper(kind, body, messages)
+                return
             error = conversation_error(messages)
             with lock:
                 entry = log_entry(None, body)
@@ -216,12 +259,27 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
                 return
             round_ = script[number - 1] if number <= len(script) else EXHAUSTED
             command_id = placeholder_values(body.get("messages") or [])
+            usage_asked = bool((body.get("stream_options") or {}).get("include_usage"))
+            self._stream(round_, number, command_id, usage_asked)
+
+        def _helper(self, kind, body, messages):
+            with lock:
+                number = helper_counts.get(kind, 0) + 1
+                helper_counts[kind] = number
+                user = [str(m.get("content") or "") for m in messages if m.get("role") == "user"]
+                entry = {"kind": kind, "n": number, "max_tokens": body.get("max_tokens"),
+                         "system_first_line": str(messages[0].get("content") or "").split("\n", 1)[0],
+                         "user_content": (user[-1] if user else "")[:USER_CONTENT_CHARS]}
+                with open(helper_log_path(log_path), "a") as log:
+                    log.write(json.dumps(entry) + "\n")
+            self._stream({"text": helper_answer(helpers, kind, number)}, 0, None, False)
+
+        def _stream(self, round_, number, command_id, usage_asked):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            usage_asked = bool((body.get("stream_options") or {}).get("include_usage"))
             for index, item in enumerate(round_chunks(round_, number, command_id, usage_asked)):
                 self.wfile.write(f"data: {json.dumps(item)}\n\n".encode())
                 self.wfile.flush()

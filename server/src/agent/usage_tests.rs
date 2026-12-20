@@ -26,6 +26,7 @@ fn a_call_without_reported_usage_is_estimated_at_four_characters_per_token() {
         model: "m".into(),
         messages: vec![ChatMessage::text(Role::User, "x".repeat(400))],
         tools: Vec::new(),
+        max_tokens: None,
     };
     let call = estimate_call(&request, &"y".repeat(40), &[]);
     assert_eq!(call.prompt_tokens, 100);

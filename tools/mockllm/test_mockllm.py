@@ -118,6 +118,28 @@ class MockLlmTest(unittest.TestCase):
             answers.append("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks))
         self.assertEqual(answers, ["one", "two", "script exhausted"])
 
+    def test_helper_requests_use_no_round_and_are_logged_apart(self):
+        self.start({"rounds": [{"text": "agent"}],
+                    "helpers": {"next_command": ["git status", "ls"], "title": "A title"}})
+
+        def helper(kind):
+            data = self.chat([{"role": "system", "content": f"# Something (helper: {kind})\nmore"},
+                              {"role": "user", "content": f"data for {kind}"}])
+            return "".join(c["choices"][0]["delta"].get("content") or "" for c in self.chunks(data))
+
+        self.assertEqual([helper("next_command") for _ in range(3)], ["git status", "ls", "ls"])
+        self.assertEqual(helper("title"), "A title")
+        self.assertEqual(helper("commands"), "")
+        chunks = self.chunks(self.chat([{"role": "user", "content": "go"}]))
+        self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks), "agent")
+        self.assertEqual([line["n"] for line in self.lines()], [1])
+        with open(self.log_path[:-len(".jsonl")] + "-helpers.jsonl") as f:
+            helpers = [json.loads(line) for line in f]
+        self.assertEqual([(h["kind"], h["n"]) for h in helpers],
+                         [("next_command", 1), ("next_command", 2), ("next_command", 3), ("title", 1), ("commands", 1)])
+        self.assertEqual(helpers[0]["user_content"], "data for next_command")
+        self.assertEqual(helpers[0]["system_first_line"], "# Something (helper: next_command)")
+
     def test_requests_are_logged(self):
         self.start([{"text": "ok"}])
         self.chat(

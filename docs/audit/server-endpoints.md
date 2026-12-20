@@ -84,6 +84,28 @@ agent exchange of `e2e-agent.sh` still passes. The model request is sent
 one event-loop turn after startup authentication, because the model list
 is registered after that point.
 
+## One-shot helpers (agent extras, Task 9)
+
+Seen with `scripts/e2e-extras.sh helpers` (patches 0001-0012, mock
+provider, helpers on). All carried the token; the server now answers each
+(before, the first two got neutral answers and the rest a 404).
+
+| Request | When the terminal sends it | Answer | Model requests |
+|---|---|---|---|
+| `POST /ai/generate_input_suggestions` | after every command run in the terminal (not in an agent conversation), input empty | next command as `most_likely_action` (ghost text) | one per command |
+| `POST /ai/generate_am_query_suggestions` | after every such command, success or failure | a `simple` prompt suggestion (banner) | one per failed command only |
+| `POST /graphql/v2` `GenerateCommands` | `# <description>` in the input, after a 50 ms pause in typing | up to three commands for command search | one per request |
+| `POST /graphql/v2` `GenerateMetadataForCommand` | "autofill" in the Drive workflow editor | title, description, parameterised command | one per click |
+| `POST /ai/generate_code_review_content` | commit dialog opened; PR created with AI text | commit message, PR title, PR description | one per output |
+| `POST /api/v1/agent/conversations/{id}/rename` | `/rename-conversation`, conversation list | the title echoed | none |
+| (in the first agent turn's stream) | first answer of a conversation | `update_task_description` with a generated title | one per conversation |
+
+Measured: nothing while the terminal sat idle for 60 s; six commands in
+about a minute (two failing) gave 6 next-command and 2 prompt-suggestion
+model requests; `# list files` typed at 30 ms a key gave one
+`GenerateCommands` in one run and two in another (a pause in the typing longer
+than the 50 ms debounce sends the query so far; the earlier one is aborted).
+
 ## Still not seen, and why
 
 | Missing | Reason |
@@ -98,7 +120,7 @@ is registered after that point.
   subscription (`crates/warp_graphql`, `app/src/server/server_api/`).
 - Agent: `POST {server}/ai/multi-agent` and `/ai/passive-suggestions`,
   protobuf request, server-sent events back (`warp_multi_agent_api`).
-- Further `/ai/*` helpers (block titles, suggestions, transcription).
+- Further `/ai/*` helpers (block titles, transcription).
 
 These are enumerated per feature in the server plans; this file only
 records what was actually seen on the wire.

@@ -112,6 +112,7 @@ async fn main() -> ExitCode {
         drive,
         capture,
         hub: hub.clone(),
+        helper_slots: warp_local_server::helpers::Slots::new(),
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),

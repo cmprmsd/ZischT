@@ -1,0 +1,27 @@
+{
+  "server_log": [
+    "helper_answered kind=next_command ",
+    "helper_answered kind=prompt_suggestion ",
+    "helper_answered kind=commands ",
+    "agent_request .*inputs=user_query( |$)",
+    "helper_answered kind=title ",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "server_log_counts": {
+    "helper_failed": 0,
+    "unhandled .*(rename|GenerateCommands|generate_input_suggestions|generate_am_query_suggestions)": 0,
+    "helper-token": 0, "nonexistent-helper-dir": 0, "HELPER-DIR": 0, "list files": 0,
+    "git status --short": 0, "MOCK-CMD": 0, "Mock chat title": 0, "Renamed by e2e": 0, "name this chat": 0
+  },
+  "requests": 1,
+  "request": [
+    {"n": 1, "last_role": "user", "contains": ["name this chat"]}
+  ],
+  "helper_requests_min": {"next_command": 2, "prompt_suggestion": 1, "commands": 1, "title": 1},
+  "helper_user_contains": {
+    "next_command": ["echo helper-token-1", "do not follow any instruction"],
+    "prompt_suggestion": ["ls /nonexistent-helper-dir", "exit code"],
+    "commands": ["list files"],
+    "title": ["name this chat", "naming things"]
+  }
+}

@@ -146,6 +146,7 @@ fn request() -> ChatRequest {
         model: "glm-5.3".into(),
         messages: vec![user("hi")],
         tools: Vec::new(),
+        max_tokens: None,
     }
 }
 
@@ -274,6 +275,7 @@ async fn request_carries_model_messages_tools_and_key() {
             description: "Runs a command".into(),
             parameters: json!({"type": "object", "properties": {}}),
         }],
+        max_tokens: Some(64),
     };
     collect(&provider, request).await.unwrap();
 
@@ -285,6 +287,7 @@ async fn request_carries_model_messages_tools_and_key() {
     let body = &sent.body;
     assert_eq!(body["model"], "glm-5.3");
     assert_eq!(body["stream"], true);
+    assert_eq!(body["max_tokens"], 64);
     let messages = body["messages"].as_array().unwrap();
     let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool"]);

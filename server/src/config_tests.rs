@@ -279,3 +279,24 @@ fn auto_compaction_is_on_unless_the_agent_section_turns_it_off() {
     let unknown = format!("{MINIMAL}\n[agent]\nauto_compact_typo = true\n");
     assert!(Config::from_toml(&unknown).is_err());
 }
+
+#[test]
+fn helpers_are_on_with_the_default_model_unless_configured() {
+    let config = Config::from_toml(MINIMAL).unwrap();
+    assert!(config.helpers.enabled);
+    assert_eq!(config.helpers.model, None);
+    let (provider, model) = config.helper_model();
+    assert_eq!((provider.name.as_str(), model.id.as_str()), ("melious", "glm-5.3"));
+
+    let off = format!("{MINIMAL}\n[helpers]\nenabled = false\n");
+    assert!(!Config::from_toml(&off).unwrap().helpers.enabled);
+
+    let two = format!("{MINIMAL}[[providers.models]]\nid = \"small\"\n[helpers]\nmodel = \"melious/small\"\n");
+    let config = Config::from_toml(&two).unwrap();
+    assert_eq!(config.helper_model().1.id, "small");
+
+    let unknown = format!("{MINIMAL}\n[helpers]\nmodel = \"melious/nope\"\n");
+    assert!(matches!(Config::from_toml(&unknown), Err(ConfigError::Invalid(_))));
+    let typo = format!("{MINIMAL}\n[helpers]\nenable = false\n");
+    assert!(matches!(Config::from_toml(&typo), Err(ConfigError::Parse(_))));
+}

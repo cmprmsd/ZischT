@@ -1,0 +1,11 @@
+{
+  "rounds": [
+    {"text": "Sure: this chat is about naming things."}
+  ],
+  "helpers": {
+    "next_command": "git status --short",
+    "prompt_suggestion": "Find out why HELPER-DIR is missing",
+    "commands": "```json\n[{\"command\": \"ls -la\", \"description\": \"List all files MOCK-CMD\"}, {\"command\": \"ls -1\", \"description\": \"One file per line\"}]\n```",
+    "title": "Mock chat title"
+  }
+}

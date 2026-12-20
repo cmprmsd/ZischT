@@ -29,7 +29,8 @@ server_log="$out/server.log"
 mock_log="$out/mockllm.jsonl"
 url="${WARP_SERVER_ROOT_URL:-http://127.0.0.1:8787}"
 mkdir -p "$out"
-rm -f "$mock_log"
+# The mock logs helper requests apart, to mockllm-helpers.jsonl.
+rm -f "$mock_log" "$out/mockllm-helpers.jsonl"
 
 # TERM, then KILL after a short grace period: a wrapper that does not pass the
 # signal on must not hang the run.

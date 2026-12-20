@@ -65,6 +65,7 @@ async fn proxy_variables_are_ignored() {
             images: Vec::new(),
         }],
         tools: Vec::new(),
+        max_tokens: None,
     };
     let events: Vec<_> = provider.stream(request).await.unwrap().collect().await;
 

@@ -164,6 +164,27 @@ prompts_dir = "/home/you/.config/warp-local-server/prompts"
 
 Restart the service once after adding `prompts_dir`. After that, the file is read again on every request, so edits apply to the next message without a restart. If the file is missing or unreadable, the built-in prompt is used (an unreadable file is logged as a warning). The server appends an "Environment" section (working directory, shell, git state, project rules) after your text.
 
+## One-shot helpers
+
+Besides agent conversations, the terminal asks the server for small things, and the server answers each with one short request to a model:
+
+- **Next command**: after every command you run in the terminal (not in an agent conversation), the predicted next command appears as grey text in the empty input; the right-arrow key takes it into the input, and nothing runs until you press Enter.
+- **Prompt suggestion**: after a command fails, a banner under it offers a prompt for the agent; it is sent only when you click it or press its keys. The terminal asks after successful commands too, but the server only asks the model about failed ones.
+- **`#` command search**: typing `#` and a description in the input lists up to three generated commands; choosing one puts it in the input.
+- **Workflow autofill** in the Warp Drive workflow editor, **commit messages and pull request text** in the code review dialogs, and the **title** of a new agent conversation (from your first message and the start of the answer; the turn waits for it at most 2 seconds, otherwise the first line of your message stays the title).
+
+Renaming a conversation is answered without a model.
+
+With a paid provider, mind the ones that fire by themselves: the next-command suggestion makes one model request per command you run, plus one for each failed command; in a measured minute of six commands, two of them failing, that was 8 requests. Nothing is sent while the terminal is idle. `#` search asks whenever the typing pauses for 50 ms, so slow typing makes several requests (the earlier ones are cancelled). At most two helper requests run at once; another one gets no suggestion rather than waiting.
+
+```toml
+[helpers]
+enabled = true                  # false: no helper calls a model; the terminal shows no suggestions
+model = "openrouter/small-fast" # optional; default: default_model
+```
+
+A small, fast model is a good choice for `model`. A helper that fails or takes longer than 10 seconds shows nothing in the terminal and logs `helper_failed kind=<kind> reason=<reason>`; what you typed and what the model answered are never logged. Each helper's prompt can be replaced like the system prompt: put `helpers/<kind>.md` in your `prompts_dir` (kinds: `next_command`, `prompt_suggestion`, `commands`, `workflow_metadata`, `commit_message`, `pr_title`, `pr_description`, `title`; the built-in ones are in the source tree under `server/prompts/helpers/`).
+
 ## Warp Drive
 
 The server stores your Warp Drive: notebooks, workflows, folders, and the objects Warp keeps there for rules, agent profiles, MCP servers, prompts, environment variables and synced settings. The terminal's own Drive panel works as usual against it.
@@ -263,7 +284,7 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 ## What is not there yet
 
 - Rules, agent profiles and MCP servers kept in Warp Drive are stored and shared between terminals, but the agent does not use them yet.
-- MCP tools, input and query suggestions, block titles, Claude Code integration and summarising of long histories are not implemented. When a conversation outgrows the model's context window, the reply ends with a context-window-exceeded message; start a new conversation (there is no summarising yet).
+- MCP tools, block titles, Claude Code integration and summarising of long histories are not implemented. When a conversation outgrows the model's context window, the reply ends with a context-window-exceeded message; start a new conversation (there is no summarising yet).
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
 

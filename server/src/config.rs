@@ -119,6 +119,34 @@ impl Default for AgentConfig {
     }
 }
 
+/// The one-shot helpers (`[helpers]`): next command, prompt suggestion,
+/// `#` command search, workflow autofill, commit and PR text, the
+/// conversation title.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelpersConfig {
+    /// Whether the helpers call a model at all (default true). Off, every
+    /// helper gives the answer the terminal reads as "nothing to suggest".
+    #[serde(default = "default_helpers_enabled")]
+    pub enabled: bool,
+    /// The model the helpers use, "<provider>/<model>" (default:
+    /// `default_model`).
+    pub model: Option<String>,
+}
+
+fn default_helpers_enabled() -> bool {
+    true
+}
+
+impl Default for HelpersConfig {
+    fn default() -> Self {
+        HelpersConfig {
+            enabled: default_helpers_enabled(),
+            model: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub listen: SocketAddr,
@@ -127,6 +155,7 @@ pub struct Config {
     pub prompts_dir: Option<PathBuf>,
     pub drive: DriveConfig,
     pub agent: AgentConfig,
+    pub helpers: HelpersConfig,
     pub providers: Vec<ProviderConfig>,
 }
 
@@ -158,6 +187,7 @@ impl fmt::Debug for Config {
             .field("prompts_dir", &self.prompts_dir)
             .field("drive", &self.drive)
             .field("agent", &self.agent)
+            .field("helpers", &self.helpers)
             .field("providers", &self.providers)
             .finish()
     }
@@ -174,6 +204,8 @@ struct RawConfig {
     drive: DriveConfig,
     #[serde(default)]
     agent: AgentConfig,
+    #[serde(default)]
+    helpers: HelpersConfig,
     #[serde(default)]
     providers: Vec<RawProvider>,
 }
@@ -259,10 +291,18 @@ impl Config {
             prompts_dir: raw.prompts_dir,
             drive: raw.drive,
             agent: raw.agent,
+            helpers: raw.helpers,
             providers,
         };
         if !config.model_ids().contains(&config.default_model) {
             return Err(ConfigError::UnknownDefaultModel(config.default_model));
+        }
+        if let Some(model) = &config.helpers.model {
+            if !config.model_ids().contains(model) {
+                return Err(ConfigError::Invalid(format!(
+                    "[helpers] model {model:?} is not one of the configured models"
+                )));
+            }
         }
         Ok(config)
     }
@@ -284,6 +324,14 @@ impl Config {
         }
         // `from_toml` guarantees the default model exists.
         self.find_model(&self.default_model)
+            .unwrap_or_else(|| unreachable!("default model validated at load"))
+    }
+
+    /// The model of the one-shot helpers: `[helpers] model`, else the default model.
+    pub fn helper_model(&self) -> (&ProviderConfig, &ModelConfig) {
+        let id = self.helpers.model.as_deref().unwrap_or(&self.default_model);
+        self.find_model(id)
+            .or_else(|| self.find_model(&self.default_model))
             .unwrap_or_else(|| unreachable!("default model validated at load"))
     }
 

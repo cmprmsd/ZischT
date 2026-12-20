@@ -27,7 +27,7 @@ use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
 use warp_multi_agent_api::{Message, Request, ResponseEvent};
 
 use crate::config::{Config, ModelConfig, ProviderConfig};
-use crate::drive::DriveStore;
+use crate::helpers;
 use crate::http::{log_field, AppState};
 use crate::provider::{
     ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
@@ -55,13 +55,7 @@ pub async fn multi_agent(State(state): State<AppState>, body: Bytes) -> Response
         Err(response) => return response,
     };
     let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
-    tokio::spawn(run_turn(
-        Arc::clone(&state.config),
-        Arc::clone(&state.providers),
-        state.drive.clone(),
-        request,
-        sender,
-    ));
+    tokio::spawn(run_turn(state, request, sender));
     let frames = futures::stream::unfold(receiver, |mut receiver| async move {
         let frame = receiver.recv().await?;
         Some((Ok::<Bytes, Infallible>(frame), receiver))
@@ -125,6 +119,8 @@ struct Output {
     /// Sent with the first model output, so the block shows the model.
     model_used: Option<Message>,
     text_chars: usize,
+    /// The start of the turn's text, for the title helper.
+    answer_start: String,
     tool_names: Vec<&'static str>,
     /// The tokens of the turn's provider calls.
     tally: Tally,
@@ -221,6 +217,9 @@ impl Output {
         } else {
             delta.to_owned()
         };
+        if self.text_chars < helpers::title::INPUT_CHARS {
+            self.answer_start.push_str(&delta);
+        }
         self.text_chars += delta.chars().count();
         match &self.text_message_id {
             Some(message_id) => {
@@ -311,13 +310,10 @@ impl Output {
     }
 }
 
-async fn run_turn(
-    config: Arc<Config>,
-    providers: Arc<Providers>,
-    drive: DriveStore,
-    request: Request,
-    sender: mpsc::Sender<Bytes>,
-) {
+async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>) {
+    let config = Arc::clone(&state.config);
+    let providers = Arc::clone(&state.providers);
+    let drive = state.drive.clone();
     let vision = config
         .resolve_model(&history::wire_model(&request))
         .1
@@ -367,6 +363,7 @@ async fn run_turn(
     let echoes = std::mem::take(&mut turn.echoes);
     let closing = std::mem::take(&mut turn.closing);
     let title = title(&echoes);
+    let first_query = first_query(&echoes);
 
     let mut output = Output {
         sender,
@@ -381,6 +378,7 @@ async fn run_turn(
             model.display_name.as_deref().unwrap_or(&model.id),
         )),
         text_chars: 0,
+        answer_start: String::new(),
         tool_names: Vec::new(),
         tally: Tally::default(),
         context_after_summary: None,
@@ -429,9 +427,22 @@ async fn run_turn(
                 .await?;
         }
         let outcome = respond(&config, &providers, &turn, &rules, window, &mut output).await?;
-        // The title is the conversation's, so the root task's.
+        // The title is the conversation's, so the root task's. After a
+        // first answer the title helper may name the conversation; it is
+        // waited for at most `helpers::title::WAIT`, since the stream (and
+        // the terminal's spinner) ends with `finished`, and the first line
+        // of the query stays when it is slower, fails or is turned off.
         if turn.is_first {
             if let Some(title) = title {
+                let generated = match (&outcome, &first_query) {
+                    (Ok(()), Some(query))
+                        if turn.cli.is_none() && matches!(turn.kind, TurnKind::Inputs) =>
+                    {
+                        helpers::title::within(&state, query, &output.answer_start).await
+                    }
+                    _ => None,
+                };
+                let title = generated.unwrap_or(title);
                 output
                     .send(events::update_task_description(&turn.root_task_id, &title))
                     .await?;
@@ -524,6 +535,14 @@ fn attached_summary(echoes: &[Message]) -> String {
     } else {
         parts.join(";")
     }
+}
+
+/// The first user query as the user typed it.
+fn first_query(echoes: &[Message]) -> Option<String> {
+    echoes.iter().find_map(|echo| match &echo.message {
+        Some(message::Message::UserQuery(query)) => Some(query.query.clone()),
+        _ => None,
+    })
 }
 
 /// The conversation title: the first line of the first user query as the
@@ -706,6 +725,7 @@ async fn respond(
         model: model.id.clone(),
         messages,
         tools: specs,
+        max_tokens: None,
     };
 
     let mut todo_lists = turn.todos.clone();
