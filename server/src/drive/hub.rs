@@ -37,11 +37,11 @@ const REMEMBER_DELETED: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct Deleted {
     uids: HashSet<String>,
-    order: VecDeque<(std::time::Instant, String)>,
+    order: VecDeque<(Instant, String)>,
 }
 
 impl Deleted {
-    fn forget_old(&mut self, now: std::time::Instant) {
+    fn forget_old(&mut self, now: Instant) {
         while let Some((at, _)) = self.order.front() {
             if now.duration_since(*at) < REMEMBER_DELETED {
                 break;
@@ -110,7 +110,7 @@ impl Hub {
     /// deleted shortly before is dropped: it would make terminals list the
     /// object again until their next poll.
     pub fn publish(&self, change: Change) {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let mut deleted = self.inner.deleted.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         deleted.forget_old(now);
         match &change {

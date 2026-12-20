@@ -218,6 +218,8 @@ Nothing after this task starts until it passes. It is the spec's early experimen
 
 ### Task 5: Websocket endpoint
 
+> Superseded by the follow-ups to the final review: the `connection_init` timeout is 3 s (not 10 s), sockets waiting for it have a separate pool of 8 (a full pool refuses the upgrade with 503), and only acknowledged connections count toward the 32, so the 33rd is closed with 1013 at acknowledgement instead of a 503 at the upgrade (tests `no_connection_init_within_3_seconds_closes_with_4408`, `at_most_32_acknowledged_connections`).
+
 **Files:**
 - Create: `server/src/drive/{hub,ws}.rs`, `server/tests/drive_ws.rs`, `tools/drivecheck/drivecheck.py`
 - Modify: `server/Cargo.toml` (axum `ws`), `server/src/http.rs`, `server/src/main.rs`

@@ -1341,6 +1341,24 @@ async fn sockets_without_connection_init_do_not_count_for_the_holds() {
 }
 
 #[tokio::test]
+async fn a_socket_without_connection_init_does_not_clear_holds_taken_over_http() {
+    // No acknowledged terminal is connected; the hold was taken over HTTP alone.
+    let server = start(None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    // A peer that never sends connection_init connects and drops.
+    let mut silent = connect(&server).await;
+    silent.close(None).await.unwrap();
+    while next_frame(&mut silent).await != Frame::End {}
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        assert!(server.drive.get(&uid).await.unwrap().unwrap().current_editor, "the hold was cleared");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
 async fn push_is_not_sent_before_the_http_answer_is_ready() {
     // The push waits PUSH_DELAY (200 ms) after the answer was built, so that it
     // does not reach the terminal that sent the mutation before its answer
