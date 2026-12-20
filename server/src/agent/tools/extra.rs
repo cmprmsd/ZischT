@@ -150,8 +150,10 @@ pub(super) fn render(result: &HistoryResult, call: Option<&str>) -> Option<Strin
 // send_input_to_command
 // ---------------------------------------------------------------------------
 
-/// Most bytes one call sends, after decoding.
-pub const MAX_INPUT_BYTES: usize = 4096;
+/// Most bytes one call sends, after decoding (a line's carriage return
+/// included): enough for a prompt's answer or a short paste, small enough
+/// that the approval card showing the input rarely outgrows the window.
+pub const MAX_INPUT_BYTES: usize = 1024;
 
 /// Key names accepted as the whole of a raw input, and their bytes.
 const KEYS: [(&str, &[u8]); 4] = [
@@ -194,10 +196,10 @@ fn send_input_spec() -> (&'static str, Value) {
         "Send input to a command that is still running, by the command_id that \
          run_shell_command or wait_for_command gave for it: answer a prompt, type into a \
          REPL, or stop the command. The user may be asked to approve each input. Modes: \
-         line (default) types the text and presses Enter, so do not end it with a \
+         line (default) types one line of text and presses Enter, so do not end it with a \
          newline; block pastes multi-line text as it is; raw sends bytes, with \\xNN for one byte \
          (\\x1b[A is the Up key) and \\\\ for a backslash, or the whole input one of the key \
-         names ctrl-c (interrupt), ctrl-d (end of input), enter and esc. At most 4096 bytes \
+         names ctrl-c (interrupt), ctrl-d (end of input), enter and esc. At most 1024 bytes \
          per call. The result is the command's output shortly after the input, or its final \
          result if it finished.",
         object(
@@ -235,7 +237,7 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
         "command_id is empty: give the command_id of the still-running command.",
     )?;
     let (input, mode) = match arguments.mode.as_deref().unwrap_or("line") {
-        "line" => (line_input(&arguments.input), mode::Mode::Raw(())),
+        "line" => (line_input(&arguments.input)?, mode::Mode::Raw(())),
         "block" => {
             require(
                 !arguments.input.is_empty(),
@@ -279,17 +281,23 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
 }
 
 /// The text and a carriage return (Enter), sent raw. One line break the
-/// model put at the end is dropped rather than sent as a second Enter.
-fn line_input(input: &str) -> Vec<u8> {
+/// model put at the end is dropped rather than sent as a second Enter; one
+/// left inside is repaired, since it would press Enter in the middle.
+fn line_input(input: &str) -> Result<Vec<u8>, String> {
     let input = input
         .strip_suffix("\r\n")
         .or_else(|| input.strip_suffix('\n'))
         .or_else(|| input.strip_suffix('\r'))
         .unwrap_or(input);
+    require(
+        !input.contains(['\n', '\r']),
+        "input holds a line break: line mode types one line and presses Enter. For \
+         multi-line text use block mode, or send each line in separate calls.",
+    )?;
     let mut bytes = Vec::with_capacity(input.len() + 1);
     bytes.extend_from_slice(input.as_bytes());
     bytes.push(b'\r');
-    bytes
+    Ok(bytes)
 }
 
 /// The whole input as a key name is matched without surrounding spaces and
@@ -564,6 +572,10 @@ fn create_plan_call(arguments: Value) -> Result<Tool, String> {
     let arguments: CreatePlanArguments = read_arguments(CREATE_PLAN, arguments)?;
     let title = arguments.title.trim();
     require(
+        !title.is_empty(),
+        "title is empty: give the plan a short title on one line.",
+    )?;
+    require(
         !title.contains(['\n', '\r']),
         "title must be one line: put the details into content.",
     )?;
@@ -600,7 +612,7 @@ fn edit_plan_call(arguments: Value) -> Result<Tool, String> {
     let arguments: EditPlanArguments = read_arguments(EDIT_PLAN, arguments)?;
     let document_id = document_id(&arguments.document_id)?;
     require(
-        !arguments.search.is_empty(),
+        !arguments.search.trim().is_empty(),
         "search is empty: copy the text to replace from the plan (read_plan shows it).",
     )?;
     within(&arguments.search, PLAN_CONTENT_CHARS, "search")?;
@@ -682,7 +694,9 @@ fn created_result(result: Option<&create_documents_result::Result>) -> String {
             .map(|created| {
                 format!(
                     "Created the plan; it is open in a pane beside the conversation. \
-                     document_id {} (use it with edit_plan and read_plan).",
+                     document_id {} (use it with edit_plan and read_plan). The editor may \
+                     reformat the text and the user may edit it, so call read_plan before \
+                     edit_plan and copy search from what it shows.",
                     line(&created.document_id)
                 )
             })
@@ -925,16 +939,19 @@ fn asked_questions(call: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The text of the question an answer belongs to: by its id `qN`, else by
-/// the answer's position.
-fn question_text(asked: &[String], id: &str, position: usize) -> String {
-    let index = id
-        .strip_prefix('q')
+/// The index of the question an answer belongs to: by its id `qN`, else by
+/// the answer's position; None when neither names an asked question.
+fn question_index(asked: &[String], id: &str, position: usize) -> Option<usize> {
+    id.strip_prefix('q')
         .and_then(|number| number.parse::<usize>().ok())
         .and_then(|number| number.checked_sub(1))
         .filter(|index| *index < asked.len())
-        .or_else(|| (position < asked.len()).then_some(position));
-    match index.map(|index| asked[index].as_str()) {
+        .or_else(|| (position < asked.len()).then_some(position))
+}
+
+/// The text of the question an answer belongs to (`question_index`).
+fn question_text(asked: &[String], id: &str, position: usize) -> String {
+    match question_index(asked, id, position).map(|index| asked[index].as_str()) {
         Some(text) if !text.is_empty() => line(&cut(text, QUESTION_CHARS)),
         _ => format!("(question {})", line(&cut(id, LABEL_CHARS))),
     }
@@ -977,7 +994,10 @@ fn answers(result: Option<&ask_user_question_result::Result>, call: Option<&str>
         let Some(answer_item::Answer::MultipleChoice(choice)) =
             item.answer.as_ref().filter(|_| answered(item))
         else {
-            text.push_str("skipped, no answer.");
+            text.push_str(match item.answer {
+                Some(answer_item::Answer::Skipped(())) => "skipped, no answer.",
+                _ => "no answer.",
+            });
             continue;
         };
         let labels: Vec<String> = choice
@@ -996,6 +1016,21 @@ fn answers(result: Option<&ask_user_question_result::Result>, call: Option<&str>
                 text,
                 "\nIn the user's own words:\n{}",
                 fenced(&cut(other, OTHER_TEXT_CHARS))
+            );
+        }
+    }
+    // Questions the terminal returned no answer item for.
+    let covered: Vec<usize> = answers
+        .iter()
+        .enumerate()
+        .filter_map(|(position, item)| question_index(&asked, &item.question_id, position))
+        .collect();
+    for index in 0..asked.len() {
+        if !covered.contains(&index) {
+            let _ = write!(
+                text,
+                "\n\nQuestion: {}\nAnswer: no answer.",
+                question_text(&asked, &question_id(index), index)
             );
         }
     }

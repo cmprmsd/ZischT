@@ -91,7 +91,7 @@ fn line_mode_sends_the_text_and_a_carriage_return_as_raw_bytes() {
     assert_eq!(write(&arguments.to_string()).input.len(), MAX_INPUT_BYTES);
     let over = "a".repeat(MAX_INPUT_BYTES);
     let arguments = serde_json::json!({"command_id": "c", "input": over});
-    assert!(send(&arguments.to_string()).unwrap_err().contains("4096"));
+    assert!(send(&arguments.to_string()).unwrap_err().contains("1024"));
 
     // History shows it as line again, and a call in the terminal's own line
     // mode (older history) as line too.
@@ -297,7 +297,7 @@ fn an_unknown_key_name_is_repaired_not_sent() {
     let long = "a".repeat(MAX_INPUT_BYTES + 1);
     let error =
         send(&serde_json::json!({"command_id": "c", "input": long}).to_string()).unwrap_err();
-    assert!(error.contains("4096"), "{error}");
+    assert!(error.contains("1024"), "{error}");
     let fits = r"\x41".repeat(MAX_INPUT_BYTES);
     assert_eq!(
         write(&serde_json::json!({"command_id": "c", "input": fits, "mode": "raw"}).to_string())
@@ -677,4 +677,88 @@ fn block_mode_with_control_bytes_is_repaired_not_sent() {
     let plain = write(r#"{"command_id":"c","input":"a\n\tb","mode":"block"}"#);
     assert_eq!(plain.input, b"a\n\tb");
     assert_eq!(mode_of(&plain), Some(mode::Mode::Block(())));
+}
+
+// ---------------------------------------------------------------------------
+// Task 10a
+// ---------------------------------------------------------------------------
+
+#[test]
+fn input_is_at_most_1024_bytes_after_decoding() {
+    assert_eq!(MAX_INPUT_BYTES, 1024);
+    // Block mode counts the text; raw mode the decoded bytes.
+    let fits = "a\n".repeat(512);
+    assert_eq!(
+        write(&json!({"command_id": "c", "input": fits, "mode": "block"}).to_string())
+            .input
+            .len(),
+        1024
+    );
+    let over = format!("{fits}a");
+    let error = send(&json!({"command_id": "c", "input": over, "mode": "block"}).to_string())
+        .unwrap_err();
+    assert!(error.contains("1025 bytes") && error.contains("1024"), "{error}");
+    // The description says so.
+    let spec = send_input_spec().0;
+    assert!(spec.contains("At most 1024 bytes"), "{spec}");
+    assert!(!spec.contains("4096"), "{spec}");
+}
+
+#[test]
+fn line_mode_with_a_line_break_inside_is_repaired_not_sent() {
+    for input in ["one\ntwo", "one\r\ntwo\n", "one\rtwo", "\nhello"] {
+        let error = send(&json!({"command_id": "c", "input": input}).to_string()).unwrap_err();
+        assert!(error.contains("line break"), "{input:?}: {error}");
+        assert!(error.contains("block mode"), "{input:?}: {error}");
+        assert!(error.contains("separate calls"), "{input:?}: {error}");
+    }
+    // One trailing break is still dropped, and block mode takes the lines.
+    assert_eq!(
+        write(r#"{"command_id":"c","input":"hello\n"}"#).input,
+        b"hello\r"
+    );
+    assert_eq!(
+        write(r#"{"command_id":"c","input":"one\ntwo","mode":"block"}"#).input,
+        b"one\ntwo"
+    );
+}
+
+#[test]
+fn create_plan_needs_a_title_and_edit_plan_a_search_with_text() {
+    for title in ["", "   "] {
+        let error = plan("create_plan", json!({"title": title, "content": "body"})).unwrap_err();
+        assert!(error.contains("title"), "{title:?}: {error}");
+    }
+    let error = plan("create_plan", json!({"content": "body"})).unwrap_err();
+    assert!(error.contains("title"), "{error}");
+    for search in [" ", "\n\t "] {
+        let error = plan(
+            "edit_plan",
+            json!({"document_id": PLAN_ID, "search": search, "replace": "b"}),
+        )
+        .unwrap_err();
+        assert!(error.contains("search is empty"), "{search:?}: {error}");
+    }
+}
+
+#[test]
+fn the_created_plan_result_says_to_read_before_editing() {
+    use warp_multi_agent_api::{create_documents_result, CreateDocumentsResult, DocumentContent};
+    let text = render_result(&message::ToolCallResult {
+        tool_call_id: "K".into(),
+        context: None,
+        result: Some(HistoryResult::CreateDocuments(CreateDocumentsResult {
+            result: Some(create_documents_result::Result::Success(
+                create_documents_result::Success {
+                    created_documents: vec![DocumentContent {
+                        document_id: PLAN_ID.into(),
+                        ..Default::default()
+                    }],
+                },
+            )),
+        })),
+    });
+    assert!(text.contains(PLAN_ID), "{text}");
+    assert!(text.contains("may reformat"), "{text}");
+    assert!(text.contains("read_plan before edit_plan"), "{text}");
 }

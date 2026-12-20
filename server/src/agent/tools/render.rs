@@ -34,17 +34,21 @@ const KEPT_CHARS: usize = 9_000;
 pub(super) const COMMAND_OUTPUT_CHARS: usize = 2 * KEPT_CHARS;
 
 /// A tool result (history or request side, already re-wrapped) -> text for
-/// the model, in a session that does not offer `send_input_to_command`.
+/// the model, in a session that does not offer `send_input_to_command`: a
+/// command still running points only to `wait_for_command`
+/// (`render_result_offering` otherwise). The call's arguments are not known
+/// here, so `ask_user` answers name their questions by id.
 pub fn render_result(result: &ToolCallResult) -> String {
     render_result_offering(result, None, false)
 }
 
 /// `render_result`; a command still running also points to
 /// `send_input_to_command` when the session offers it (`send_input`).
-/// `call` is the arguments of the call the result answers, when known.
+/// `call_arguments` is the arguments of the call the result answers, when
+/// known.
 pub fn render_result_offering(
     result: &ToolCallResult,
-    call: Option<&str>,
+    call_arguments: Option<&str>,
     send_input: bool,
 ) -> String {
     let text = match &result.result {
@@ -62,7 +66,7 @@ pub fn render_result_offering(
         Some(HistoryResult::Server(server)) => server.serialized_result.clone(),
         // Valid for any tool: a hook in the terminal refused the call.
         Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),
-        Some(other) => extra::render(other, call).unwrap_or_else(|| {
+        Some(other) => extra::render(other, call_arguments).unwrap_or_else(|| {
             format!(
                 "The {} tool returned a result this server cannot read yet.",
                 result_name(other)
