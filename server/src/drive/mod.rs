@@ -24,6 +24,11 @@ pub use model::{
 const COLUMNS: &str = "uid, kind, format, title, data, ai_document_id, uniqueness_key, client_id, \
                        parent, revision, metadata_ts, trashed_ts, current_editor, actions_ts";
 
+/// Actions kept per object. The terminal shows them only as "N runs in the last
+/// day/week/month/year" (`cloud_object/model/actions.rs`), so a count above this
+/// shows as this many.
+const MAX_ACTIONS_PER_OBJECT: i64 = 100;
+
 struct Inner {
     conn: Mutex<Connection>,
     clock: Clock,
@@ -420,8 +425,9 @@ impl DriveStore {
         .await
     }
 
-    /// Records an action the terminal took at `ts` (its own clock), processed now.
-    /// Returns the object's whole processed history.
+    /// Records an action the terminal took at `ts` (its own clock), processed now,
+    /// and keeps only the object's newest `MAX_ACTIONS_PER_OBJECT` actions (newest
+    /// by the order they were recorded). Returns the object's processed history.
     pub async fn record_action(
         &self,
         uid: &str,
@@ -438,6 +444,11 @@ impl DriveStore {
             tx.execute(
                 "INSERT INTO actions (object_uid, action_type, ts, processed_ts) VALUES (?1, ?2, ?3, ?4)",
                 params![uid, action_type, ts.0, processed.0],
+            )?;
+            tx.execute(
+                "DELETE FROM actions WHERE object_uid = ?1 AND rowid NOT IN \
+                 (SELECT rowid FROM actions WHERE object_uid = ?1 ORDER BY processed_ts DESC, rowid DESC LIMIT ?2)",
+                params![uid, MAX_ACTIONS_PER_OBJECT],
             )?;
             tx.execute("UPDATE objects SET actions_ts = ?2 WHERE uid = ?1", params![uid, processed.0])?;
             let history = history_of(&tx, &uid)?.ok_or(DriveError::NotFound)?;
@@ -635,8 +646,8 @@ fn row_to_object(row: &Row<'_>) -> rusqlite::Result<StoredObject> {
 }
 
 /// Creates the directory (0700) and the file (0600) so the database is never
-/// world-readable. An existing file is set to 0600 too; an existing directory
-/// keeps its mode.
+/// world-readable. An existing file, and its existing `-wal` and `-shm` files,
+/// are set to 0600 too; an existing directory keeps its mode.
 fn prepare_file(path: &Path) -> Result<(), DriveError> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let io = |err: std::io::Error| DriveError::Storage(format!("{}: {err}", path.display()));
@@ -651,6 +662,19 @@ fn prepare_file(path: &Path) -> Result<(), DriveError> {
         .open(path)
         .map_err(io)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(io)?;
+    // SQLite gives new side files the database file's mode, but existing ones
+    // (left by a crash or an outside `sqlite3`) keep theirs; they hold content too.
+    for suffix in ["-wal", "-shm"] {
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        let side = std::path::PathBuf::from(side);
+        match std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o600)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(DriveError::Storage(format!("{}: {err}", side.display())));
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 

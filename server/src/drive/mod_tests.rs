@@ -541,3 +541,61 @@ async fn an_existing_database_file_is_made_private() {
     assert_eq!(mode(dir), 0o755);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn an_objects_action_history_keeps_its_newest_100_actions() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let busy = store.insert(NewObject::new(ObjectKind::Workflow, "{}")).await.unwrap().result;
+    let quiet = store.insert(NewObject::new(ObjectKind::Workflow, "{}")).await.unwrap().result;
+    store.record_action(&quiet.uid, "EXECUTED".into(), Timestamp(1)).await.unwrap();
+    store.record_action(&quiet.uid, "EXECUTED".into(), Timestamp(2)).await.unwrap();
+    let mut last = None;
+    for n in 0..105 {
+        last = Some(store.record_action(&busy.uid, "EXECUTED".into(), Timestamp(1_000 + n)).await.unwrap().result);
+    }
+    let newest: Vec<i64> = (5..105).map(|n| 1_000 + n).collect();
+    let ts = |history: &ActionHistory| history.actions.iter().map(|a| a.ts.0).collect::<Vec<_>>();
+    // The answer to the 105th record, a later read, and the rows kept agree.
+    assert_eq!(ts(&last.unwrap()), newest);
+    let histories = store.action_histories(vec![busy.uid.clone(), quiet.uid.clone()]).await.unwrap();
+    assert_eq!(ts(&histories[0]), newest);
+    assert_eq!(ts(&histories[1]), vec![1, 2]);
+    let uid = busy.uid.clone();
+    let rows: i64 = store
+        .run(move |conn, _| Ok(conn.query_row("SELECT COUNT(*) FROM actions WHERE object_uid = ?1", [uid], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(rows, 100);
+}
+
+#[tokio::test]
+async fn existing_wal_and_shm_files_are_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_db("walmode");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let side = |suffix: &str| {
+        let mut name = path.clone().into_os_string();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    // Another connection (an outside `sqlite3`, or files left by an older server)
+    // keeps the side files in place while the store opens.
+    let other = Connection::open(&path).unwrap();
+    other.pragma_update(None, "journal_mode", "WAL").unwrap();
+    other.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);").unwrap();
+    for file in [path.clone(), side("-wal"), side("-shm")] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let store = DriveStore::open(&path).unwrap();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    for file in [side("-wal"), side("-shm")] {
+        assert_eq!(mode(&file), 0o600, "{}", file.display());
+    }
+    drop(store);
+    drop(other);
+    // Absent side files are no error.
+    let fresh = temp_db("walabsent");
+    drop(DriveStore::open(&fresh).unwrap());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(fresh.parent().unwrap()).unwrap();
+}
