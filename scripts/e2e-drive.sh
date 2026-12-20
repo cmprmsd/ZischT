@@ -237,4 +237,8 @@ if [[ $failures -gt 0 ]]; then
     echo "e2e-drive: FAILED ($failures checks)" >&2
     exit 1
 fi
+if [[ "${E2E_CHECK:-1}" == 0 ]]; then
+    echo "e2e-drive: checks skipped (E2E_CHECK=0): $*"
+    exit 0
+fi
 echo "e2e-drive: all passed: $*"

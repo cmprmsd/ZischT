@@ -783,6 +783,13 @@ async fn capture_writes_op_variables_and_answer_but_no_headers() {
     let (status, _) = call_with(&app, "NoSuchOperation", Some(&bearer), json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = std::fs::metadata(dir.join("graphql.jsonl")).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600, "capture file mode {file_mode:o}");
+        assert_eq!(dir_mode, 0o700, "capture directory mode {dir_mode:o}");
+    }
     let text = std::fs::read_to_string(dir.join("graphql.jsonl")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();

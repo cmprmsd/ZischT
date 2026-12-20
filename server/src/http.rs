@@ -49,10 +49,14 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Opens (creating it if needed) `<dir>/graphql.jsonl` for appending.
+    /// Opens (creating it if needed) `<dir>/graphql.jsonl` for appending. The
+    /// file holds Drive content, so a new directory is 0700 and the file is
+    /// 0600 (also when it already existed), like the Drive database.
     pub fn open(dir: &Path) -> std::io::Result<Capture> {
-        std::fs::create_dir_all(dir)?;
-        let file = OpenOptions::new().create(true).append(true).open(dir.join("graphql.jsonl"))?;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        let file = OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("graphql.jsonl"))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         Ok(Capture {
             file: Arc::new(Mutex::new(file)),
         })
