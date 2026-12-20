@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sun, 20 Dec 2026 11:49:23 +0100
+Subject: [PATCH] Never open the Drive sharing dialog or its onboarding block
+ in the login-free build
+
+There are no other users to share with, so toggle_share_dialog and the
+first-object sharing onboarding block return early without Warp accounts.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ app/src/drive/index.rs    | 5 +++++
+ app/src/workspace/view.rs | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/app/src/drive/index.rs b/app/src/drive/index.rs
+index f7bf665..e6b6206 100644
+--- a/app/src/drive/index.rs
++++ b/app/src/drive/index.rs
+@@ -4989,6 +4989,11 @@ impl DriveIndex {
+         source: SharingDialogSource,
+         ctx: &mut ViewContext<Self>,
+     ) {
++        // Sharing needs other users, and a build without Warp accounts has none.
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
++
+         let WarpDriveItemId::Object(cloud_object_type_and_id) = warp_drive_item_id else {
+             return;
+         };
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index c2d07ad..d4cbc7e 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -8327,6 +8327,11 @@ impl Workspace {
+         object_id: CloudObjectTypeAndId,
+         ctx: &mut ViewContext<Self>,
+     ) {
++        // Sharing needs other users, and a build without Warp accounts has none.
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
++
+         if self.auth_state.is_anonymous_or_logged_out() {
+             return;
+         }
