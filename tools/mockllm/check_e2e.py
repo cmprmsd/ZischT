@@ -15,12 +15,17 @@ The expectations file is a JSON object; every key is optional:
                         "matches": [regex...], "contains_file": [path...],
                         "system_contains": [text...],
                         "system_matches": [regex...],
-                        "tools_contains": [name...]},
+                        "tools_contains": [name...],
+                        "roles": [role...], "calls": [name...],
+                        "tool_contains": [text...]},
                        applied to last_content (system_*: to the request's
                        system message); contains_file means the
                        file's content (without its final newline) as read
                        here, numbered as read_files renders it; tools_contains:
-                       function names the request offered
+                       function names the request offered; roles: the exact
+                       message roles; calls: the exact function names of the
+                       assistant messages' tool calls; tool_contains: texts
+                       each found in some tool message (first 400 characters)
   "files":             list of {"path": ..., "content": ...}: the file exists
                        with exactly this content
   "show":              mock request numbers whose last message is printed,
@@ -119,6 +124,15 @@ def main():
         for pattern in spec.get("system_matches", []):
             check(re.search(pattern, system) is not None,
                   f"request {number} system message matches {pattern!r}")
+        if "roles" in spec:
+            check(request.get("roles") == spec["roles"],
+                  f"request {number} roles are {spec['roles']} (found {request.get('roles')})")
+        if "calls" in spec:
+            check(request.get("calls") == spec["calls"],
+                  f"request {number} calls are {spec['calls']} (found {request.get('calls')})")
+        for text in spec.get("tool_contains", []):
+            check(any(text in content for content in request.get("tool_contents") or []),
+                  f"request {number} has a tool message containing {text!r}")
         for name in spec.get("tools_contains", []):
             check(name in (request.get("tools") or []), f"request {number} offers the function {name!r}")
         for pattern in spec.get("matches", []):

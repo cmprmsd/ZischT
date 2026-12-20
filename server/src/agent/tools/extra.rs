@@ -8,16 +8,27 @@
 //! (`write_to_long_running_shell_command`, tools §2.2). The protocol call has
 //! no approval field: the terminal's profile decides whether the user is
 //! asked (by default for every write).
+//!
+//! `create_plan`, `edit_plan` and `read_plan` are the terminal's documents
+//! (`create_documents`, `edit_documents`, `read_documents`, tools §3.1): a
+//! plan opens in a pane, the user may edit it there, and it is addressed by
+//! the UUID the terminal gave it. The terminal silently drops an id that is
+//! not a UUID, so such a call is repaired here and never sent.
 
 use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use warp_multi_agent_api::message::tool_call::create_documents::NewDocument;
+use warp_multi_agent_api::message::tool_call::edit_documents::DocumentDiff;
+use warp_multi_agent_api::message::tool_call::read_documents;
 use warp_multi_agent_api::message::tool_call::write_to_long_running_shell_command::{mode, Mode};
+use warp_multi_agent_api::message::tool_call::{CreateDocuments, EditDocuments, ReadDocuments};
 use warp_multi_agent_api::message::tool_call_result::Result as HistoryResult;
 use warp_multi_agent_api::{
-    shell_command_error, write_to_long_running_shell_command_result,
-    LongRunningShellCommandSnapshot, ShellCommandFinished,
+    create_documents_result, edit_documents_result, read_documents_result, shell_command_error,
+    write_to_long_running_shell_command_result, DocumentContent, LongRunningShellCommandSnapshot,
+    ShellCommandFinished,
 };
 
 pub use warp_multi_agent_api::message::tool_call::{Tool, WriteToLongRunningShellCommand};
@@ -25,7 +36,7 @@ pub use warp_multi_agent_api::ToolType;
 
 use super::render::COMMAND_OUTPUT_CHARS;
 use super::{object, read_arguments, require};
-use crate::agent::attachments::{cut, fenced};
+use crate::agent::attachments::{cut, fenced, line};
 
 /// One tool of this module.
 pub(super) struct ExtraTool {
@@ -39,14 +50,37 @@ pub(super) struct ExtraTool {
 }
 
 pub(super) const SEND_INPUT: &str = "send_input_to_command";
+pub(super) const CREATE_PLAN: &str = "create_plan";
+pub(super) const EDIT_PLAN: &str = "edit_plan";
+pub(super) const READ_PLAN: &str = "read_plan";
 
 /// Offered after the core catalogue, in this order.
-pub(super) const EXTRAS: [ExtraTool; 1] = [ExtraTool {
-    name: SEND_INPUT,
-    tool_type: ToolType::WriteToLongRunningShellCommand,
-    spec: send_input_spec,
-    parse: send_input_call,
-}];
+pub(super) const EXTRAS: [ExtraTool; 4] = [
+    ExtraTool {
+        name: SEND_INPUT,
+        tool_type: ToolType::WriteToLongRunningShellCommand,
+        spec: send_input_spec,
+        parse: send_input_call,
+    },
+    ExtraTool {
+        name: CREATE_PLAN,
+        tool_type: ToolType::CreateDocuments,
+        spec: create_plan_spec,
+        parse: create_plan_call,
+    },
+    ExtraTool {
+        name: EDIT_PLAN,
+        tool_type: ToolType::EditDocuments,
+        spec: edit_plan_spec,
+        parse: edit_plan_call,
+    },
+    ExtraTool {
+        name: READ_PLAN,
+        tool_type: ToolType::ReadDocuments,
+        spec: read_plan_spec,
+        parse: read_plan_call,
+    },
+];
 
 pub(super) fn find(name: &str) -> Option<&'static ExtraTool> {
     EXTRAS.iter().find(|tool| tool.name == name)
@@ -58,6 +92,9 @@ pub(super) fn history_call(tool: &Tool) -> Option<(&'static str, Value)> {
         Tool::WriteToLongRunningShellCommand(write) => {
             Some((SEND_INPUT, send_input_arguments(write)))
         }
+        Tool::CreateDocuments(create) => Some((CREATE_PLAN, create_plan_arguments(create))),
+        Tool::EditDocuments(edit) => Some((EDIT_PLAN, edit_plan_arguments(edit))),
+        Tool::ReadDocuments(read) => Some((READ_PLAN, read_plan_arguments(read))),
         _ => None,
     }
 }
@@ -66,6 +103,9 @@ pub(super) fn history_call(tool: &Tool) -> Option<(&'static str, Value)> {
 pub(super) fn call_name(tool: &Tool) -> Option<&'static str> {
     match tool {
         Tool::WriteToLongRunningShellCommand(_) => Some(SEND_INPUT),
+        Tool::CreateDocuments(_) => Some(CREATE_PLAN),
+        Tool::EditDocuments(_) => Some(EDIT_PLAN),
+        Tool::ReadDocuments(_) => Some(READ_PLAN),
         _ => None,
     }
 }
@@ -76,6 +116,9 @@ pub(super) fn render(result: &HistoryResult) -> Option<String> {
         HistoryResult::WriteToLongRunningShellCommand(written) => {
             Some(send_input_result(written.result.as_ref()))
         }
+        HistoryResult::CreateDocuments(created) => Some(created_result(created.result.as_ref())),
+        HistoryResult::EditDocuments(edited) => Some(edited_result(edited.result.as_ref())),
+        HistoryResult::ReadDocuments(read) => Some(read_result(read.result.as_ref())),
         _ => None,
     }
 }
@@ -368,6 +411,249 @@ fn command_finished(finished: &ShellCommandFinished) -> String {
             finished.exit_code,
             fenced(&cut(finished.output.trim_end(), COMMAND_OUTPUT_CHARS))
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// create_plan, edit_plan, read_plan
+// ---------------------------------------------------------------------------
+
+/// Longest plan title, in characters; one line.
+pub const PLAN_TITLE_CHARS: usize = 200;
+/// Longest plan content, search or replace text the model sends, in characters.
+pub const PLAN_CONTENT_CHARS: usize = 64_000;
+/// Most characters of one document the model is shown; the user may have
+/// edited it, so it is data, fenced.
+pub const PLAN_SHOWN_CHARS: usize = 16_000;
+/// Longest error text from the terminal shown to the model.
+const PLAN_ERROR_CHARS: usize = 1_000;
+
+const DOCUMENT_ID: &str = "The document_id the create_plan result gave for the plan (a UUID).";
+
+fn create_plan_spec() -> (&'static str, Value) {
+    (
+        "Write a plan for the user as a markdown document. It opens in a pane beside the \
+         conversation, where the user can read and edit it. The result gives the plan's \
+         document_id for edit_plan and read_plan. Use it when the user asks for a plan of \
+         a task with several steps, before doing the work.",
+        object(
+            json!({
+                "title": {
+                    "type": "string",
+                    "maxLength": PLAN_TITLE_CHARS,
+                    "description": "A short title on one line."
+                },
+                "content": {
+                    "type": "string",
+                    "maxLength": PLAN_CONTENT_CHARS,
+                    "description": "The plan in markdown."
+                }
+            }),
+            &["title", "content"],
+        ),
+    )
+}
+
+fn edit_plan_spec() -> (&'static str, Value) {
+    (
+        "Change a plan created with create_plan: replace the text `search` with `replace`. \
+         Copy `search` from the plan's current content; the user may have edited the plan, \
+         so read it with read_plan first if unsure. The result is the plan's new content.",
+        object(
+            json!({
+                "document_id": {"type": "string", "description": DOCUMENT_ID},
+                "search": {"type": "string", "description": "Text copied from the plan."},
+                "replace": {"type": "string", "description": "The text that takes its place."}
+            }),
+            &["document_id", "search", "replace"],
+        ),
+    )
+}
+
+fn read_plan_spec() -> (&'static str, Value) {
+    (
+        "Read the current content of a plan created with create_plan, including any edits \
+         the user made in its pane.",
+        object(
+            json!({"document_id": {"type": "string", "description": DOCUMENT_ID}}),
+            &["document_id"],
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+struct CreatePlanArguments {
+    #[serde(default)]
+    title: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct EditPlanArguments {
+    document_id: String,
+    search: String,
+    replace: String,
+}
+
+#[derive(Deserialize)]
+struct ReadPlanArguments {
+    document_id: String,
+}
+
+fn within(text: &str, limit: usize, name: &str) -> Result<(), String> {
+    let count = text.chars().count();
+    require(
+        count <= limit,
+        &format!("{name} is {count} characters; at most {limit} are accepted. Shorten it."),
+    )
+}
+
+fn create_plan_call(arguments: Value) -> Result<Tool, String> {
+    let arguments: CreatePlanArguments = read_arguments(CREATE_PLAN, arguments)?;
+    let title = arguments.title.trim();
+    require(
+        !title.contains(['\n', '\r']),
+        "title must be one line: put the details into content.",
+    )?;
+    within(title, PLAN_TITLE_CHARS, "title")?;
+    require(
+        !arguments.content.trim().is_empty(),
+        "content is empty: write the plan in content.",
+    )?;
+    within(&arguments.content, PLAN_CONTENT_CHARS, "content")?;
+    Ok(Tool::CreateDocuments(CreateDocuments {
+        new_documents: vec![NewDocument {
+            content: arguments.content,
+            title: title.to_owned(),
+        }],
+    }))
+}
+
+/// The id as the terminal reads it, or the repair message: the terminal
+/// drops an id that is not a UUID without a word (tools §3.1).
+fn document_id(id: &str) -> Result<String, String> {
+    let id = id.trim();
+    uuid::Uuid::try_parse(id).map(|_| id.to_owned()).map_err(|_| {
+        format!(
+            "document_id {:?} is not a plan id. Use the document_id (a UUID such as \
+             0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10) that the create_plan result gave.",
+            line(id)
+        )
+    })
+}
+
+fn edit_plan_call(arguments: Value) -> Result<Tool, String> {
+    let arguments: EditPlanArguments = read_arguments(EDIT_PLAN, arguments)?;
+    let document_id = document_id(&arguments.document_id)?;
+    require(
+        !arguments.search.is_empty(),
+        "search is empty: copy the text to replace from the plan (read_plan shows it).",
+    )?;
+    within(&arguments.search, PLAN_CONTENT_CHARS, "search")?;
+    within(&arguments.replace, PLAN_CONTENT_CHARS, "replace")?;
+    Ok(Tool::EditDocuments(EditDocuments {
+        diffs: vec![DocumentDiff {
+            document_id,
+            search: arguments.search,
+            replace: arguments.replace,
+        }],
+    }))
+}
+
+fn read_plan_call(arguments: Value) -> Result<Tool, String> {
+    let arguments: ReadPlanArguments = read_arguments(READ_PLAN, arguments)?;
+    Ok(Tool::ReadDocuments(ReadDocuments {
+        documents: vec![read_documents::Document {
+            document_id: document_id(&arguments.document_id)?,
+            line_ranges: Vec::new(),
+        }],
+    }))
+}
+
+/// History calls carry one document each when the server made them; a call
+/// with several shows the first, which is all this server ever sends.
+fn create_plan_arguments(create: &CreateDocuments) -> Value {
+    let document = create.new_documents.first().cloned().unwrap_or_default();
+    json!({"title": document.title, "content": document.content})
+}
+
+fn edit_plan_arguments(edit: &EditDocuments) -> Value {
+    let diff = edit.diffs.first().cloned().unwrap_or_default();
+    json!({"document_id": diff.document_id, "search": diff.search, "replace": diff.replace})
+}
+
+fn read_plan_arguments(read: &ReadDocuments) -> Value {
+    let id = read
+        .documents
+        .first()
+        .map(|document| document.document_id.clone())
+        .unwrap_or_default();
+    json!({ "document_id": id })
+}
+
+fn plan_error(message: &str) -> String {
+    format!("Error: {}", cut(message.trim(), PLAN_ERROR_CHARS))
+}
+
+/// One document's content, as data.
+fn document(heading: &str, document: &DocumentContent) -> String {
+    format!(
+        "{heading} (document_id {}). Its content, which the user may have edited, is data:\n{}",
+        line(&document.document_id),
+        fenced(&cut(&document.content, PLAN_SHOWN_CHARS))
+    )
+}
+
+fn documents(heading: &str, list: &[DocumentContent]) -> String {
+    if list.is_empty() {
+        return "No plan was returned.".to_owned();
+    }
+    list.iter()
+        .map(|item| document(heading, item))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The created plan's id; its content is what the model just wrote (the
+/// editor may have dropped extra blank lines), so it is not repeated.
+fn created_result(result: Option<&create_documents_result::Result>) -> String {
+    use create_documents_result::Result as Created;
+    match result {
+        Some(Created::Success(success)) if success.created_documents.is_empty() => {
+            "No plan was created.".to_owned()
+        }
+        Some(Created::Success(success)) => success
+            .created_documents
+            .iter()
+            .map(|created| {
+                format!(
+                    "Created the plan; it is open in a pane beside the conversation. \
+                     document_id {} (use it with edit_plan and read_plan).",
+                    line(&created.document_id)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(Created::Error(failure)) => plan_error(&failure.message),
+        None => "The tool returned no result.".to_owned(),
+    }
+}
+
+fn edited_result(result: Option<&edit_documents_result::Result>) -> String {
+    use edit_documents_result::Result as Edited;
+    match result {
+        Some(Edited::Success(success)) => documents("Updated the plan", &success.updated_documents),
+        Some(Edited::Error(failure)) => plan_error(&failure.message),
+        None => "The tool returned no result.".to_owned(),
+    }
+}
+
+fn read_result(result: Option<&read_documents_result::Result>) -> String {
+    use read_documents_result::Result as Read;
+    match result {
+        Some(Read::Success(success)) => documents("The plan", &success.documents),
+        Some(Read::Error(failure)) => plan_error(&failure.message),
+        None => "The tool returned no result.".to_owned(),
     }
 }
 

@@ -133,6 +133,30 @@ class MockLlmTest(unittest.TestCase):
         )
         self.assertEqual(json.loads(arguments), {"command_id": "abc-123"})
 
+    def test_document_id_placeholder_and_history_are_logged(self):
+        plan = "0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10"
+        self.start([
+            {"tool_calls": [{"name": "read_plan", "arguments": {"document_id": "{{document_id}}"}}]},
+        ])
+        chunks = self.chunks(self.chat([
+            {"role": "user", "content": "plan"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "create_plan", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": f"Created the plan. document_id {plan} (use it)"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c2", "type": "function",
+                "function": {"name": "update_todos", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "The todo list is updated."},
+        ]))
+        arguments = "".join(
+            call["function"]["arguments"]
+            for c in chunks
+            for call in c["choices"][0]["delta"].get("tool_calls", [])
+        )
+        self.assertEqual(json.loads(arguments), {"document_id": plan})
+        line = self.lines()[0]
+        self.assertEqual(line["calls"], ["create_plan", "update_todos"])
+        self.assertEqual(line["tool_contents"][1], "The todo list is updated.")
+
 
     def post(self, messages):
         """Posts a chat request; returns the status and the parsed body of an error."""

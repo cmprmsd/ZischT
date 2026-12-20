@@ -1,0 +1,14 @@
+[
+  {"text": "Writing a plan.", "tool_calls": [{"name": "create_plan", "arguments": {
+    "title": "E2E plan",
+    "content": "# Steps\n\n1. First step\n2. Second step\n\nPLAN-TOKEN-5"}}]},
+  {"text": "Tracking the steps.", "tool_calls": [{"name": "update_todos", "arguments": {"todos": [
+    {"title": "First step", "status": "in_progress"},
+    {"title": "Second step", "status": "pending"}]}}]},
+  {"text": "First step done.", "tool_calls": [
+    {"name": "update_todos", "arguments": {"todos": [
+      {"title": "First step", "status": "completed"},
+      {"title": "Second step", "status": "in_progress"}]}},
+    {"name": "read_plan", "arguments": {"document_id": "{{document_id}}"}}]},
+  {"text": "Done."}
+]

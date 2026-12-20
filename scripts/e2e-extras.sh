@@ -43,13 +43,31 @@
 #             the snapshot without got-hello, then a result holding got-hello.
 #             The block showing got-hello is checked on the screenshot
 #             input-1-block-expanded.
+#   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
+#             track it" (nothing asks for approval): the mock writes a plan
+#             with create_plan (content holding PLAN-TOKEN-5), then a todo
+#             list of two items with update_todos, which the server answers
+#             itself and goes on in the same turn, then marks the first item
+#             completed and calls read_plan with the plan's document_id in
+#             the same step. Pass: the server logged the three turns by kind
+#             (create_plan; update_todos,update_todos,read_plan; then a
+#             read_documents result and the final answer) and nothing of the
+#             plan or the todos; the mock's last request holds both todo
+#             calls with the server's answers in its history (a strict
+#             provider's check) and the plan content from read_plan. The
+#             Drive objects are printed (kind, format, title length, data
+#             length, whether the plan text is in them; never the content),
+#             and the plan must have been synced to Drive: a live notebook
+#             with the plan's ai_document_id in a folder, holding the plan
+#             text (stored as markdown, so its dashes are escaped). The plan
+#             pane and the todo list are checked on the screenshots.
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras).
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input)
+all=(context rules mcp input plan)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -94,6 +112,16 @@ JSON
     echo "$home"
 }
 
+# plan_drive <db>: prints what the Drive database holds after the plan run,
+# without object content; true when the plan was synced as a notebook.
+plan_drive() {
+    local db="$1" holds="instr(replace(data, '\\', ''), 'PLAN-TOKEN-5') > 0"
+    echo "== Drive objects (kind format parent trashed title_chars data_chars ai_document_id holds_plan_text)"
+    sqlite3 -readonly -separator ' | ' "$db" \
+        "SELECT kind, coalesce(format, '-'), coalesce(parent, '-'), coalesce(trashed_ts, '-'), length(coalesce(title, '')), length(data), coalesce(ai_document_id, '-'), $holds FROM objects ORDER BY metadata_ts"
+    [[ "$(sqlite3 -readonly "$db" "SELECT count(*) FROM objects WHERE kind = 'notebook' AND trashed_ts IS NULL AND ai_document_id IS NOT NULL AND parent IN (SELECT uid FROM objects WHERE kind = 'folder') AND $holds")" == 1 ]]
+}
+
 run() {
     local phase="$1"
     local config="$fixtures/mock.toml"
@@ -117,6 +145,12 @@ run() {
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return Return}"
                 UI_AGENT_FINAL_WAIT=3)
             ;;
+        plan)
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
+                UI_AGENT_PROMPT="make a plan and track it"
+                UI_AGENT_APPROVALS=none UI_AGENT_SETTLE=8 UI_AGENT_FINAL_WAIT=3)
+            config="$(drive_config "$base/$phase")"
+            ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac
     echo "=== phase $phase"
@@ -128,6 +162,9 @@ run() {
         cat "$base/$phase/mockmcp.log" 2>/dev/null
         grep -q '^tools/call name=proof_token' "$base/$phase/mockmcp.log" 2>/dev/null \
             || { echo "e2e-extras: the MCP server was not called" >&2; return 1; }
+    fi
+    if [[ "$phase" == plan ]]; then
+        plan_drive "$base/$phase/drive.sqlite" || { echo "e2e-extras: the plan was not synced to Drive" >&2; return 1; }
     fi
     if [[ "$phase" == rules ]]; then
         rules_stored "$base/$phase/drive.sqlite" || { echo "e2e-extras: the rule is not stored as expected" >&2; return 1; }

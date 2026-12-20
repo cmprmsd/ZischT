@@ -1,0 +1,26 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=create_plan( |$)",
+    "agent_request .*inputs=tool_call_result:create_documents( |$)",
+    "agent_finished .*reason=done .*tool_calls=update_todos,update_todos,read_plan( |$)",
+    "agent_request .*inputs=tool_call_result:read_documents( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "server_log_counts": {"PLAN-TOKEN": 0, "First step": 0, "Second step": 0, "E2E plan": 0},
+  "requests": 4,
+  "request": [
+    {"n": 1, "last_role": "user",
+     "tools_contains": ["create_plan", "edit_plan", "read_plan", "update_todos"]},
+    {"n": 2, "last_role": "tool", "matches": ["document_id [0-9a-f-]{36}"]},
+    {"n": 3, "last_role": "tool", "calls": ["create_plan", "update_todos"],
+     "contains": ["t1 [in_progress] First step", "t2 [pending] Second step"]},
+    {"n": 4, "last_role": "tool", "contains": ["PLAN-TOKEN-5"],
+     "roles": ["system", "user", "assistant", "tool", "assistant", "tool",
+               "assistant", "tool", "assistant", "tool"],
+     "calls": ["create_plan", "update_todos", "update_todos", "read_plan"],
+     "tool_contains": ["t1 [in_progress] First step", "t1 [completed] First step",
+                       "t2 [in_progress] Second step"]}
+  ],
+  "show": [2, 3, 4]
+}

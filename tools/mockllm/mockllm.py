@@ -10,7 +10,9 @@ Text is streamed in three-character chunks, each tool call's arguments in two
 fragments. Requests beyond the script are answered {"text": "script exhausted"}.
 A string argument "{{command_id}}" is replaced by the command_id named in the
 request's last tool message ("... (command_id <id>) ..."), so a script can wait
-for a command whose id the terminal chose.
+for a command whose id the terminal chose. Likewise "{{document_id}}" is
+replaced by the last "document_id <uuid>" any tool message names (a plan the
+terminal created).
 
 Like a strict provider, the mock answers HTTP 400 with an OpenAI-style error
 body, and uses up no round, when the conversation is not one such a provider
@@ -20,7 +22,9 @@ conversation that ends with an assistant message.
 
 Each request is appended to the log as one JSON line: its number, model,
 message roles, offered tool names, the first message's content when it is a
-system message, and the last message's role and content;
+system message, the names of the assistant messages' tool calls in order, the
+tool messages' contents (each cut to 400 characters), and the last message's
+role and content;
 a rejected request also has "rejected" with the reason.
 """
 import argparse
@@ -32,27 +36,45 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXHAUSTED = {"text": "script exhausted"}
 COMMAND_ID = re.compile(r"command_id ([^)\s]+)")
-PLACEHOLDER = "{{command_id}}"
+DOCUMENT_ID = re.compile(r"document_id ([0-9a-fA-F-]{36})")
+PLACEHOLDERS = {"{{command_id}}": COMMAND_ID, "{{document_id}}": DOCUMENT_ID}
+TOOL_CONTENT_CHARS = 400
 
 
-def last_command_id(messages):
-    """The command_id in the last tool message that names one, if any."""
+def last_id(messages, pattern):
+    """The id pattern matches in the last tool message that names one, if any."""
     for message in reversed(messages):
         if message.get("role") == "tool":
-            match = COMMAND_ID.search(str(message.get("content") or ""))
+            match = pattern.search(str(message.get("content") or ""))
             if match:
                 return match.group(1)
     return None
 
 
-def fill(value, command_id):
-    """Replaces the command_id placeholder in every string of value."""
+def last_command_id(messages):
+    """The command_id in the last tool message that names one, if any."""
+    return last_id(messages, COMMAND_ID)
+
+
+def placeholder_values(messages):
+    """Each placeholder with the id it stands for in these messages, or None."""
+    return {name: last_id(messages, pattern) for name, pattern in PLACEHOLDERS.items()}
+
+
+def fill(value, values):
+    """Replaces the placeholders in every string of value. values is a dict
+    from placeholder to id (None: left as it is), or one command_id."""
+    if not isinstance(values, dict):
+        values = {"{{command_id}}": values}
     if isinstance(value, str):
-        return value.replace(PLACEHOLDER, command_id) if command_id is not None else value
+        for name, id_ in values.items():
+            if id_ is not None:
+                value = value.replace(name, id_)
+        return value
     if isinstance(value, list):
-        return [fill(item, command_id) for item in value]
+        return [fill(item, values) for item in value]
     if isinstance(value, dict):
-        return {key: fill(item, command_id) for key, item in value.items()}
+        return {key: fill(item, values) for key, item in value.items()}
     return value
 
 
@@ -124,6 +146,11 @@ def log_entry(number, body):
         "tools": [tool.get("function", {}).get("name") for tool in body.get("tools") or []],
         "system_content": messages[0].get("content")
         if messages and messages[0].get("role") == "system" else None,
+        "calls": [call.get("function", {}).get("name")
+                  for message in messages if message.get("role") == "assistant"
+                  for call in message.get("tool_calls") or []],
+        "tool_contents": [str(message.get("content") or "")[:TOOL_CONTENT_CHARS]
+                          for message in messages if message.get("role") == "tool"],
         "last_role": last.get("role"),
         "last_content": last.get("content"),
     }
@@ -169,7 +196,7 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
                 self._plain(400, payload)
                 return
             round_ = script[number - 1] if number <= len(script) else EXHAUSTED
-            command_id = last_command_id(body.get("messages") or [])
+            command_id = placeholder_values(body.get("messages") or [])
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")

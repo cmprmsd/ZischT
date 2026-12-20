@@ -37,6 +37,9 @@ pub fn render_result(result: &ToolCallResult) -> String {
         Some(HistoryResult::CallMcpTool(call)) => mcp::render_call(call),
         Some(HistoryResult::ReadMcpResource(read)) => mcp::render_read(read),
         Some(HistoryResult::Cancel(())) => CANCELLED.to_owned(),
+        // The server's own answer to a call it resolved itself (update_todos),
+        // written for the model when the call was made.
+        Some(HistoryResult::Server(server)) => server.serialized_result.clone(),
         // Valid for any tool: a hook in the terminal refused the call.
         Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),
         Some(other) => extra::render(other).unwrap_or_else(|| {

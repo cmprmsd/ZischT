@@ -21,7 +21,7 @@ use futures::StreamExt;
 use prost::Message as _;
 use tokio::sync::mpsc;
 use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
-use warp_multi_agent_api::{Message, Request, ResponseEvent, ToolType};
+use warp_multi_agent_api::{Message, Request, ResponseEvent};
 
 use crate::config::{Config, ModelConfig, ProviderConfig};
 use crate::drive::DriveStore;
@@ -32,11 +32,15 @@ use crate::provider::{
 use crate::sse::sse_frame;
 use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
+use tools::todos::{self, TodoLists};
 
 /// Events buffered between the turn task and the response body.
 const EVENT_BUFFER: usize = 16;
 /// Provider rounds allowed after the first when the model's tool calls cannot be used.
 const MAX_REPAIR_ROUNDS: usize = 2;
+/// Rounds in one request whose calls the server answered itself (todo
+/// updates only) before the turn is ended with a notice.
+const MAX_SERVER_ROUNDS: usize = 8;
 /// Longest conversation title, in characters.
 const TITLE_CHARS: usize = 60;
 
@@ -130,12 +134,13 @@ impl Output {
 
     /// Adds `message`, preceded by the model announcement if it is still due.
     async fn add(&mut self, message: Message) -> Result<(), Closed> {
-        let messages = self
-            .model_used
-            .take()
-            .into_iter()
-            .chain([message])
-            .collect();
+        self.add_all(vec![message]).await
+    }
+
+    /// Adds `messages` in one action, preceded by the model announcement if
+    /// it is still due.
+    async fn add_all(&mut self, messages: Vec<Message>) -> Result<(), Closed> {
+        let messages = self.model_used.take().into_iter().chain(messages).collect();
         self.send(events::add_messages(&self.task_id, messages))
             .await
     }
@@ -143,6 +148,56 @@ impl Output {
     /// A new provider round begins.
     fn start_round(&mut self) {
         self.paragraph_break = self.text_message_id.is_some();
+    }
+
+    /// The server answered the round's calls itself and asks the model
+    /// again: the next text goes into a message of its own, after them, as
+    /// it follows them in the conversation.
+    fn after_server_round(&mut self) {
+        self.text_message_id = None;
+    }
+
+    /// Writes the model's `update_todos` call `call_id`: the operations that
+    /// lead to the list it asked for, then the server's answer, which is
+    /// returned as the call's tool message for the provider.
+    async fn todo_update(
+        &mut self,
+        lists: &mut TodoLists,
+        call_id: &str,
+        todos: Vec<todos::Todo>,
+    ) -> Result<ChatMessage, Closed> {
+        self.tool_names.push(todos::UPDATE_TODOS);
+        let operations = lists.update(todos);
+        tracing::debug!(
+            "request={} update_todos written as {}",
+            self.request_id,
+            operations
+                .iter()
+                .map(todos::operation_name)
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let text = lists.result_text();
+        let mut messages: Vec<Message> = operations
+            .into_iter()
+            .map(|operation| {
+                events::update_todos(&self.task_id, &self.request_id, call_id, operation)
+            })
+            .collect();
+        messages.push(events::server_result(
+            &self.task_id,
+            &self.request_id,
+            call_id,
+            text.clone(),
+        ));
+        self.add_all(messages).await?;
+        Ok(ChatMessage {
+            role: Role::Tool,
+            content: text,
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call_id.to_owned()),
+            images: Vec::new(),
+        })
     }
 
     /// The first chunk adds a text message; later chunks append to it.
@@ -438,6 +493,9 @@ async fn respond(
         messages
     };
     let mut specs = tools::specs(&turn.supported_tools);
+    if turn.todos_ui {
+        specs.push(todos::spec());
+    }
     specs.extend(mcp.specs());
     let window = model
         .context_window
@@ -469,10 +527,14 @@ async fn respond(
         tools: specs,
     };
 
-    let mut last_error = String::new();
-    for round_number in 0..=MAX_REPAIR_ROUNDS {
-        // A repair round adds the failed round and its answers to the chat.
-        if round_number > 0 && budget::fit(&mut chat.messages, window).is_err() {
+    let mut todo_lists = turn.todos.clone();
+    let mut repairs = 0;
+    let mut server_rounds = 0;
+    loop {
+        // A repair round adds the failed round and its answers to the chat,
+        // a server-answered round its calls and their answers.
+        if (repairs > 0 || server_rounds > 0) && budget::fit(&mut chat.messages, window).is_err()
+        {
             return Ok(Err(Failure::new(
                 FinishError::ContextWindowExceeded,
                 "context_budget",
@@ -480,7 +542,7 @@ async fn respond(
             )));
         }
         output.start_round();
-        let round = match provider_round(providers, provider_config, &chat, output).await? {
+        let mut round = match provider_round(providers, provider_config, &chat, output).await? {
             Ok(round) => round,
             Err(error) => {
                 return Ok(Err(report_provider_error(
@@ -502,35 +564,103 @@ async fn respond(
                 provider_config,
             )));
         }
-        match round
+        // Every call needs an id its answer can name.
+        for call in &mut round.calls {
+            if call.id.is_empty() {
+                call.id = events::new_id();
+            }
+        }
+        let steps = match round
             .calls
             .iter()
-            .map(|call| tools::parse_call(call, &turn.supported_tools, &mcp))
+            .map(|call| read_call(call, turn, &mcp))
             .collect::<Result<Vec<_>, _>>()
         {
-            Ok(converted) => {
-                for call in converted {
-                    output.tool_call(call).await?;
-                }
-                return Ok(Ok(()));
-            }
+            Ok(steps) => steps,
             Err(error) => {
+                if repairs == MAX_REPAIR_ROUNDS {
+                    return Ok(Err(Failure::new(
+                        FinishError::Internal(format!(
+                            "The model kept producing invalid tool calls: {error}"
+                        )),
+                        "invalid_tool_calls",
+                        provider_config,
+                    )));
+                }
+                repairs += 1;
                 tracing::debug!(
                     "request={} unusable tool call; asking the model again",
                     output.request_id
                 );
-                ask_for_repair(&mut chat, round, &turn.supported_tools, &mcp);
-                last_error = error;
+                ask_for_repair(&mut chat, round, turn, &mcp);
+                continue;
+            }
+        };
+        // Calls go out in the model's order. Todo updates are answered here;
+        // other calls are the terminal's, whose results come with the next
+        // request, so the turn ends with them.
+        let runs_in_the_terminal = steps.iter().any(|step| matches!(step, Step::Client(_)));
+        let mut answers = Vec::new();
+        for step in steps {
+            match step {
+                Step::Client(call) => output.tool_call(call).await?,
+                Step::Todos { id, todos } => {
+                    answers.push(output.todo_update(&mut todo_lists, &id, todos).await?);
+                }
             }
         }
+        if runs_in_the_terminal || answers.is_empty() {
+            return Ok(Ok(()));
+        }
+        server_rounds += 1;
+        if server_rounds == MAX_SERVER_ROUNDS {
+            tracing::info!(
+                "server_rounds_limit request={} rounds={server_rounds}",
+                output.request_id
+            );
+            output
+                .notice(format!(
+                    "Stopped: the model only updated its todo list {MAX_SERVER_ROUNDS} times \
+                     in a row. Say \"continue\" to let it go on."
+                ))
+                .await?;
+            return Ok(Ok(()));
+        }
+        chat.messages.push(ChatMessage {
+            role: Role::Assistant,
+            content: round.text,
+            tool_calls: round.calls,
+            tool_call_id: None,
+            images: Vec::new(),
+        });
+        chat.messages.extend(answers);
+        output.after_server_round();
     }
-    Ok(Err(Failure::new(
-        FinishError::Internal(format!(
-            "The model kept producing invalid tool calls: {last_error}"
-        )),
-        "invalid_tool_calls",
-        provider_config,
-    )))
+}
+
+/// One model call, read.
+enum Step {
+    /// A call the terminal runs.
+    Client(ToolCall),
+    /// An `update_todos` call, which the server answers itself.
+    Todos { id: String, todos: Vec<todos::Todo> },
+}
+
+/// A model call -> what to do with it. Err text is for the model.
+/// `update_todos` exists only when the terminal shows todos; otherwise it is
+/// an unknown function like any other.
+fn read_call(
+    call: &ToolCallRequest,
+    turn: &Turn,
+    mcp: &mcp::McpCatalogue,
+) -> Result<Step, String> {
+    if turn.todos_ui && call.name == todos::UPDATE_TODOS {
+        return Ok(Step::Todos {
+            id: call.id.clone(),
+            todos: todos::parse(&call.arguments)?,
+        });
+    }
+    tools::parse_call(call, &turn.supported_tools, mcp).map(Step::Client)
 }
 
 /// Characters of MCP tool specs a model with `context_window` tokens is
@@ -586,12 +716,7 @@ async fn provider_round(
 
 /// Appends a failed round to the chat: the assistant message with its calls,
 /// and for each call a tool message, the error for an unusable one.
-fn ask_for_repair(
-    chat: &mut ChatRequest,
-    round: Round,
-    supported: &[ToolType],
-    mcp: &mcp::McpCatalogue,
-) {
+fn ask_for_repair(chat: &mut ChatRequest, round: Round, turn: &Turn, mcp: &mcp::McpCatalogue) {
     let mut calls = round.calls;
     for call in &mut calls {
         if call.id.is_empty() {
@@ -602,7 +727,7 @@ fn ask_for_repair(
         .iter()
         .map(|call| ChatMessage {
             role: Role::Tool,
-            content: match tools::parse_call(call, supported, mcp) {
+            content: match read_call(call, turn, mcp) {
                 Err(error) => error,
                 Ok(_) => "Not run, because another tool call in the same response was \
                           invalid. Call it again if it is still needed."

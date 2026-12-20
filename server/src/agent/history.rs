@@ -15,6 +15,7 @@ use warp_multi_agent_api::{
 };
 
 use super::mcp::{self, McpCatalogue};
+use super::tools::todos::{self, TodoLists};
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
 use super::{attachments, events};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
@@ -23,6 +24,10 @@ use crate::provider::{ChatMessage, Role, ToolCallRequest};
 /// the model, such as a provider-failure notice. The terminal keeps the field
 /// with the message, so such messages are recognised in later requests.
 pub const SERVER_NOTICE: &str = "warp-local-server:notice";
+
+/// Prefix of the `server_message_data` of an `update_todos` message the
+/// server wrote for the model's `update_todos` call; the call id follows.
+pub const TODO_CALL: &str = "warp-local-server:update_todos:";
 
 /// Where new ids come from.
 pub trait IdSource {
@@ -49,6 +54,11 @@ pub struct Turn {
     pub is_first: bool,
     pub wire_model: String,
     pub supported_tools: Vec<ToolType>,
+    /// The terminal shows a todo list (`supports_todos_ui`), so
+    /// `update_todos` may be offered.
+    pub todos_ui: bool,
+    /// The todo lists as the history leaves them.
+    pub todos: TodoLists,
     /// The MCP tools and resources the request lists.
     pub mcp: McpCatalogue,
     /// Root task messages, then the new inputs.
@@ -112,13 +122,14 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .iter()
         .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
     let mut history = Vec::new();
+    let mut todos = TodoLists::default();
     for (index, message) in messages.into_iter().enumerate() {
         let images = match (Some(index) == newest_query, vision) {
             (true, true) => attachments::Images::Send,
             (true, false) => attachments::Images::Unsupported,
             (false, _) => attachments::Images::Earlier,
         };
-        push_chat_message(&mut history, message, images, &mcp);
+        push_chat_message(&mut history, message, images, &mcp, &mut todos);
     }
 
     Turn {
@@ -128,6 +139,8 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         is_first: root.is_none(),
         wire_model,
         supported_tools,
+        todos_ui: settings.is_some_and(|settings| settings.supports_todos_ui),
+        todos,
         mcp,
         history: ask_to_continue(answer_dangling_calls(history)),
         echoes,
@@ -291,12 +304,15 @@ fn user_query_payload(
 /// message too. A tool result is kept only where a provider accepts it: among
 /// the tool messages directly after the assistant message holding its call,
 /// once. The server's own notices, reasoning and bookkeeping messages are
-/// skipped.
+/// skipped. `update_todos` messages are replayed into `todos`; those the
+/// server wrote for a model call become that call, with the list they leave
+/// as its arguments (consecutive messages of one call form one call).
 fn push_chat_message(
     chat: &mut Vec<ChatMessage>,
     message: &Message,
     images: attachments::Images,
     mcp: &McpCatalogue,
+    todos: &mut TodoLists,
 ) {
     let Some(payload) = message.message.as_ref() else {
         return;
@@ -330,6 +346,37 @@ fn push_chat_message(
         }
         message::Message::ToolCall(call) => {
             let call = call_request(call, mcp);
+            match chat.last_mut() {
+                Some(last) if last.role == Role::Assistant => last.tool_calls.push(call),
+                _ => chat.push(ChatMessage {
+                    tool_calls: vec![call],
+                    ..plain(Role::Assistant, "")
+                }),
+            }
+        }
+        message::Message::UpdateTodos(update) => {
+            let Some(operation) = &update.operation else {
+                return;
+            };
+            todos.apply(operation);
+            let Some(call_id) = message.server_message_data.strip_prefix(TODO_CALL) else {
+                return;
+            };
+            let arguments = todos.arguments().to_string();
+            if let Some(last) = chat
+                .last_mut()
+                .filter(|last| last.role == Role::Assistant)
+                .and_then(|last| last.tool_calls.last_mut())
+                .filter(|call| call.id == call_id && call.name == todos::UPDATE_TODOS)
+            {
+                last.arguments = arguments;
+                return;
+            }
+            let call = ToolCallRequest {
+                id: call_id.to_owned(),
+                name: todos::UPDATE_TODOS.to_owned(),
+                arguments,
+            };
             match chat.last_mut() {
                 Some(last) if last.role == Role::Assistant => last.tool_calls.push(call),
                 _ => chat.push(ChatMessage {

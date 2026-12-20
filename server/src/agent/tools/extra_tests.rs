@@ -301,3 +301,113 @@ fn send_input_is_not_offered_without_its_tool_type() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Plans
+// ---------------------------------------------------------------------------
+
+const PLAN_ID: &str = "0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10";
+
+fn plan(name: &str, arguments: Value) -> Result<ToolCall, String> {
+    parse_call(
+        &call(name, &arguments.to_string()),
+        &[
+            ToolType::CreateDocuments,
+            ToolType::EditDocuments,
+            ToolType::ReadDocuments,
+        ],
+        &McpCatalogue::default(),
+    )
+}
+
+#[test]
+fn plan_bounds_are_repaired_not_cut() {
+    let created = plan("create_plan", json!({"title": "T", "content": "body"})).unwrap();
+    let Some(Tool::CreateDocuments(create)) = &created.tool else {
+        panic!("{created:?}")
+    };
+    assert_eq!(create.new_documents[0].title, "T");
+    assert_eq!(call_name(&created), Some("create_plan"));
+
+    let long_title = plan("create_plan", json!({"title": "t".repeat(201), "content": "c"}));
+    assert!(long_title.unwrap_err().contains("200"));
+    assert!(plan("create_plan", json!({"title": "t".repeat(200), "content": "c"})).is_ok());
+    let two_lines = plan("create_plan", json!({"title": "a\nb", "content": "c"}));
+    assert!(two_lines.unwrap_err().contains("one line"));
+    let huge = plan("create_plan", json!({"title": "T", "content": "x".repeat(64_001)}));
+    assert!(huge.unwrap_err().contains("64000"));
+    assert!(plan("create_plan", json!({"title": "T", "content": "x".repeat(64_000)})).is_ok());
+    assert!(plan("create_plan", json!({"title": "T", "content": " "})).is_err());
+
+    for bad in ["plan-1", "", "0b9c3f9e6a434c1e9d552f1f3c8b7a1"] {
+        let edit = plan(
+            "edit_plan",
+            json!({"document_id": bad, "search": "a", "replace": "b"}),
+        );
+        assert!(edit.unwrap_err().contains("document_id"), "{bad}");
+        let read = plan("read_plan", json!({"document_id": bad}));
+        assert!(read.unwrap_err().contains("document_id"), "{bad}");
+    }
+    let empty_search = plan(
+        "edit_plan",
+        json!({"document_id": PLAN_ID, "search": "", "replace": "b"}),
+    );
+    assert!(empty_search.unwrap_err().contains("search"));
+    let edit = plan(
+        "edit_plan",
+        json!({"document_id": PLAN_ID, "search": "a", "replace": "b"}),
+    )
+    .unwrap();
+    let Some(Tool::EditDocuments(diffs)) = &edit.tool else {
+        panic!("{edit:?}")
+    };
+    assert_eq!(diffs.diffs[0].document_id, PLAN_ID);
+}
+
+#[test]
+fn plan_calls_convert_back_to_the_same_arguments() {
+    let mcp = McpCatalogue::default();
+    for (name, arguments) in [
+        ("create_plan", json!({"title": "T", "content": "body"})),
+        (
+            "edit_plan",
+            json!({"document_id": PLAN_ID, "search": "a", "replace": "b"}),
+        ),
+        ("read_plan", json!({"document_id": PLAN_ID})),
+    ] {
+        let parsed = plan(name, arguments.clone()).unwrap();
+        let (back_name, back) = call_name_and_arguments(&parsed, &mcp).unwrap();
+        assert_eq!(back_name, name);
+        assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), arguments);
+    }
+}
+
+#[test]
+fn plan_errors_and_edits_are_rendered_bounded() {
+    use warp_multi_agent_api::{edit_documents_result, DocumentContent, EditDocumentsResult};
+    let result = |result| message::ToolCallResult {
+        tool_call_id: "K".into(),
+        context: None,
+        result: Some(HistoryResult::EditDocuments(EditDocumentsResult {
+            result: Some(result),
+        })),
+    };
+    let failed = render_result(&result(edit_documents_result::Result::Error(
+        edit_documents_result::Error {
+            message: format!("Could not apply diff to document {PLAN_ID}: content mismatch"),
+        },
+    )));
+    assert!(failed.contains("content mismatch"), "{failed}");
+    let updated = render_result(&result(edit_documents_result::Result::Success(
+        edit_documents_result::Success {
+            updated_documents: vec![DocumentContent {
+                document_id: PLAN_ID.into(),
+                content: "z".repeat(30_000),
+                line_range: None,
+            }],
+        },
+    )));
+    assert!(updated.contains(PLAN_ID));
+    assert!(updated.contains("[truncated]"));
+    assert!(updated.chars().count() < 17_000);
+}

@@ -6,7 +6,9 @@ use prost_types::FieldMask;
 use warp_multi_agent_api::client_action::{
     Action, AddMessagesToTask, AppendToMessageContent, CreateTask, UpdateTaskDescription,
 };
-use warp_multi_agent_api::message::{self, AgentOutput, ModelUsed};
+use warp_multi_agent_api::message::tool_call_result::{self, ServerResult};
+use warp_multi_agent_api::message::update_todos::Operation;
+use warp_multi_agent_api::message::{self, AgentOutput, ModelUsed, ToolCallResult, UpdateTodos};
 use warp_multi_agent_api::response_event::stream_finished::{
     ContextWindowExceeded, Done, InternalError, InvalidApiKey, LlmUnavailable, Reason,
 };
@@ -124,6 +126,37 @@ pub fn model_used(task_id: &str, request_id: &str, model_id: &str, display_name:
         model_id: model_id.to_owned(),
         model_display_name: display_name.to_owned(),
         ..Default::default()
+    }));
+    message
+}
+
+/// One todo operation for the model's `update_todos` call `call_id`. The
+/// call id rides in `server_message_data`, which the terminal keeps, so the
+/// next request's history turns the message back into that call.
+pub fn update_todos(
+    task_id: &str,
+    request_id: &str,
+    call_id: &str,
+    operation: Operation,
+) -> Message {
+    let mut message = new_message(task_id, request_id);
+    message.server_message_data = format!("{}{call_id}", super::history::TODO_CALL);
+    message.message = Some(message::Message::UpdateTodos(UpdateTodos {
+        operation: Some(operation),
+    }));
+    message
+}
+
+/// The server's answer to a call it resolved itself, as a history-side
+/// result: the terminal keeps it and shows nothing for it (tools §6).
+pub fn server_result(task_id: &str, request_id: &str, call_id: &str, text: String) -> Message {
+    let mut message = new_message(task_id, request_id);
+    message.message = Some(message::Message::ToolCallResult(ToolCallResult {
+        tool_call_id: call_id.to_owned(),
+        context: None,
+        result: Some(tool_call_result::Result::Server(ServerResult {
+            serialized_result: text,
+        })),
     }));
     message
 }
