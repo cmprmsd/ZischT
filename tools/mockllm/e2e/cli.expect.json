@@ -1,28 +1,132 @@
 {
   "server_log": [
-    "agent_request .*inputs=cli_agent_user_query attached=running_command:1 tasks=0 task_kind=new_cli ",
+    "agent_request .*inputs=cli_agent_user_query attached=running_command:1 tasks=0 task_kind=new_cli closed_subtasks=0 ",
     "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)",
-    "agent_request .*inputs=tool_call_result:write_to_long_running_shell_command .*tasks=2 task_kind=cli ",
+    "agent_request .*inputs=tool_call_result:write_to_long_running_shell_command .*tasks=2 task_kind=cli closed_subtasks=0 ",
     "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)",
-    "agent_request .*inputs=user_query .*tasks=2 task_kind=root ",
+    "agent_request .*inputs=user_query .*tasks=2 task_kind=root closed_subtasks=1 ",
+    "agent_finished .*reason=done .*tool_calls=-( |$)",
+    "agent_request .*inputs=user_query .*tasks=1 task_kind=root closed_subtasks=0 ",
     "agent_finished .*reason=done .*tool_calls=-( |$)"
   ],
-  "server_log_counts": {"got-": 0, "read x": 0, "hello": 0, "world": 0, "thanks": 0},
-  "requests": 3,
+  "server_log_counts": {
+    "got-": 0,
+    "read x": 0,
+    "hello": 0,
+    "world": 0,
+    "thanks": 0,
+    "next please": 0,
+    "Answering": 0
+  },
+  "requests": 4,
   "request": [
-    {"n": 1, "last_role": "user", "roles": ["system", "user"],
-     "tools": ["wait_for_command", "read_files", "grep", "find_files", "send_input_to_command"],
-     "matches": ["command_id precmd-[^)\\s]+\\)"]},
-    {"n": 2, "last_role": "tool", "roles": ["system", "user", "assistant", "tool"],
-     "calls": ["send_input_to_command"],
-     "matches": ["^Still running \\(command_id precmd-[^)\\s]+\\)"],
-     "contains": ["got-hello"], "excludes": ["got-world", "\u0001"]},
-    {"n": 3, "last_role": "user", "contains": ["thanks"],
-     "roles": ["system", "user", "assistant", "tool", "assistant", "tool", "user"],
-     "calls": ["send_input_to_command", "send_input_to_command"],
-     "tools_contains": ["run_shell_command"],
-     "tool_contains": ["No result came back for this input. Either the user rejected it"]}
+    {
+      "n": 1,
+      "last_role": "user",
+      "roles": [
+        "system",
+        "user"
+      ],
+      "tools": [
+        "wait_for_command",
+        "read_files",
+        "grep",
+        "find_files",
+        "send_input_to_command"
+      ],
+      "matches": [
+        "command_id precmd-[^)\\s]+\\)"
+      ],
+      "system_contains": [
+        "## Command view",
+        "Only these tools exist here: wait_for_command, read_files, grep, find_files, send_input_to_command."
+      ]
+    },
+    {
+      "n": 2,
+      "last_role": "tool",
+      "roles": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "calls": [
+        "send_input_to_command"
+      ],
+      "matches": [
+        "^Still running \\(command_id precmd-[^)\\s]+\\)"
+      ],
+      "contains": [
+        "got-hello"
+      ],
+      "excludes": [
+        "got-world",
+        "\u0001"
+      ]
+    },
+    {
+      "n": 3,
+      "last_role": "user",
+      "contains": [
+        "thanks"
+      ],
+      "roles": [
+        "system",
+        "user",
+        "user"
+      ],
+      "calls": [],
+      "tools_contains": [
+        "run_shell_command"
+      ],
+      "system_excludes": [
+        "## Command view"
+      ],
+      "user_contains": [
+        "answer the prompts of the command",
+        "Answering its prompt.",
+        "send_input_to_command",
+        "got-hello",
+        "It asks again.",
+        "No result came back for this input. Either the user rejected it"
+      ]
+    },
+    {
+      "n": 4,
+      "last_role": "user",
+      "contains": [
+        "next please"
+      ],
+      "roles": [
+        "system",
+        "user",
+        "user",
+        "assistant",
+        "user"
+      ],
+      "calls": [],
+      "user_contains": [
+        "answer the prompts of the command",
+        "Answering its prompt.",
+        "send_input_to_command",
+        "got-hello",
+        "It asks again.",
+        "No result came back for this input. Either the user rejected it",
+        "thanks"
+      ]
+    }
   ],
-  "files": [{"path": "/tmp/warp-cli-e2e.out", "content": "hello-world\n"}],
-  "show": [1, 2, 3]
+  "files": [
+    {
+      "path": "/tmp/warp-cli-e2e.out",
+      "content": "hello-world\n"
+    }
+  ],
+  "show": [
+    1,
+    2,
+    3,
+    4
+  ]
 }

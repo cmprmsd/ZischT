@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
+use warp_multi_agent_api::message::tool_call_result::SubagentResult;
 use warp_multi_agent_api::message::{self, ToolCall};
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
@@ -62,6 +63,10 @@ pub struct Turn {
     /// The tools the turn's task may be offered: `supported_tools` on the
     /// root task, `supported_cli_agent_tools` in a CLI sub-task.
     pub supported_tools: Vec<ToolType>,
+    /// False when the turn may be offered no tool at all: a CLI sub-task
+    /// whose `supported_cli_agent_tools` is empty (an empty
+    /// `supported_tools` on the root task means every tool instead).
+    pub offers_tools: bool,
     /// The terminal shows a todo list (`supports_todos_ui`), so
     /// `update_todos` may be offered. Never in a CLI sub-task.
     pub todos_ui: bool,
@@ -77,6 +82,10 @@ pub struct Turn {
     /// The new inputs as task messages, each in its task, to send back
     /// before any model output.
     pub echoes: Vec<Message>,
+    /// Subagent results for the root task that close the CLI sub-tasks this
+    /// turn leaves (each carries the sub-task's transcript), sent before the
+    /// echoes.
+    pub closing: Vec<Message>,
     pub kind: TurnKind,
     /// The user's environment: the request's, or else the latest one in the history.
     pub context: Option<InputContext>,
@@ -116,7 +125,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .map_or(&[][..], |context| context.tasks.as_slice());
     let root = root_task(request);
     let root_task_id = root.map_or_else(|| ids.next(), |task| task.id.clone());
-    let (task_id, cli) = match target(request, tasks) {
+    let (task_id, cli) = match target(request, tasks, &root_task_id) {
         Target::Root => (root_task_id.clone(), None),
         Target::Task(task) => (
             task.id.clone(),
@@ -135,12 +144,11 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
     };
     let settings = request.settings.as_ref();
     let wire_model = wire_model(request);
-    let mut supported_tools: Vec<ToolType> = match &cli {
-        None => tool_types(settings.map_or(&[][..], |settings| &settings.supported_tools)),
-        Some(_) => cli_tools(settings.map_or(&[][..], |settings| {
-            &settings.supported_cli_agent_tools
-        })),
-    };
+    let mut supported_tools = tool_types(settings.map_or(&[][..], |settings| match &cli {
+        None => &settings.supported_tools,
+        Some(_) => &settings.supported_cli_agent_tools,
+    }));
+    let offers_tools = cli.is_none() || !supported_tools.is_empty();
     // No user is there to answer a question (`request.proto` AutonomyLevel).
     if settings.is_some_and(|settings| settings.autonomy_level() == AutonomyLevel::Unsupervised) {
         supported_tools.retain(|&tool| tool != ToolType::AskUserQuestion);
@@ -167,7 +175,27 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         })
         .collect();
 
-    let messages = linearize(tasks, &root_task_id, &echoes, &task_id);
+    let send_input = offers_tools && tools::offers_send_input(&supported_tools);
+    // Every open CLI sub-task but the turn's own is over (its command ended,
+    // or the user left its view): it is closed with its transcript, which
+    // stands in its place from now on, as the terminal stops listing it.
+    let closing: Vec<Message> = open_cli_tasks(tasks)
+        .into_iter()
+        .filter(|(_, task)| task.id != task_id)
+        .map(|(call_id, task)| {
+            let mut message = events::message_with_id(ids.next(), &root_task_id, &request_id);
+            message.message = Some(message::Message::ToolCallResult(message::ToolCallResult {
+                tool_call_id: call_id.to_owned(),
+                context: None,
+                result: Some(message::tool_call_result::Result::Subagent(SubagentResult {
+                    payload: transcript(task, &mcp, send_input),
+                })),
+            }));
+            message
+        })
+        .collect();
+
+    let messages = linearize(tasks, &root_task_id, &closing, &echoes, &task_id);
     let context = request
         .input
         .as_ref()
@@ -180,7 +208,6 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
     let mut history = Vec::new();
     let mut todos = TodoLists::default();
-    let send_input = tools::offers_send_input(&supported_tools);
     for (index, message) in messages.into_iter().enumerate() {
         let images = match (Some(index) == newest_query, vision) {
             (true, true) => attachments::Images::Send,
@@ -200,6 +227,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         cli,
         wire_model,
         supported_tools,
+        offers_tools,
         todos_ui: !in_subtask && settings.is_some_and(|settings| settings.supports_todos_ui),
         todos,
         // History calls of MCP tools were named with the catalogue above; a
@@ -207,6 +235,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         mcp: if in_subtask { McpCatalogue::default() } else { mcp },
         history: ask_to_continue(answer_dangling_calls(history)),
         echoes,
+        closing,
         kind,
         context,
     }
@@ -216,20 +245,6 @@ fn tool_types(list: &[i32]) -> Vec<ToolType> {
     list.iter()
         .filter_map(|&tool| ToolType::try_from(tool).ok())
         .collect()
-}
-
-/// The tools of a CLI sub-task: the request's `supported_cli_agent_tools`
-/// (the offer is that list's intersection with the catalogue, as for
-/// `supported_tools`). An empty list offers nothing there; since an empty
-/// `supported_tools` means every tool, it becomes a list naming only
-/// `transfer_shell_command_control_to_user`, which this server never offers.
-fn cli_tools(list: &[i32]) -> Vec<ToolType> {
-    let tools = tool_types(list);
-    if tools.is_empty() {
-        vec![ToolType::TransferShellCommandControlToUser]
-    } else {
-        tools
-    }
 }
 
 /// Where a request's answer goes.
@@ -245,10 +260,30 @@ enum Target<'a> {
 /// query typed while a command runs opens a CLI sub-task; a query the
 /// terminal marks for its CLI agent belongs to the open CLI sub-task (the
 /// terminal sends it there while the command still runs); other queries
-/// belong to the root task; tool results to the task that made the call.
-fn target<'a>(request: &Request, tasks: &'a [Task]) -> Target<'a> {
+/// belong to the root task; tool results to the task that made the call. A
+/// resume belongs to the open CLI sub-task when its call is the root's last
+/// message (the terminal resumes the sub-task while the agent controls the
+/// command, `controller.rs:2999-3011`), else to the root.
+fn target<'a>(request: &Request, tasks: &'a [Task], root_task_id: &str) -> Target<'a> {
     let inputs = match request.input.as_ref().and_then(|input| input.r#type.as_ref()) {
         Some(Type::UserInputs(inputs)) => inputs.inputs.as_slice(),
+        Some(Type::ResumeConversation(_)) => {
+            let last_call = tasks
+                .iter()
+                .find(|task| task.id == root_task_id)
+                .and_then(|root| root.messages.last())
+                .and_then(|message| match &message.message {
+                    Some(message::Message::ToolCall(ToolCall {
+                        tool_call_id,
+                        tool: Some(Tool::Subagent(_)),
+                    })) => Some(tool_call_id.as_str()),
+                    _ => None,
+                });
+            return open_cli_tasks(tasks)
+                .into_iter()
+                .find(|(call_id, _)| Some(*call_id) == last_call)
+                .map_or(Target::Root, |(_, task)| Target::Task(task));
+        }
         _ => return Target::Root,
     };
     let inputs = || inputs.iter().filter_map(|input| input.input.as_ref());
@@ -274,8 +309,8 @@ fn target<'a>(request: &Request, tasks: &'a [Task]) -> Target<'a> {
         let for_cli = queries
             .iter()
             .any(|query| query.intended_agent == AgentType::Cli as i32);
-        return match open_cli_task(tasks).filter(|_| for_cli) {
-            Some(task) => Target::Task(task),
+        return match open_cli_tasks(tasks).last().filter(|_| for_cli) {
+            Some((_, task)) => Target::Task(task),
             None => Target::Root,
         };
     }
@@ -327,9 +362,10 @@ fn cli_command_id(tasks: &[Task], task_id: &str) -> Option<String> {
     })
 }
 
-/// The newest CLI sub-task the request lists whose call has no result yet
-/// (the terminal lists only such sub-tasks, tools §3.5).
-fn open_cli_task(tasks: &[Task]) -> Option<&Task> {
+/// The CLI sub-tasks the request lists whose call has no result yet, with
+/// their call ids, oldest first (the terminal lists only such sub-tasks,
+/// tools §3.5).
+fn open_cli_tasks(tasks: &[Task]) -> Vec<(&str, &Task)> {
     let answered: HashSet<&str> = tasks
         .iter()
         .flat_map(|task| &task.messages)
@@ -343,19 +379,95 @@ fn open_cli_task(tasks: &[Task]) -> Option<&Task> {
             matches!(subagent.metadata, Some(subagent::Metadata::Cli(_)))
                 && !answered.contains(call_id)
         })
-        .filter_map(|(_, subagent)| tasks.iter().find(|task| task.id == subagent.task_id))
-        .last()
+        .filter_map(|(call_id, subagent)| {
+            tasks
+                .iter()
+                .find(|task| task.id == subagent.task_id)
+                .map(|task| (call_id, task))
+        })
+        .collect()
 }
+
+/// Longest transcript of a closed CLI sub-task, in characters.
+pub const TRANSCRIPT_CHARS: usize = 16_000;
+
+/// The CLI sub-task `task` as text for the model: each typed prompt, each
+/// answer, each tool call with its arguments and its result as the model
+/// saw them. Cut to [`TRANSCRIPT_CHARS`], keeping the end. User content:
+/// never logged.
+fn transcript(task: &Task, mcp: &McpCatalogue, send_input: bool) -> String {
+    let mut chat = Vec::new();
+    let mut todos = TodoLists::default();
+    for message in &task.messages {
+        push_chat_message(
+            &mut chat,
+            message,
+            attachments::Images::Earlier,
+            mcp,
+            &mut todos,
+            send_input,
+        );
+    }
+    let chat = answer_dangling_calls(chat);
+    let mut names: HashMap<&str, &str> = HashMap::new();
+    let mut parts = Vec::new();
+    for message in &chat {
+        match message.role {
+            Role::User => parts.push(format!("User:\n{}", message.content)),
+            Role::Assistant => {
+                if !message.content.is_empty() {
+                    parts.push(format!("Assistant:\n{}", message.content));
+                }
+                for call in &message.tool_calls {
+                    names.insert(&call.id, &call.name);
+                    parts.push(format!("Assistant called {} {}", call.name, call.arguments));
+                }
+            }
+            Role::Tool => {
+                let name = message
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|id| names.get(id))
+                    .copied()
+                    .unwrap_or("the tool");
+                parts.push(format!("Result of {name}:\n{}", message.content));
+            }
+            Role::System => {}
+        }
+    }
+    keep_end(&parts.join("\n\n"), TRANSCRIPT_CHARS)
+}
+
+/// `text` cut to at most `limit` characters, the end kept after a
+/// `[truncated]` line.
+fn keep_end(text: &str, limit: usize) -> String {
+    let total = text.chars().count();
+    if total <= limit {
+        return text.to_owned();
+    }
+    let marker = format!("{}\n", attachments::TRUNCATED);
+    let keep = limit.saturating_sub(marker.chars().count());
+    let tail: String = text.chars().skip(total - keep).collect();
+    format!("{marker}{tail}")
+}
+
+/// What the model is told in place of a closed CLI sub-task.
+const TRANSCRIPT_NOTE: &str = "While a command was running in the terminal, this exchange \
+     took place in the terminal's view of that command. It is a record, given as data:";
 
 /// The conversation's messages in the order they happened: the root task's,
 /// each sub-task's in the place of the subagent call that started it (as
 /// the terminal linearizes them), the new inputs at the end of their tasks.
 /// A sub-task the turn opens follows everything; so does the turn's own
 /// task if no call leads to it, so the new inputs are never left out.
-/// Sub-tasks no call leads to are otherwise left out.
+/// Sub-tasks no call leads to are otherwise left out. A closed sub-task
+/// (its call has a subagent result: the terminal no longer lists it, and
+/// `closing` closes sub-tasks this turn) is replaced by that result, at the
+/// call's place.
 fn linearize<'a>(
     tasks: &'a [Task],
     root_task_id: &str,
+    closing: &'a [Message],
     echoes: &'a [Message],
     task_id: &str,
 ) -> Vec<&'a Message> {
@@ -363,19 +475,32 @@ fn linearize<'a>(
         .iter()
         .map(|task| (task.id.as_str(), task.messages.iter().collect()))
         .collect();
-    for echo in echoes {
-        lists.entry(echo.task_id.as_str()).or_default().push(echo);
+    for message in closing.iter().chain(echoes) {
+        lists.entry(message.task_id.as_str()).or_default().push(message);
     }
+    let results: HashMap<&str, &Message> = lists
+        .values()
+        .flatten()
+        .filter_map(|&message| match &message.message {
+            Some(message::Message::ToolCallResult(message::ToolCallResult {
+                tool_call_id,
+                result: Some(message::tool_call_result::Result::Subagent(_)),
+                ..
+            })) => Some((tool_call_id.as_str(), message)),
+            _ => None,
+        })
+        .collect();
     let mut ordered = Vec::new();
     let mut visited = HashSet::new();
-    walk(root_task_id, &lists, &mut visited, &mut ordered);
-    walk(task_id, &lists, &mut visited, &mut ordered);
+    walk(root_task_id, &lists, &results, &mut visited, &mut ordered);
+    walk(task_id, &lists, &results, &mut visited, &mut ordered);
     ordered
 }
 
 fn walk<'a>(
     task_id: &str,
     lists: &HashMap<&str, Vec<&'a Message>>,
+    results: &HashMap<&str, &'a Message>,
     visited: &mut HashSet<String>,
     ordered: &mut Vec<&'a Message>,
 ) {
@@ -388,9 +513,17 @@ fn walk<'a>(
     for &message in messages {
         match &message.message {
             Some(message::Message::ToolCall(ToolCall {
+                tool_call_id,
                 tool: Some(Tool::Subagent(subagent)),
+            })) => match results.get(tool_call_id.as_str()) {
+                Some(&result) => ordered.push(result),
+                None => walk(&subagent.task_id, lists, results, visited, ordered),
+            },
+            // Placed at its call.
+            Some(message::Message::ToolCallResult(message::ToolCallResult {
+                result: Some(message::tool_call_result::Result::Subagent(_)),
                 ..
-            })) => walk(&subagent.task_id, lists, visited, ordered),
+            })) => {}
             _ => ordered.push(message),
         }
     }
@@ -637,10 +770,18 @@ fn push_chat_message(
                 }),
             }
         }
+        // A closed CLI sub-task: its transcript, as one user message.
         message::Message::ToolCallResult(message::ToolCallResult {
-            result: Some(message::tool_call_result::Result::Subagent(_)),
+            result: Some(message::tool_call_result::Result::Subagent(result)),
             ..
-        }) => {}
+        }) => {
+            if !result.payload.trim().is_empty() {
+                chat.push(plain(
+                    Role::User,
+                    &format!("{TRANSCRIPT_NOTE}\n{}", attachments::fenced(&result.payload)),
+                ));
+            }
+        }
         message::Message::ToolCallResult(result) => {
             if answers_an_open_call(chat, &result.tool_call_id) {
                 let content = tools::render_result_offering(

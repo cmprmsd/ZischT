@@ -286,7 +286,7 @@ async fn run_turn(
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={} model={} inputs={} attached={} tasks={} task_kind={} messages={} mcp_tools={} rules={}",
+        "agent_request conversation={} model={} inputs={} attached={} tasks={} task_kind={} closed_subtasks={} messages={} mcp_tools={} rules={}",
         log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
             "-".to_owned()
@@ -301,6 +301,7 @@ async fn run_turn(
             Some(cli) if cli.is_new => "new_cli",
             Some(_) => "cli",
         },
+        turn.closing.len(),
         tasks.iter().map(|task| task.messages.len()).sum::<usize>(),
         turn.mcp.log_summary(),
         match &rules {
@@ -312,6 +313,7 @@ async fn run_turn(
     );
     let rules = rules.unwrap_or_default();
     let echoes = std::mem::take(&mut turn.echoes);
+    let closing = std::mem::take(&mut turn.closing);
     let title = title(&echoes);
 
     let mut output = Output {
@@ -342,6 +344,14 @@ async fn run_turn(
         // the user's query stays in the conversation for a retry. Results of
         // calls made in another task go back there first: they come before
         // whatever the turn adds (a sub-task's call among them).
+        // The CLI sub-tasks the turn leaves are closed first, so the
+        // terminal no longer counts them as running (their transcripts are
+        // user content: never logged).
+        if !closing.is_empty() {
+            output
+                .send(events::add_messages(&turn.root_task_id, closing))
+                .await?;
+        }
         let (here, elsewhere): (Vec<Message>, Vec<Message>) = echoes
             .into_iter()
             .partition(|echo| echo.task_id == turn.task_id);
@@ -517,6 +527,10 @@ async fn respond(
             system.push('\n');
             system.push_str(&section);
         }
+        if turn.cli.is_some() {
+            system.push('\n');
+            system.push_str(&command_view_section(turn));
+        }
         let mut messages = Vec::with_capacity(turn.history.len() + 1);
         messages.push(ChatMessage {
             role: Role::System,
@@ -528,7 +542,11 @@ async fn respond(
         messages.extend(turn.history.iter().cloned());
         messages
     };
-    let mut specs = tools::specs(&turn.supported_tools);
+    let mut specs = if turn.offers_tools {
+        tools::specs(&turn.supported_tools)
+    } else {
+        Vec::new()
+    };
     if turn.todos_ui {
         specs.push(todos::spec());
     }
@@ -696,6 +714,9 @@ fn read_call(
             todos: todos::parse(&call.arguments)?,
         });
     }
+    if !turn.offers_tools {
+        return Err(format!("There is no tool named {:?} here.", call.name));
+    }
     match turn.cli.as_ref().filter(|cli| !cli.command_id.is_empty()) {
         Some(cli) => tools::parse_call(
             &tools::for_command(call, &cli.command_id),
@@ -705,6 +726,27 @@ fn read_call(
         None => tools::parse_call(call, &turn.supported_tools, mcp),
     }
     .map(Step::Client)
+}
+
+/// The system message's note for a turn in a CLI sub-task: the user typed
+/// in the view of a command that still runs, so only that view's tools exist.
+fn command_view_section(turn: &Turn) -> String {
+    let names = if turn.offers_tools {
+        tools::offered_names(&turn.supported_tools)
+    } else {
+        Vec::new()
+    };
+    let tools = if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    };
+    format!(
+        "## Command view\n\nA command is running in the terminal and holds it; the user \
+         wrote to you from that command's view. Only these tools exist here: {tools}. \
+         Do not try to run other commands, make plans or todo lists, or ask questions \
+         with a card: answer in text, or act on the running command with the tools listed.\n"
+    )
 }
 
 /// Characters of MCP tool specs a model with `context_window` tokens is

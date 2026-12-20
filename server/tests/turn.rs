@@ -2631,7 +2631,8 @@ async fn an_ordinary_query_still_runs_on_the_root_task() {
         assert_valid_chat(messages);
         let contents: Vec<&str> = messages[1..].iter().map(|m| m.content.as_str()).collect();
         assert_eq!(contents[0], "first question");
-        assert_eq!(contents[2], "answer its prompt");
+        // The sub-task is closed by this turn, so the model sees its transcript.
+        assert!(contents[2].contains("answer its prompt"), "{}", contents[2]);
         assert_eq!(*contents.last().unwrap(), "thanks");
         assert!(seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
     }
@@ -2655,6 +2656,323 @@ async fn an_ordinary_query_still_runs_on_the_root_task() {
     assert_valid_chat(&seen[0].messages);
     assert_eq!(seen[0].messages.last().unwrap().content, "is it done?");
     assert!(!seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
+}
+
+/// The subagent results the response added to `task_id`: (call id, payload).
+fn subagent_results(events: &[ResponseEvent], task_id: &str) -> Vec<(String, String)> {
+    added_messages(events)
+        .into_iter()
+        .filter(|m| m.task_id == task_id)
+        .filter_map(|m| match &m.message {
+            Some(message::Message::ToolCallResult(message::ToolCallResult {
+                tool_call_id,
+                result: Some(message::tool_call_result::Result::Subagent(result)),
+                ..
+            })) => Some((tool_call_id.clone(), result.payload.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The finished write tail of the sub-task in `root_and_subtask`.
+fn finished_tail() -> Vec<Message> {
+    vec![
+        history_write_finished("S", "s3", "W", "hello\ngot-hello"),
+        history_text("S", "s4", "Done."),
+    ]
+}
+
+/// The root task "R" as the terminal keeps it after `events`: `before`, then
+/// every message the response added to it.
+fn root_after(before: &[Message], events: &[ResponseEvent]) -> Task {
+    let mut messages = before.to_vec();
+    messages.extend(
+        added_messages(events)
+            .into_iter()
+            .filter(|m| m.task_id == "R")
+            .cloned(),
+    );
+    Task {
+        id: "R".to_owned(),
+        messages,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_cli_subtask_is_closed_when_the_conversation_returns_to_the_root() {
+    use warp_multi_agent_api::AgentType;
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("You're welcome.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![query_for("thanks", AgentType::Primary)],
+            root_and_subtask(finished_tail()),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    // A subagent result for the sub-task's call, on the root, before the
+    // echoed query: the terminal counts the sub-task as finished.
+    let results = subagent_results(&events, "R");
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].0, "SUB");
+    let transcript = &results[0].1;
+    for text in ["answer its prompt", "Typing it.", "send_input_to_command", "got-hello", "Done."] {
+        assert!(transcript.contains(text), "{text:?} not in {transcript}");
+    }
+    let messages = added_messages(&events);
+    let result_at = messages
+        .iter()
+        .position(|m| matches!(&m.message, Some(message::Message::ToolCallResult(_))))
+        .unwrap();
+    let query_at = messages
+        .iter()
+        .position(|m| matches!(&m.message, Some(message::Message::UserQuery(_))))
+        .unwrap();
+    assert!(result_at < query_at);
+
+    // A query in the CLI view while the command runs does not close it.
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("Still waiting.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![query_for("is it done?", AgentType::Cli)],
+            root_and_subtask(finished_tail()),
+        ),
+    )
+    .await;
+    assert!(subagent_results(&events, "R").is_empty());
+
+    // Neither does a resume while the agent is in control of the command
+    // (the root's last message is the sub-task's call): it continues there.
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("Going on.".to_owned())]);
+    let mut request = cli_request(vec![], root_and_subtask(finished_tail()));
+    request.input.as_mut().unwrap().r#type =
+        Some(Type::ResumeConversation(Default::default()));
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(subagent_results(&events, "R").is_empty());
+    assert!(!added_messages(&events).is_empty());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "S", "{message:?}");
+    }
+
+    // A query typed over another command closes it and opens a new one,
+    // the result before the new sub-task's call.
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![cli_query("and this one", "blk-10")],
+            root_and_subtask(finished_tail()),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let results = subagent_results(&events, "R");
+    assert_eq!(results.len(), 1);
+    let root_messages: Vec<&Message> = added_messages(&events)
+        .into_iter()
+        .filter(|m| m.task_id == "R")
+        .collect();
+    assert!(matches!(
+        root_messages.last().unwrap().message,
+        Some(message::Message::ToolCall(ToolCall { tool: Some(Tool::Subagent(_)), .. }))
+    ));
+}
+
+#[tokio::test]
+async fn the_closed_subtasks_transcript_reaches_the_model_on_later_requests() {
+    use warp_multi_agent_api::AgentType;
+    let tasks = root_and_subtask(finished_tail());
+    let root_before = tasks[1].messages.clone();
+    let (app, closing_seen) =
+        recording(vec![ProviderEvent::TextDelta("You're welcome.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("thanks", AgentType::Primary)], tasks),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+
+    // The next request: the terminal no longer lists the finished sub-task.
+    let root = root_after(&root_before, &events);
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("Sure.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("one more thing", AgentType::Primary)], vec![root]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(subagent_results(&events, "R").is_empty(), "closed once only");
+    let seen = seen.lock().unwrap();
+    let messages = &seen[0].messages;
+    assert_valid_chat(messages);
+    let roles: Vec<Role> = messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::User,
+            Role::User,
+            Role::Assistant,
+            Role::User
+        ]
+    );
+    assert_eq!(messages[1].content, "first question");
+    assert_eq!(messages[2].content, "first answer");
+    let note = &messages[3].content;
+    for text in ["answer its prompt", "Typing it.", "send_input_to_command", "got-hello", "Done."] {
+        assert!(note.contains(text), "{text:?} not in {note}");
+    }
+    assert_eq!(messages[4].content, "thanks");
+    assert_eq!(messages[6].content, "one more thing");
+    assert!(messages.iter().all(|m| m.tool_calls.is_empty()));
+    // The closing turn showed the model the same note.
+    let closing = closing_seen.lock().unwrap();
+    assert_eq!(closing[0].messages[3].content, *note);
+}
+
+#[tokio::test]
+async fn the_transcript_is_bounded() {
+    use warp_multi_agent_api::AgentType;
+    let long = format!("START-MARK {} END-MARK", "x".repeat(60_000));
+    let mut tasks = root_and_subtask(finished_tail());
+    tasks[0].messages.push(history_text("S", "s5", &long));
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("thanks", AgentType::Primary)], tasks),
+    )
+    .await;
+    let results = subagent_results(&events, "R");
+    let transcript = &results[0].1;
+    assert!(transcript.chars().count() <= 16_000, "{}", transcript.chars().count());
+    assert!(transcript.starts_with("[truncated]"), "{}", &transcript[..40]);
+    assert!(transcript.contains("END-MARK"));
+    assert!(!transcript.contains("START-MARK"));
+}
+
+#[tokio::test]
+async fn the_transcript_is_not_logged() {
+    use warp_multi_agent_api::AgentType;
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let mut tasks = root_and_subtask(vec![
+        history_write_finished("S", "s3", "W", "SECRET-OUTPUT-1"),
+        history_text("S", "s4", "SECRET-TEXT-2"),
+    ]);
+    tasks[0].messages[0] = history_user("S", "s0", "SECRET-PROMPT-3");
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("thanks", AgentType::Primary)], tasks),
+    )
+    .await;
+    assert!(subagent_results(&events, "R")[0].1.contains("SECRET-TEXT-2"));
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("agent_request"), "{text}");
+    assert!(!text.contains("SECRET-"), "{text}");
+}
+
+/// A closed sub-task's result as the terminal keeps it in the root.
+fn history_subagent_result(call_id: &str, payload: &str) -> Message {
+    in_task(
+        "R",
+        &format!("result-{call_id}"),
+        message::Message::ToolCallResult(message::ToolCallResult {
+            tool_call_id: call_id.to_owned(),
+            context: None,
+            result: Some(message::tool_call_result::Result::Subagent(
+                message::tool_call_result::SubagentResult {
+                    payload: payload.to_owned(),
+                },
+            )),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn two_subtasks_in_one_conversation_convert_in_order() {
+    let root = Task {
+        id: "R".to_owned(),
+        messages: vec![
+            history_user("R", "r0", "first question"),
+            history_text("R", "r1", "first answer"),
+            history_subagent_call("SUB1", "S1", "blk-1"),
+            history_subagent_result("SUB1", "T1-MARK transcript"),
+            history_user("R", "r2", "second question"),
+            history_text("R", "r3", "second answer"),
+            history_subagent_call("SUB2", "S2", "blk-2"),
+        ],
+        ..Default::default()
+    };
+    let subtask = Task {
+        id: "S2".to_owned(),
+        dependencies: Some(warp_multi_agent_api::task::Dependencies {
+            parent_task_id: "R".to_owned(),
+        }),
+        messages: vec![
+            history_user("S2", "s0", "second prompt"),
+            history_text("S2", "s1", "T2 text"),
+            history_write_in("S2", "W2", "blk-2"),
+        ],
+        ..Default::default()
+    };
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("Done.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![tool_result("W2", write_finished("got-it"))],
+            vec![subtask, root],
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "S2", "{message:?}");
+    }
+    let seen = seen.lock().unwrap();
+    let messages = &seen[0].messages;
+    assert_valid_chat(messages);
+    let contents: Vec<&str> = messages[1..].iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents[0], "first question");
+    assert_eq!(contents[1], "first answer");
+    assert!(contents[2].contains("T1-MARK transcript"), "{}", contents[2]);
+    assert_eq!(contents[3], "second question");
+    assert_eq!(contents[4], "second answer");
+    assert_eq!(contents[5], "second prompt");
+    assert_eq!(contents[6], "T2 text");
+    assert!(contents[7].contains("got-it"));
+    assert_eq!(contents.len(), 8);
+}
+
+#[tokio::test]
+async fn the_subtask_system_message_names_its_tools() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    post_agent(
+        &app,
+        cli_request(vec![cli_query("answer its prompt", "blk-9")], vec![]),
+    )
+    .await;
+    let system = system_of(&seen);
+    assert!(system.contains("## Command view"), "{system}");
+    assert!(
+        system.contains("wait_for_command, read_files, grep, find_files, send_input_to_command"),
+        "{system}"
+    );
+    // Not on the root task.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    post_agent(&app, cli_request(vec![user_query("hi")], vec![])).await;
+    assert!(!system_of(&seen).contains("## Command view"));
 }
 
 // ---------------------------------------------------------------------------

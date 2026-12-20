@@ -14,6 +14,10 @@
 #                         chevron of the conversation's row under the block;
 #                         the arrow icon left of it forks the conversation)
 #   UI_CLI_FOLLOW_UP      the follow-up prompt (default "thanks")
+#   UI_CLI_QUEUE          a prompt queued with /queue while the follow-up's
+#                         answer is still streaming (none when empty); it is
+#                         sent by the terminal when that answer is done
+#   UI_CLI_QUEUE_WAIT     seconds to wait for the queued prompt (default 20)
 # Run through WARP_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,3 +61,13 @@ xdotool type --delay 30 "${UI_CLI_FOLLOW_UP:-thanks}"
 xdotool key Return
 sleep 6
 shot cli-5-follow-up
+if [[ -n "${UI_CLI_QUEUE:-}" ]]; then
+    xdotool type --delay 30 "/queue ${UI_CLI_QUEUE}"
+    sleep 1
+    shot cli-6-queue-typed
+    xdotool key Return
+    sleep 2
+    shot cli-7-queued
+    sleep "${UI_CLI_QUEUE_WAIT:-20}"
+    shot cli-8-queued-sent
+fi

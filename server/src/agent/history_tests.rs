@@ -425,7 +425,8 @@ fn an_unanswered_input_to_a_command_is_not_said_to_be_rejected_for_sure() {
     assert_valid(&turn);
     assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("W"));
     assert_eq!(turn.history[2].content, tools::INPUT_UNANSWERED);
-    assert!(turn.history[2].content.contains("rejected"));
+    assert_ne!(turn.history[2].content, CANCELLED);
+    assert!(turn.history[2].content.contains("Do not assume it was not sent"));
     assert_eq!(turn.history[3].tool_call_id.as_deref(), Some("K"));
     assert_eq!(turn.history[3].content, CANCELLED);
 }

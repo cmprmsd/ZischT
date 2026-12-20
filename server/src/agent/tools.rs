@@ -64,7 +64,7 @@ fn all_tools() -> impl Iterator<Item = (&'static str, ToolType)> {
         .chain(extra::EXTRAS.iter().map(|tool| (tool.name, tool.tool_type)))
 }
 
-fn offered_names(supported: &[ToolType]) -> Vec<&'static str> {
+pub fn offered_names(supported: &[ToolType]) -> Vec<&'static str> {
     all_tools()
         .filter(|(_, tool)| is_offered(*tool, supported))
         .map(|(name, _)| name)

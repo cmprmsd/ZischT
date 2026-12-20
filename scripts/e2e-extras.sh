@@ -78,14 +78,22 @@
 #             default) and the command ends, which makes the terminal stop
 #             waiting for the write's result and leave the agent view. The
 #             conversation is reopened with its row's chevron and "thanks"
-#             is sent. Pass: the server logged the turns by kind (new_cli
-#             with no task yet, cli with two tasks, then the root task with
-#             two tasks) and nothing of the command, the inputs or the
+#             is sent; while its answer streams (the mock holds it open for
+#             12 s), "/queue next please" queues a prompt, which the terminal
+#             sends once that answer is done. Pass: the server logged the
+#             turns by kind (new_cli with no task yet, cli with two tasks,
+#             then the root task with two tasks closing the sub-task with
+#             closed_subtasks=1, then the queued prompt on the root with one
+#             task: the terminal counts the sub-task as finished and no
+#             longer lists it) and nothing of the command, the inputs or the
 #             prompts; the mock was offered only the CLI tools in the
-#             sub-task, got the snapshot with got-hello, and in the last
-#             request both writes, the second answered with "no result came
-#             back" (not "rejected"), and run_shell_command offered again;
-#             the command wrote hello-world to /tmp/warp-cli-e2e.out.
+#             sub-task, with the system message's "## Command view" note,
+#             got the snapshot with got-hello; the third and fourth requests
+#             hold no tool call, run_shell_command is offered again, and a
+#             user message holds the sub-task's transcript (the prompt, both
+#             answers, the write, got-hello, and the second write's "no
+#             result came back"); the fourth ends with "next please"; the
+#             command wrote hello-world to /tmp/warp-cli-e2e.out.
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -124,7 +132,8 @@
 #             Pass: the server logged both inputs in one request; the mock's
 #             second request ends with the follow-up, after a tool message
 #             telling the model the user dismissed the card without answering.
-# Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras).
+# Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras),
+# which each phase clears first.
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -189,6 +198,8 @@ run() {
     local phase="$1"
     local config="$fixtures/mock.toml"
     local -a ui
+    # Nothing of an earlier run may pass for this one's output.
+    [[ -n "$phase" ]] && rm -rf "${base:?}/$phase"
     case "$phase" in
         context) ui=(WARP_UI_SCRIPT="$root/scripts/ui-attach-block.sh") ;;
         rules)
@@ -221,7 +232,8 @@ run() {
             rm -f /tmp/warp-cli-e2e.out
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
                 UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'"'"
-                UI_AGENT_PROMPT="answer the prompts of the command")
+                UI_AGENT_PROMPT="answer the prompts of the command"
+                UI_CLI_QUEUE="next please")
             ;;
         plan)
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"

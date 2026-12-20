@@ -3,5 +3,6 @@
     "command_id": "{{command_id}}", "input": "hello"}}]},
   {"text": "It asks again.", "tool_calls": [{"name": "send_input_to_command", "arguments": {
     "command_id": "{{command_id}}", "input": "world"}}]},
-  {"text": "Glad it worked."}
+  {"text": "Glad it worked.", "delay": 12},
+  {"text": "Here is the next thing."}
 ]

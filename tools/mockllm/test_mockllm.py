@@ -86,6 +86,17 @@ class MockLlmTest(unittest.TestCase):
         self.assertEqual(json.loads("".join(parts)), arguments)
         self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "tool_calls")
 
+    def test_a_round_with_a_delay_holds_its_stream_open_that_long(self):
+        import time
+        self.start([{"text": "slow", "delay": 0.6}, {"text": "fast"}])
+        started = time.monotonic()
+        chunks = self.chunks(self.chat([{"role": "user", "content": "go"}]))
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertEqual("".join(c["choices"][0]["delta"].get("content") or "" for c in chunks), "slow")
+        started = time.monotonic()
+        self.chat([{"role": "user", "content": "go"}])
+        self.assertLess(time.monotonic() - started, 0.5)
+
     def test_rounds_advance_per_request(self):
         self.start([{"text": "one"}, {"text": "two"}])
         answers = []
@@ -114,6 +125,7 @@ class MockLlmTest(unittest.TestCase):
         self.assertEqual(lines[0]["roles"], ["system", "user", "assistant", "tool"])
         self.assertEqual(lines[0]["tools"], ["run_shell_command", "grep"])
         self.assertEqual(lines[0]["last_content"], "warp-local-proof")
+        self.assertEqual(lines[0]["user_contents"], ["run it"])
 
     def test_command_id_placeholder_is_filled_from_the_last_tool_message(self):
         self.start([

@@ -6,6 +6,9 @@ rounds; round n answers the n-th request:
 
     {"text": "...", "tool_calls": [{"name": "...", "arguments": {...}}]}
 
+A round may also have "delay": seconds the stream stays open after its first
+chunk before the rest follows (so the terminal is busy for that long).
+
 Text is streamed in three-character chunks, each tool call's arguments in two
 fragments. Requests beyond the script are answered {"text": "script exhausted"}.
 A string argument "{{command_id}}" is replaced by the command_id named in the
@@ -24,7 +27,8 @@ conversation that ends with an assistant message.
 Each request is appended to the log as one JSON line: its number, model,
 message roles, offered tool names, the first message's content when it is a
 system message, the names of the assistant messages' tool calls in order, the
-tool messages' contents (each cut to 400 characters), and the last message's
+user messages' contents (each cut to 4000 characters), the tool messages'
+contents (each cut to 400 characters), and the last message's
 role and content;
 a rejected request also has "rejected" with the reason.
 """
@@ -33,12 +37,14 @@ import itertools
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EXHAUSTED = {"text": "script exhausted"}
 COMMAND_ID = re.compile(r"command_id ([^)\s]+)")
 DOCUMENT_ID = re.compile(r"document_id ([0-9a-fA-F-]{36})")
 TOOL_CONTENT_CHARS = 400
+USER_CONTENT_CHARS = 4000
 
 
 def last_id(messages, pattern, role="tool"):
@@ -151,6 +157,8 @@ def log_entry(number, body):
         "calls": [call.get("function", {}).get("name")
                   for message in messages if message.get("role") == "assistant"
                   for call in message.get("tool_calls") or []],
+        "user_contents": [str(message.get("content") or "")[:USER_CONTENT_CHARS]
+                          for message in messages if message.get("role") == "user"],
         "tool_contents": [str(message.get("content") or "")[:TOOL_CONTENT_CHARS]
                           for message in messages if message.get("role") == "tool"],
         "last_role": last.get("role"),
@@ -204,9 +212,11 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            for item in round_chunks(round_, number, command_id):
+            for index, item in enumerate(round_chunks(round_, number, command_id)):
                 self.wfile.write(f"data: {json.dumps(item)}\n\n".encode())
                 self.wfile.flush()
+                if index == 0 and round_.get("delay"):
+                    time.sleep(float(round_["delay"]))
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             self.close_connection = True

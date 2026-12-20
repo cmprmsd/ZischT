@@ -14,10 +14,12 @@ The expectations file is a JSON object; every key is optional:
                         "contains": [text...], "excludes": [text...],
                         "matches": [regex...], "contains_file": [path...],
                         "system_contains": [text...],
+                        "system_excludes": [text...],
                         "system_matches": [regex...],
                         "tools_contains": [name...], "tools": [name...],
                         "roles": [role...], "calls": [name...],
-                        "tool_contains": [text...]},
+                        "tool_contains": [text...],
+                        "user_contains": [text...]},
                        applied to last_content (system_*: to the request's
                        system message); contains_file means the
                        file's content (without its final newline) as read
@@ -26,7 +28,9 @@ The expectations file is a JSON object; every key is optional:
                        offered function names, in order; roles: the exact
                        message roles; calls: the exact function names of the
                        assistant messages' tool calls; tool_contains: texts
-                       each found in some tool message (first 400 characters)
+                       each found in some tool message (first 400 characters);
+                       user_contains: texts each found in some user message
+                       (first 4000 characters)
   "files":             list of {"path": ..., "content": ...}: the file exists
                        with exactly this content
   "show":              mock request numbers whose last message is printed,
@@ -122,6 +126,8 @@ def main():
         system = request.get("system_content") or ""
         for text in spec.get("system_contains", []):
             check(text in system, f"request {number} system message contains {text!r}")
+        for text in spec.get("system_excludes", []):
+            check(text not in system, f"request {number} system message lacks {text!r}")
         for pattern in spec.get("system_matches", []):
             check(re.search(pattern, system) is not None,
                   f"request {number} system message matches {pattern!r}")
@@ -134,6 +140,9 @@ def main():
         for text in spec.get("tool_contains", []):
             check(any(text in content for content in request.get("tool_contents") or []),
                   f"request {number} has a tool message containing {text!r}")
+        for text in spec.get("user_contains", []):
+            check(any(text in content for content in request.get("user_contents") or []),
+                  f"request {number} has a user message containing {text!r}")
         for name in spec.get("tools_contains", []):
             check(name in (request.get("tools") or []), f"request {number} offers the function {name!r}")
         if "tools" in spec:
