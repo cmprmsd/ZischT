@@ -15,7 +15,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub use clock::{Clock, Timestamp};
 pub use ids::{is_valid_uid, new_uid};
-pub use model::{ActionHistory, ActionRecord, DriveError, NewObject, ObjectKind, StoredObject, UpdateOutcome};
+pub use model::{
+    ActionHistory, ActionRecord, Change, DriveError, Mutation, NewObject, ObjectKind, StoredObject, UpdateOutcome,
+};
 
 const COLUMNS: &str = "uid, kind, format, title, data, ai_document_id, uniqueness_key, client_id, \
                        parent, revision, metadata_ts, trashed_ts, current_editor, actions_ts";
@@ -67,12 +69,12 @@ impl DriveStore {
         .map_err(|err| DriveError::Storage(format!("storage task failed: {err}")))?
     }
 
-    pub async fn insert(&self, new: NewObject) -> Result<StoredObject, DriveError> {
+    pub async fn insert(&self, new: NewObject) -> Result<Mutation<StoredObject>, DriveError> {
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let stored = insert_row(&tx, clock, &new)?;
             tx.commit()?;
-            Ok(stored)
+            Ok(Mutation { result: stored.clone(), changes: vec![Change::Content(stored)] })
         })
         .await
     }
@@ -80,10 +82,11 @@ impl DriveStore {
     /// Creates the objects in one transaction, in order: one failure creates none of them.
     /// An object whose client id is already stored is not created again; the stored object
     /// is returned in its place, so a create repeated after a lost answer has no effect.
-    pub async fn insert_all(&self, objects: Vec<NewObject>) -> Result<Vec<StoredObject>, DriveError> {
+    pub async fn insert_all(&self, objects: Vec<NewObject>) -> Result<Mutation<Vec<StoredObject>>, DriveError> {
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let mut stored = Vec::with_capacity(objects.len());
+            let mut changes = Vec::new();
             for new in &objects {
                 let existing = match &new.client_id {
                     Some(client_id) => tx
@@ -97,11 +100,15 @@ impl DriveStore {
                 };
                 stored.push(match existing {
                     Some(object) => object,
-                    None => insert_row(&tx, clock, new)?,
+                    None => {
+                        let object = insert_row(&tx, clock, new)?;
+                        changes.push(Change::Content(object.clone()));
+                        object
+                    }
                 });
             }
             tx.commit()?;
-            Ok(stored)
+            Ok(Mutation { result: stored, changes })
         })
         .await
     }
@@ -138,27 +145,9 @@ impl DriveStore {
     /// The processed actions of each stored object among `uids` that has any, oldest first.
     pub async fn action_histories(&self, uids: Vec<String>) -> Result<Vec<ActionHistory>, DriveError> {
         self.run(move |conn, _| {
-            let mut stmt = conn.prepare(
-                "SELECT o.kind, a.action_type, a.ts, a.processed_ts FROM actions a \
-                 JOIN objects o ON o.uid = a.object_uid \
-                 WHERE a.object_uid = ?1 AND a.processed_ts IS NOT NULL ORDER BY a.ts, a.processed_ts",
-            )?;
             let mut histories = Vec::new();
             for uid in uids {
-                let mut kind = None;
-                let mut actions = Vec::new();
-                let mut rows = stmt.query([&uid])?;
-                while let Some(row) = rows.next()? {
-                    kind = ObjectKind::parse(&row.get::<_, String>(0)?);
-                    actions.push(ActionRecord {
-                        action_type: row.get(1)?,
-                        ts: Timestamp(row.get(2)?),
-                        processed_ts: Timestamp(row.get(3)?),
-                    });
-                }
-                if let (Some(kind), false) = (kind, actions.is_empty()) {
-                    histories.push(ActionHistory { uid, kind, actions });
-                }
+                histories.extend(history_of(conn, &uid)?);
             }
             Ok(histories)
         })
@@ -187,15 +176,15 @@ impl DriveStore {
         expected: Option<Timestamp>,
         title: Option<String>,
         data: String,
-    ) -> Result<UpdateOutcome, DriveError> {
+    ) -> Result<Mutation<UpdateOutcome>, DriveError> {
         let uid = uid.to_owned();
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let Some(stored) = fetch(&tx, &uid)?.filter(|o| o.kind == kind) else {
-                return Ok(UpdateOutcome::NotFound);
+                return Ok(Mutation { result: UpdateOutcome::NotFound, changes: vec![] });
             };
             if expected.is_some_and(|expected| expected != stored.revision) {
-                return Ok(UpdateOutcome::Rejected(stored));
+                return Ok(Mutation { result: UpdateOutcome::Rejected(stored), changes: vec![] });
             }
             tx.execute(
                 "UPDATE objects SET title = ?2, data = ?3, revision = ?4 WHERE uid = ?1",
@@ -203,10 +192,266 @@ impl DriveStore {
             )?;
             let updated = fetch(&tx, &uid)?.ok_or(DriveError::NotFound)?;
             tx.commit()?;
-            Ok(UpdateOutcome::Updated(updated))
+            Ok(Mutation { result: UpdateOutcome::Updated(updated.clone()), changes: vec![Change::Content(updated)] })
         })
         .await
     }
+
+    /// Moves `uid` into `parent` (`None`: the drive root). The metadata timestamp is
+    /// bumped; a move to where the object already is changes nothing.
+    pub async fn move_to(&self, uid: &str, parent: Option<String>) -> Result<Mutation<StoredObject>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let object = fetch(&tx, &uid)?.ok_or(DriveError::NotFound)?;
+            if let Some(folder) = &parent {
+                if kind_of(&tx, folder)? != Some(ObjectKind::Folder) {
+                    return Err(DriveError::InvalidParent);
+                }
+                if subtree(&tx, Seed::One(&uid))?.iter().any(|(below, _)| below == folder) {
+                    return Err(DriveError::MoveIntoItself);
+                }
+            }
+            if object.parent == parent {
+                return Ok(Mutation { result: object, changes: vec![] });
+            }
+            tx.execute(
+                "UPDATE objects SET parent = ?2, metadata_ts = ?3 WHERE uid = ?1",
+                params![uid, parent, clock.next().0],
+            )?;
+            metadata_changed(tx, &uid)
+        })
+        .await
+    }
+
+    /// Marks `uid` trashed; its descendants are shown as trashed by the terminal
+    /// without changing (ops §4.2). Trashing a trashed object changes nothing.
+    pub async fn trash(&self, uid: &str) -> Result<Mutation<StoredObject>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let object = fetch(&tx, &uid)?.ok_or(DriveError::NotFound)?;
+            if object.trashed_ts.is_some() {
+                return Ok(Mutation { result: object, changes: vec![] });
+            }
+            let ts = clock.next();
+            tx.execute("UPDATE objects SET trashed_ts = ?2, metadata_ts = ?2 WHERE uid = ?1", params![uid, ts.0])?;
+            metadata_changed(tx, &uid)
+        })
+        .await
+    }
+
+    /// Restores `uid` from the trash. If its parent is gone, or the parent or one of
+    /// its ancestors is trashed, the object comes back at the drive root, where the
+    /// terminal can show it (ops §10 UNKNOWN 8). Restoring an object that is not
+    /// trashed changes nothing.
+    pub async fn untrash(&self, uid: &str) -> Result<Mutation<StoredObject>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let object = fetch(&tx, &uid)?.ok_or(DriveError::NotFound)?;
+            if object.trashed_ts.is_none() {
+                return Ok(Mutation { result: object, changes: vec![] });
+            }
+            let parent = match &object.parent {
+                Some(folder) if visible_folder(&tx, folder)? => Some(folder.clone()),
+                _ => None,
+            };
+            tx.execute(
+                "UPDATE objects SET trashed_ts = NULL, parent = ?2, metadata_ts = ?3 WHERE uid = ?1",
+                params![uid, parent, clock.next().0],
+            )?;
+            metadata_changed(tx, &uid)
+        })
+        .await
+    }
+
+    /// Deletes `uid` and every object below it, at any depth, in one transaction, and
+    /// leaves a tombstone for each. Returns what was deleted; nothing for a uid the
+    /// store does not have.
+    pub async fn delete(&self, uid: &str) -> Result<Mutation<Vec<(String, ObjectKind)>>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let doomed = subtree(&tx, Seed::One(&uid))?;
+            delete_rows(tx, clock, doomed)
+        })
+        .await
+    }
+
+    /// Deletes every trashed object and everything below each of them, in one
+    /// transaction, with a tombstone for each.
+    pub async fn empty_trash(&self) -> Result<Mutation<Vec<(String, ObjectKind)>>, DriveError> {
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let doomed = subtree(&tx, Seed::Trashed)?;
+            delete_rows(tx, clock, doomed)
+        })
+        .await
+    }
+
+    /// Takes (`held`) or releases the edit lock of a notebook, bumping the metadata
+    /// timestamp. Setting it to what it already is changes nothing.
+    pub async fn set_editor(&self, uid: &str, held: bool) -> Result<Mutation<StoredObject>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let object = fetch(&tx, &uid)?.filter(|o| o.kind == ObjectKind::Notebook).ok_or(DriveError::NotFound)?;
+            if object.current_editor == held {
+                return Ok(Mutation { result: object, changes: vec![] });
+            }
+            tx.execute(
+                "UPDATE objects SET current_editor = ?2, metadata_ts = ?3 WHERE uid = ?1",
+                params![uid, held, clock.next().0],
+            )?;
+            metadata_changed(tx, &uid)
+        })
+        .await
+    }
+
+    /// Records an action the terminal took at `ts` (its own clock), processed now.
+    /// Returns the object's whole processed history.
+    pub async fn record_action(
+        &self,
+        uid: &str,
+        action_type: String,
+        ts: Timestamp,
+    ) -> Result<Mutation<ActionHistory>, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            if kind_of(&tx, &uid)?.is_none() {
+                return Err(DriveError::NotFound);
+            }
+            let processed = clock.next();
+            tx.execute(
+                "INSERT INTO actions (object_uid, action_type, ts, processed_ts) VALUES (?1, ?2, ?3, ?4)",
+                params![uid, action_type, ts.0, processed.0],
+            )?;
+            tx.execute("UPDATE objects SET actions_ts = ?2 WHERE uid = ?1", params![uid, processed.0])?;
+            let history = history_of(&tx, &uid)?.ok_or(DriveError::NotFound)?;
+            tx.commit()?;
+            let change = Change::Action { uid, history: history.clone() };
+            Ok(Mutation { result: history, changes: vec![change] })
+        })
+        .await
+    }
+}
+
+/// Commits `tx` and returns the object's new state as a metadata change.
+fn metadata_changed(tx: rusqlite::Transaction<'_>, uid: &str) -> Result<Mutation<StoredObject>, DriveError> {
+    let object = fetch(&tx, uid)?.ok_or(DriveError::NotFound)?;
+    tx.commit()?;
+    Ok(Mutation { result: object.clone(), changes: vec![Change::Metadata(object)] })
+}
+
+fn kind_of(conn: &Connection, uid: &str) -> Result<Option<ObjectKind>, DriveError> {
+    let kind: Option<String> =
+        conn.query_row("SELECT kind FROM objects WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
+    Ok(kind.as_deref().and_then(ObjectKind::parse))
+}
+
+/// True when `folder` exists and neither it nor any folder above it is trashed or missing.
+fn visible_folder(conn: &Connection, folder: &str) -> Result<bool, DriveError> {
+    let mut seen = HashSet::new();
+    let mut current = folder.to_owned();
+    loop {
+        if !seen.insert(current.clone()) {
+            return Ok(false); // a cycle: never expected, but never loop on one
+        }
+        let row: Option<(Option<String>, Option<i64>)> = conn
+            .query_row("SELECT parent, trashed_ts FROM objects WHERE uid = ?1", [&current], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        match row {
+            None | Some((_, Some(_))) => return Ok(false),
+            Some((None, None)) => return Ok(true),
+            Some((Some(parent), None)) => current = parent,
+        }
+    }
+}
+
+/// Where a subtree starts.
+enum Seed<'a> {
+    One(&'a str),
+    Trashed,
+}
+
+/// The seed objects and every object below them, at any depth, each once.
+/// `UNION` (not `UNION ALL`) ends the recursion even if the parents ever formed a cycle.
+fn subtree(conn: &Connection, seed: Seed<'_>) -> Result<Vec<(String, ObjectKind)>, DriveError> {
+    let (start, arg) = match seed {
+        Seed::One(uid) => ("SELECT uid FROM objects WHERE uid = ?1", Some(uid)),
+        Seed::Trashed => ("SELECT uid FROM objects WHERE trashed_ts IS NOT NULL", None),
+    };
+    let sql = format!(
+        "WITH RECURSIVE below(uid) AS ({start} \
+         UNION SELECT o.uid FROM objects o JOIN below ON o.parent = below.uid) \
+         SELECT o.uid, o.kind FROM below JOIN objects o ON o.uid = below.uid"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let map = |row: &Row<'_>| -> rusqlite::Result<(String, String)> { Ok((row.get(0)?, row.get(1)?)) };
+    let rows = match arg {
+        Some(uid) => stmt.query_map([uid], map)?.collect::<Result<Vec<_>, _>>()?,
+        None => stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
+    };
+    rows.into_iter()
+        .map(|(uid, kind)| {
+            let kind = ObjectKind::parse(&kind).ok_or_else(|| DriveError::Storage("unknown object kind".into()))?;
+            Ok((uid, kind))
+        })
+        .collect()
+}
+
+/// Deletes `doomed` with their actions, tombstones each, and commits: all or nothing.
+fn delete_rows(
+    tx: rusqlite::Transaction<'_>,
+    clock: &Clock,
+    doomed: Vec<(String, ObjectKind)>,
+) -> Result<Mutation<Vec<(String, ObjectKind)>>, DriveError> {
+    if doomed.is_empty() {
+        return Ok(Mutation { result: doomed, changes: vec![] });
+    }
+    let ts = clock.next();
+    {
+        let mut remove = tx.prepare("DELETE FROM objects WHERE uid = ?1")?;
+        let mut forget = tx.prepare("DELETE FROM actions WHERE object_uid = ?1")?;
+        let mut bury =
+            tx.prepare("INSERT OR REPLACE INTO tombstones (uid, kind, deleted_ts) VALUES (?1, ?2, ?3)")?;
+        for (uid, kind) in &doomed {
+            remove.execute([uid])?;
+            forget.execute([uid])?;
+            bury.execute(params![uid, kind.as_str(), ts.0])?;
+        }
+    }
+    tx.commit()?;
+    let changes = doomed.iter().map(|(uid, _)| Change::Deleted(uid.clone())).collect();
+    Ok(Mutation { result: doomed, changes })
+}
+
+/// The processed actions of `uid`, oldest first; `None` if there are none.
+fn history_of(conn: &Connection, uid: &str) -> Result<Option<ActionHistory>, DriveError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT o.kind, a.action_type, a.ts, a.processed_ts FROM actions a \
+         JOIN objects o ON o.uid = a.object_uid \
+         WHERE a.object_uid = ?1 AND a.processed_ts IS NOT NULL ORDER BY a.ts, a.processed_ts",
+    )?;
+    let mut kind = None;
+    let mut actions = Vec::new();
+    let mut rows = stmt.query([uid])?;
+    while let Some(row) = rows.next()? {
+        kind = ObjectKind::parse(&row.get::<_, String>(0)?);
+        actions.push(ActionRecord {
+            action_type: row.get(1)?,
+            ts: Timestamp(row.get(2)?),
+            processed_ts: Timestamp(row.get(3)?),
+        });
+    }
+    Ok(match (kind, actions.is_empty()) {
+        (Some(kind), false) => Some(ActionHistory { uid: uid.to_owned(), kind, actions }),
+        _ => None,
+    })
 }
 
 /// Inserts one object inside an open transaction; the caller commits.

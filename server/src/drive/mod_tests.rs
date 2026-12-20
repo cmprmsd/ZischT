@@ -15,7 +15,7 @@ fn temp_db(name: &str) -> std::path::PathBuf {
 async fn clock_resumes_above_stored_timestamps() {
     let path = temp_db("clock");
     let store = DriveStore::open(&path).unwrap();
-    let object = store.insert(note("a")).await.unwrap();
+    let object = store.insert(note("a")).await.unwrap().result;
     let future = Timestamp(object.revision.0 + 3_600_000_000);
     let uid = object.uid.clone();
     store
@@ -27,7 +27,7 @@ async fn clock_resumes_above_stored_timestamps() {
         .unwrap();
     drop(store);
     let store = DriveStore::open(&path).unwrap();
-    let next = store.insert(note("b")).await.unwrap();
+    let next = store.insert(note("b")).await.unwrap().result;
     assert!(next.revision > future);
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -39,7 +39,7 @@ async fn inserted_object_is_read_back_after_reopen() {
     let mut new = note("hello");
     new.format = Some("md".into());
     new.client_id = Some("Client-1".into());
-    let inserted = store.insert(new).await.unwrap();
+    let inserted = store.insert(new).await.unwrap().result;
     assert!(is_valid_uid(&inserted.uid));
     assert_eq!(inserted.revision, inserted.metadata_ts);
     drop(store);
@@ -57,11 +57,12 @@ async fn inserted_object_is_read_back_after_reopen() {
 #[tokio::test]
 async fn update_with_matching_revision_bumps_revision_only() {
     let store = DriveStore::open_in_memory().unwrap();
-    let before = store.insert(note("old")).await.unwrap();
+    let before = store.insert(note("old")).await.unwrap().result;
     let outcome = store
         .update_content(&before.uid, ObjectKind::Notebook, Some(before.revision), Some("New".into()), "new".into())
         .await
-        .unwrap();
+        .unwrap()
+        .result;
     let UpdateOutcome::Updated(after) = outcome else { panic!("{outcome:?}") };
     assert!(after.revision > before.revision);
     assert_eq!(after.metadata_ts, before.metadata_ts);
@@ -72,12 +73,13 @@ async fn update_with_matching_revision_bumps_revision_only() {
 #[tokio::test]
 async fn stale_revision_is_rejected_with_the_stored_object() {
     let store = DriveStore::open_in_memory().unwrap();
-    let before = store.insert(note("old")).await.unwrap();
+    let before = store.insert(note("old")).await.unwrap().result;
     let stale = Timestamp(before.revision.0 - 1);
     let outcome = store
         .update_content(&before.uid, ObjectKind::Notebook, Some(stale), None, "new".into())
         .await
-        .unwrap();
+        .unwrap()
+        .result;
     assert_eq!(outcome, UpdateOutcome::Rejected(before.clone()));
     assert_eq!(store.get(&before.uid).await.unwrap(), Some(before));
 }
@@ -85,11 +87,12 @@ async fn stale_revision_is_rejected_with_the_stored_object() {
 #[tokio::test]
 async fn null_expected_revision_always_updates() {
     let store = DriveStore::open_in_memory().unwrap();
-    let before = store.insert(note("old")).await.unwrap();
+    let before = store.insert(note("old")).await.unwrap().result;
     let outcome = store
         .update_content(&before.uid, ObjectKind::Notebook, None, None, "new".into())
         .await
-        .unwrap();
+        .unwrap()
+        .result;
     assert!(matches!(outcome, UpdateOutcome::Updated(o) if o.data == "new" && o.revision > before.revision));
 }
 
@@ -99,10 +102,11 @@ async fn update_of_unknown_uid_is_not_found() {
     let outcome = store
         .update_content(&new_uid(), ObjectKind::Notebook, None, None, "x".into())
         .await
-        .unwrap();
+        .unwrap()
+        .result;
     assert_eq!(outcome, UpdateOutcome::NotFound);
-    let object = store.insert(note("a")).await.unwrap();
-    let wrong_kind = store.update_content(&object.uid, ObjectKind::Workflow, None, None, "x".into()).await.unwrap();
+    let object = store.insert(note("a")).await.unwrap().result;
+    let wrong_kind = store.update_content(&object.uid, ObjectKind::Workflow, None, None, "x".into()).await.unwrap().result;
     assert_eq!(wrong_kind, UpdateOutcome::NotFound);
 }
 
@@ -112,14 +116,14 @@ async fn insert_under_a_missing_or_non_folder_parent_is_invalid_parent() {
     let mut orphan = note("a");
     orphan.parent = Some(new_uid());
     assert!(matches!(store.insert(orphan).await, Err(DriveError::InvalidParent)));
-    let not_folder = store.insert(note("b")).await.unwrap();
+    let not_folder = store.insert(note("b")).await.unwrap().result;
     let mut child = note("c");
     child.parent = Some(not_folder.uid);
     assert!(matches!(store.insert(child).await, Err(DriveError::InvalidParent)));
-    let folder = store.insert(NewObject::new(ObjectKind::Folder, "")).await.unwrap();
+    let folder = store.insert(NewObject::new(ObjectKind::Folder, "")).await.unwrap().result;
     let mut child = note("d");
     child.parent = Some(folder.uid.clone());
-    assert_eq!(store.insert(child).await.unwrap().parent, Some(folder.uid));
+    assert_eq!(store.insert(child).await.unwrap().result.parent, Some(folder.uid));
 }
 
 #[tokio::test]
@@ -152,7 +156,7 @@ fn preference(client: &str, key: &str) -> NewObject {
 #[tokio::test]
 async fn insert_all_creates_every_object_in_request_order() {
     let store = DriveStore::open_in_memory().unwrap();
-    let created = store.insert_all(vec![preference("Client-1", "a"), preference("Client-2", "b")]).await.unwrap();
+    let created = store.insert_all(vec![preference("Client-1", "a"), preference("Client-2", "b")]).await.unwrap().result;
     let clients: Vec<_> = created.iter().map(|o| o.client_id.clone().unwrap()).collect();
     assert_eq!(clients, ["Client-1", "Client-2"]);
     assert!(created[0].revision < created[1].revision);
@@ -162,7 +166,7 @@ async fn insert_all_creates_every_object_in_request_order() {
 #[tokio::test]
 async fn insert_all_creates_nothing_when_one_object_conflicts() {
     let store = DriveStore::open_in_memory().unwrap();
-    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap();
+    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap().result;
     let result = store
         .insert_all(vec![preference("Client-2", "b"), preference("Client-3", "a"), preference("Client-4", "c")])
         .await;
@@ -178,8 +182,11 @@ async fn insert_all_creates_nothing_when_one_object_conflicts() {
 #[tokio::test]
 async fn insert_all_returns_the_stored_object_for_a_known_client_id() {
     let store = DriveStore::open_in_memory().unwrap();
-    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap();
+    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap().result;
     let again = store.insert_all(vec![preference("Client-1", "a"), preference("Client-2", "b")]).await.unwrap();
+    // Only the object actually created is a change.
+    assert_eq!(again.changes, vec![Change::Content(again.result[1].clone())]);
+    let again = again.result;
     assert_eq!(again[0], first[0]);
     assert_eq!(again[1].client_id.as_deref(), Some("Client-2"));
     assert_eq!(store.all().await.unwrap().len(), 2);
@@ -188,7 +195,7 @@ async fn insert_all_returns_the_stored_object_for_a_known_client_id() {
 #[tokio::test]
 async fn tombstones_are_found_by_uid_and_advance_the_clock() {
     let store = DriveStore::open_in_memory().unwrap();
-    let object = store.insert(note("a")).await.unwrap();
+    let object = store.insert(note("a")).await.unwrap().result;
     let gone = new_uid();
     let deleted = store.insert_tombstone(&gone, ObjectKind::Workflow).await.unwrap();
     assert!(deleted > object.revision);
@@ -199,8 +206,8 @@ async fn tombstones_are_found_by_uid_and_advance_the_clock() {
 #[tokio::test]
 async fn action_histories_group_processed_actions_per_object() {
     let store = DriveStore::open_in_memory().unwrap();
-    let object = store.insert(note("a")).await.unwrap();
-    let other = store.insert(note("b")).await.unwrap();
+    let object = store.insert(note("a")).await.unwrap().result;
+    let other = store.insert(note("b")).await.unwrap().result;
     let uid = object.uid.clone();
     store
         .run(move |conn, _| {
@@ -225,4 +232,152 @@ async fn action_histories_group_processed_actions_per_object() {
             ],
         }]
     );
+}
+
+fn folder() -> NewObject {
+    let mut new = NewObject::new(ObjectKind::Folder, "");
+    new.title = Some("Folder".into());
+    new
+}
+
+fn inside(mut new: NewObject, parent: &StoredObject) -> NewObject {
+    new.parent = Some(parent.uid.clone());
+    new
+}
+
+#[tokio::test]
+async fn untrash_under_a_deleted_or_trashed_parent_moves_the_object_to_the_root() {
+    let store = DriveStore::open_in_memory().unwrap();
+    // Trashed parent.
+    let parent = store.insert(folder()).await.unwrap().result;
+    let child = store.insert(inside(note("a"), &parent)).await.unwrap().result;
+    store.trash(&child.uid).await.unwrap();
+    store.trash(&parent.uid).await.unwrap();
+    let restored = store.untrash(&child.uid).await.unwrap().result;
+    assert_eq!((restored.parent, restored.trashed_ts), (None, None));
+
+    // Trashed grandparent: the parent is not trashed itself but would still show as trashed.
+    let top = store.insert(folder()).await.unwrap().result;
+    let middle = store.insert(inside(folder(), &top)).await.unwrap().result;
+    let child = store.insert(inside(note("b"), &middle)).await.unwrap().result;
+    store.trash(&child.uid).await.unwrap();
+    store.trash(&top.uid).await.unwrap();
+    assert_eq!(store.untrash(&child.uid).await.unwrap().result.parent, None);
+
+    // Deleted parent: the API deletes children with their folder, so make the row by hand.
+    let child = store.insert(note("c")).await.unwrap().result;
+    store.trash(&child.uid).await.unwrap();
+    let (uid, gone) = (child.uid.clone(), new_uid());
+    store
+        .run(move |conn, _| {
+            conn.execute("UPDATE objects SET parent = ?2 WHERE uid = ?1", params![uid, gone])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.untrash(&child.uid).await.unwrap().result.parent, None);
+
+    // A parent that is fine is kept.
+    let kept = store.insert(folder()).await.unwrap().result;
+    let child = store.insert(inside(note("d"), &kept)).await.unwrap().result;
+    store.trash(&child.uid).await.unwrap();
+    assert_eq!(store.untrash(&child.uid).await.unwrap().result.parent, Some(kept.uid));
+}
+
+#[tokio::test]
+async fn mutating_methods_return_their_changes() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let created = store.insert(note("a")).await.unwrap();
+    assert_eq!(created.changes, vec![Change::Content(created.result.clone())]);
+    let object = created.result;
+
+    let bulk = store.insert_all(vec![note("b"), note("c")]).await.unwrap();
+    assert_eq!(bulk.changes, bulk.result.iter().cloned().map(Change::Content).collect::<Vec<_>>());
+
+    let updated = store.update_content(&object.uid, ObjectKind::Notebook, None, None, "new".into()).await.unwrap();
+    let UpdateOutcome::Updated(after) = &updated.result else { panic!("{:?}", updated.result) };
+    assert_eq!(updated.changes, vec![Change::Content(after.clone())]);
+    let rejected =
+        store.update_content(&object.uid, ObjectKind::Notebook, Some(Timestamp(1)), None, "x".into()).await.unwrap();
+    assert!(rejected.changes.is_empty());
+
+    let trashed = store.trash(&object.uid).await.unwrap();
+    assert_eq!(trashed.changes, vec![Change::Metadata(trashed.result.clone())]);
+    assert!(store.trash(&object.uid).await.unwrap().changes.is_empty());
+    let untrashed = store.untrash(&object.uid).await.unwrap();
+    assert_eq!(untrashed.changes, vec![Change::Metadata(untrashed.result.clone())]);
+    assert!(store.untrash(&object.uid).await.unwrap().changes.is_empty());
+
+    let parent = store.insert(folder()).await.unwrap().result;
+    let moved = store.move_to(&object.uid, Some(parent.uid.clone())).await.unwrap();
+    assert_eq!(moved.changes, vec![Change::Metadata(moved.result.clone())]);
+    assert!(store.move_to(&object.uid, Some(parent.uid.clone())).await.unwrap().changes.is_empty());
+
+    let grabbed = store.set_editor(&object.uid, true).await.unwrap();
+    assert_eq!(grabbed.changes, vec![Change::Metadata(grabbed.result.clone())]);
+    assert!(store.set_editor(&object.uid, true).await.unwrap().changes.is_empty());
+
+    let recorded = store.record_action(&object.uid, "EXECUTED".into(), Timestamp(5)).await.unwrap();
+    assert_eq!(recorded.changes, vec![Change::Action { uid: object.uid.clone(), history: recorded.result.clone() }]);
+
+    let deleted = store.delete(&parent.uid).await.unwrap();
+    let mut uids: Vec<String> = deleted.result.iter().map(|(uid, _)| uid.clone()).collect();
+    uids.sort();
+    let mut expected = vec![parent.uid.clone(), object.uid.clone()];
+    expected.sort();
+    assert_eq!(uids, expected);
+    let mut changed: Vec<Change> = deleted.changes;
+    changed.sort_by_key(|c| format!("{c:?}"));
+    assert_eq!(changed, expected.iter().cloned().map(Change::Deleted).collect::<Vec<_>>());
+    let again = store.delete(&parent.uid).await.unwrap();
+    assert!(again.result.is_empty() && again.changes.is_empty());
+}
+
+#[tokio::test]
+async fn delete_removes_the_actions_and_tombstones_every_uid_in_one_timestamp_order() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let top = store.insert(folder()).await.unwrap().result;
+    let child = store.insert(inside(NewObject::new(ObjectKind::Workflow, "{}"), &top)).await.unwrap().result;
+    store.record_action(&child.uid, "EXECUTED".into(), Timestamp(5)).await.unwrap();
+    let deleted = store.delete(&top.uid).await.unwrap().result;
+    assert!(deleted.contains(&(top.uid.clone(), ObjectKind::Folder)));
+    assert!(deleted.contains(&(child.uid.clone(), ObjectKind::Workflow)));
+    let remaining: i64 = store
+        .run(|conn, _| Ok(conn.query_row("SELECT count(*) FROM actions", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let found = store.tombstoned(vec![top.uid.clone(), child.uid.clone()]).await.unwrap();
+    assert_eq!(found.len(), 2);
+    let next = store.insert(note("later")).await.unwrap().result;
+    let max_deleted: i64 = store
+        .run(|conn, _| Ok(conn.query_row("SELECT max(deleted_ts) FROM tombstones", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert!(next.revision.0 > max_deleted);
+}
+
+#[test]
+fn change_debug_does_not_show_content() {
+    let object = StoredObject {
+        uid: "u".repeat(22),
+        kind: ObjectKind::Notebook,
+        format: Some("SECRET-FORMAT".into()),
+        title: Some("SECRET-TITLE".into()),
+        data: "SECRET-DATA".into(),
+        ai_document_id: None,
+        uniqueness_key: Some("SECRET-KEY".into()),
+        client_id: None,
+        parent: None,
+        revision: Timestamp(1),
+        metadata_ts: Timestamp(1),
+        trashed_ts: None,
+        current_editor: false,
+        actions_ts: None,
+    };
+    for change in [Change::Content(object.clone()), Change::Metadata(object)] {
+        let text = format!("{change:?}");
+        assert!(text.contains(&"u".repeat(22)), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
+    }
 }

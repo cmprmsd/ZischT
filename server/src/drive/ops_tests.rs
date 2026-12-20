@@ -7,13 +7,13 @@ async fn poll(store: &DriveStore, force: bool, notebooks: Value) -> Value {
     let variables = json!({"input": {"folders": [], "forceRefresh": force, "genericStringObjects": [],
                                      "notebooks": notebooks, "workflows": []}});
     let answer = handle(store, "GetUpdatedCloudObjects", &variables).await.unwrap().unwrap();
-    answer["data"]["updatedCloudObjects"].clone()
+    answer.body["data"]["updatedCloudObjects"].clone()
 }
 
 #[tokio::test]
 async fn poll_returns_an_action_history_whose_latest_processed_time_differs() {
     let store = DriveStore::open_in_memory().unwrap();
-    let object = store.insert(NewObject::new(ObjectKind::Workflow, "{}")).await.unwrap();
+    let object = store.insert(NewObject::new(ObjectKind::Workflow, "{}")).await.unwrap().result;
     let uid = object.uid.clone();
     store
         .run(move |conn, _| {
@@ -70,4 +70,29 @@ fn descendants_are_found_at_any_depth_whatever_the_order() {
     ];
     let found: Vec<String> = descendants_of("a", objects).into_iter().map(|o| o.uid).collect();
     assert_eq!(found, ["c", "b"]);
+}
+
+#[tokio::test]
+async fn the_answer_carries_the_committed_changes() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let variables = json!({"input": {"aiDocumentId": null, "conversationId": null, "data": "d", "entrypoint": "DriveIndex",
+                                     "initialFolderId": null, "owner": {"uid": "test_user_uid", "type": "User"},
+                                     "title": "t"}});
+    let created = handle(&store, "CreateNotebook", &variables).await.unwrap().unwrap();
+    let notebook = store.all().await.unwrap().remove(0);
+    assert_eq!(created.changes, vec![Change::Content(notebook.clone())]);
+
+    let uid = json!({"input": {"uid": notebook.uid}});
+    let trashed = handle(&store, "TrashObject", &uid).await.unwrap().unwrap();
+    let stored = store.get(&notebook.uid).await.unwrap().unwrap();
+    assert_eq!(trashed.changes, vec![Change::Metadata(stored)]);
+
+    let deleted = handle(&store, "DeleteObject", &uid).await.unwrap().unwrap();
+    assert_eq!(deleted.changes, vec![Change::Deleted(notebook.uid.clone())]);
+
+    // Reads and refusals change nothing.
+    let polled = handle(&store, "GetUpdatedCloudObjects", &json!({"input": {"forceRefresh": true}})).await.unwrap().unwrap();
+    assert!(polled.changes.is_empty());
+    let refused = handle(&store, "LeaveObject", &json!({"input": {"objectUid": notebook.uid}})).await.unwrap().unwrap();
+    assert!(refused.changes.is_empty());
 }

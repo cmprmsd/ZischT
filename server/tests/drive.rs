@@ -303,7 +303,8 @@ async fn poll_returns_an_object_when_any_timestamp_differs() {
     let (app, _) = app();
     let notebook = create_notebook(&app, "A", "a", None).await;
     let old = "2001-01-01T00:00:00.000000Z";
-    for field in ["revisionTs", "metadataTs", "permissionsTs"] {
+    // permissionsTs is not compared: see null_permissions_ts_alone_does_not_return_an_object.
+    for field in ["revisionTs", "metadataTs"] {
         for value in [json!(old), Value::Null] {
             if field == "revisionTs" && value.is_null() {
                 continue;
@@ -681,6 +682,493 @@ async fn workspace_metadata_reports_no_workspace_and_no_team() {
     assert!(!answer.to_string().contains("Team\""), "{answer}");
 }
 
+// ---------------------------------------------------------------- trash, move, delete
+
+async fn create_gso(app: &Router, client: &str, key: Option<&str>, folder: Option<&str>) -> Value {
+    let mut input = gso_input(client, "JsonEnvVarCollection", r#"{"title":"dev","description":null,"vars":[]}"#, key);
+    input["genericStringObject"]["initialFolderId"] = json!(folder);
+    let answer = call(app, "CreateGenericStringObject", input).await;
+    let output = &answer["data"]["createGenericStringObject"];
+    assert_eq!(output["__typename"], json!("CreateGenericStringObjectOutput"), "{answer}");
+    output["genericStringObject"].clone()
+}
+
+async fn trash(app: &Router, uid: &str) {
+    let answer = call(app, "TrashObject", json!({"uid": uid})).await;
+    assert_eq!(answer, json!({"data": {"trashObject": {"__typename": "TrashObjectOutput", "success": true,
+        "responseContext": {"serverVersion": null}}}}));
+}
+
+async fn untrash(app: &Router, uid: &str) -> Value {
+    let answer = call(app, "UntrashObject", json!({"uid": uid})).await;
+    let output = &answer["data"]["untrashObject"];
+    assert_eq!(output["__typename"], json!("UntrashObjectOutput"), "{answer}");
+    assert_eq!(output["success"], json!(true));
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    output["metadata"].clone()
+}
+
+async fn delete(app: &Router, uid: &str) -> Vec<String> {
+    let answer = call(app, "DeleteObject", json!({"uid": uid})).await;
+    let output = &answer["data"]["deleteObject"];
+    assert_eq!(output["__typename"], json!("DeleteObjectOutput"), "{answer}");
+    assert_eq!(output["success"], json!(true));
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    output["deletedUids"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_owned()).collect()
+}
+
+fn move_input(uid: &str, folder: Option<&str>, kind: &str) -> Value {
+    json!({"newFolderUid": folder, "newOwner": owner(), "objectType": kind, "uid": uid})
+}
+
+fn sorted(mut uids: Vec<String>) -> Vec<String> {
+    uids.sort();
+    uids
+}
+
+/// The metadata fragment as the store now has it.
+async fn stored_metadata(app: &Router, uid: &str) -> Value {
+    let answer = call(app, "GetCloudObject", json!({"uid": uid})).await;
+    let object = &answer["data"]["cloudObject"]["object"];
+    match object.get("folder") {
+        Some(folder) => folder["metadata"].clone(),
+        None => object["metadata"].clone(),
+    }
+}
+
+#[tokio::test]
+async fn trash_sets_trashed_ts_and_bumps_only_the_metadata_timestamp() {
+    let (app, store) = app();
+    let notebook = create_notebook(&app, "T", "t", None).await;
+    let uid = uid_of(&notebook);
+    let before = store.get(&uid).await.unwrap().unwrap();
+    trash(&app, &uid).await;
+    let after = store.get(&uid).await.unwrap().unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert!(after.metadata_ts > before.metadata_ts);
+    let trashed = after.trashed_ts.expect("trashed_ts is set");
+    assert!(trashed > before.metadata_ts);
+    assert_eq!((after.title.as_deref(), after.data.as_str(), &after.parent), (Some("T"), "t", &None));
+
+    let polled = poll(&app, poll_input(false, vec![versions(&notebook)])).await;
+    let returned = listed(&polled, "notebooks");
+    assert_eq!(returned.len(), 1, "{polled}");
+    let metadata = &returned[0]["metadata"];
+    assert_eq!(metadata["trashedTs"], json!(trashed.to_wire()));
+    assert_eq!(metadata["revisionTs"], notebook["metadata"]["revisionTs"]);
+    assert_eq!(metadata["metadataLastUpdatedTs"], json!(after.metadata_ts.to_wire()));
+
+    // Trashing again changes nothing.
+    trash(&app, &uid).await;
+    assert_eq!(store.get(&uid).await.unwrap().unwrap(), after);
+}
+
+#[tokio::test]
+async fn trashed_objects_are_still_returned_by_polls() {
+    let (app, _) = app();
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, None).await;
+    trash(&app, &uid_of(&workflow)).await;
+    let polled = poll(&app, poll_input(true, vec![])).await;
+    let returned = listed(&polled, "workflows");
+    assert_eq!(returned.len(), 1, "{polled}");
+    assert_wire_timestamp(&returned[0]["metadata"]["trashedTs"]);
+    assert_eq!(returned[0]["data"], workflow["data"]);
+}
+
+#[tokio::test]
+async fn untrash_clears_it_and_returns_the_metadata() {
+    let (app, store) = app();
+    let folder = create_folder(&app, "F", None).await;
+    let notebook = create_notebook(&app, "N", "n", Some(&uid_of(&folder))).await;
+    let uid = uid_of(&notebook);
+    trash(&app, &uid).await;
+    let trashed = store.get(&uid).await.unwrap().unwrap();
+    let metadata = untrash(&app, &uid).await;
+    let restored = store.get(&uid).await.unwrap().unwrap();
+    assert_eq!(restored.trashed_ts, None);
+    assert_eq!(restored.revision, trashed.revision);
+    assert!(restored.metadata_ts > trashed.metadata_ts);
+    assert_eq!(restored.parent, Some(uid_of(&folder)));
+    let mut object = notebook.clone();
+    object["metadata"] = metadata.clone();
+    assert_personal_fragments(&object, Some(&uid_of(&folder)));
+    assert_eq!(metadata["trashedTs"], Value::Null);
+    assert_eq!(metadata["metadataLastUpdatedTs"], json!(restored.metadata_ts.to_wire()));
+    assert_eq!(metadata, stored_metadata(&app, &uid).await);
+}
+
+#[tokio::test]
+async fn move_changes_parent_and_metadata_timestamp() {
+    let (app, store) = app();
+    let folder = create_folder(&app, "F", None).await;
+    let notebook = create_notebook(&app, "N", "n", None).await;
+    let uid = uid_of(&notebook);
+    let before = store.get(&uid).await.unwrap().unwrap();
+    let answer = call(&app, "MoveObject", move_input(&uid, Some(&uid_of(&folder)), "Notebook")).await;
+    let output = &answer["data"]["moveObject"];
+    assert_eq!(output["__typename"], json!("MoveObjectOutput"), "{answer}");
+    assert_eq!(output["success"], json!(true));
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    let moved = store.get(&uid).await.unwrap().unwrap();
+    assert_eq!(moved.parent, Some(uid_of(&folder)));
+    assert_eq!(moved.revision, before.revision);
+    assert!(moved.metadata_ts > before.metadata_ts);
+    assert_eq!(output["metadata"]["parent"], json!({"__typename": "FolderContainer", "folderUid": uid_of(&folder)}));
+    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(moved.metadata_ts.to_wire()));
+
+    // The client does not apply the returned metadata (ops §4.1): the next poll must return it.
+    let polled = poll(&app, poll_input(false, vec![versions(&notebook)])).await;
+    assert_eq!(listed(&polled, "notebooks")[0]["metadata"], output["metadata"]);
+
+    let answer = call(&app, "MoveObject", move_input(&uid, None, "Notebook")).await;
+    assert_eq!(answer["data"]["moveObject"]["metadata"]["parent"],
+               json!({"__typename": "Space", "uid": OWNER, "type": "User"}));
+    let back = store.get(&uid).await.unwrap().unwrap();
+    assert_eq!(back.parent, None);
+    assert!(back.metadata_ts > moved.metadata_ts);
+}
+
+#[tokio::test]
+async fn moving_a_folder_into_its_own_descendant_is_a_user_facing_error() {
+    let (app, store) = app();
+    let top = create_folder(&app, "Top", None).await;
+    let sub = create_folder(&app, "Sub", Some(&uid_of(&top))).await;
+    let deep = create_folder(&app, "Deep", Some(&uid_of(&sub))).await;
+    let before = store.all().await.unwrap();
+    for target in [&deep, &sub, &top] {
+        let answer = call(&app, "MoveObject", move_input(&uid_of(&top), Some(&uid_of(target)), "Folder")).await;
+        assert_user_facing_error(&answer["data"]["moveObject"]);
+    }
+    assert_eq!(store.all().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn move_to_a_missing_folder_is_a_user_facing_error() {
+    let (app, store) = app();
+    let notebook = create_notebook(&app, "N", "n", None).await;
+    let other = create_notebook(&app, "Other", "o", None).await;
+    let before = store.all().await.unwrap();
+    // A uid nobody has, and a uid that is not a folder.
+    for target in [new_uid(), uid_of(&other)] {
+        let answer = call(&app, "MoveObject", move_input(&uid_of(&notebook), Some(&target), "Notebook")).await;
+        assert_user_facing_error(&answer["data"]["moveObject"]);
+    }
+    // Moving an object the store does not have.
+    let answer = call(&app, "MoveObject", move_input(&new_uid(), None, "Notebook")).await;
+    assert_user_facing_error(&answer["data"]["moveObject"]);
+    assert_eq!(store.all().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn deleting_a_folder_lists_every_descendant() {
+    let (app, store) = app();
+    let top = create_folder(&app, "Top", None).await;
+    let sub = create_folder(&app, "Sub", Some(&uid_of(&top))).await;
+    let deep = create_folder(&app, "Deep", Some(&uid_of(&sub))).await;
+    let notebook = create_notebook(&app, "N", "n", Some(&uid_of(&sub))).await;
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, Some(&uid_of(&top))).await;
+    let gso = create_gso(&app, &client_id(1), None, Some(&uid_of(&deep))).await;
+    let deep_notebook = create_notebook(&app, "D", "d", Some(&uid_of(&deep))).await;
+    let elsewhere = create_notebook(&app, "Elsewhere", "e", None).await;
+    let outside_folder = create_folder(&app, "Outside", None).await;
+    // A trashed child goes too.
+    trash(&app, &uid_of(&deep_notebook)).await;
+
+    let deleted = delete(&app, &uid_of(&top)).await;
+    let gone = [&top, &sub, &deep, &notebook, &workflow, &gso, &deep_notebook];
+    let expected: Vec<String> = gone.iter().map(|o| uid_of(o)).collect();
+    assert_eq!(sorted(deleted), sorted(expected.clone()));
+    for uid in &expected {
+        assert_eq!(store.get(uid).await.unwrap(), None, "{uid} is left in the store");
+    }
+    let remaining: Vec<String> = store.all().await.unwrap().into_iter().map(|o| o.uid).collect();
+    assert_eq!(sorted(remaining), sorted(vec![uid_of(&elsewhere), uid_of(&outside_folder)]));
+    let tombstoned = store.tombstoned(expected.clone()).await.unwrap();
+    assert_eq!(tombstoned.len(), expected.len());
+
+    // A terminal that still holds them hears that each one is gone, in the list it sent it in.
+    let input = json!({"folders": [versions(&top), versions(&sub), versions(&deep), versions(&outside_folder)],
+                       "forceRefresh": false, "genericStringObjects": [versions(&gso)],
+                       "notebooks": [versions(&notebook), versions(&deep_notebook), versions(&elsewhere)],
+                       "workflows": [versions(&workflow)]});
+    let polled = poll(&app, input).await;
+    let list = |key: &str| -> Vec<String> {
+        sorted(polled["deletedObjectUids"][key].as_array().map(|a| a.iter().map(|u| u.as_str().unwrap().to_owned()).collect()).unwrap_or_default())
+    };
+    assert_eq!(list("folderUids"), sorted(vec![uid_of(&top), uid_of(&sub), uid_of(&deep)]));
+    assert_eq!(list("genericStringObjectUids"), vec![uid_of(&gso)]);
+    assert_eq!(list("notebookUids"), sorted(vec![uid_of(&notebook), uid_of(&deep_notebook)]));
+    assert_eq!(list("workflowUids"), vec![uid_of(&workflow)]);
+    for kind in ["folders", "notebooks", "workflows", "genericStringObjects"] {
+        assert_eq!(polled[kind], Value::Null, "{kind}: {polled}");
+    }
+}
+
+#[tokio::test]
+async fn empty_trash_deletes_trashed_objects_and_their_descendants_only() {
+    let (app, store) = app();
+    // Trashed folder with an untrashed child and grandchild: all three go.
+    let trashed_folder = create_folder(&app, "Trashed", None).await;
+    let child = create_folder(&app, "Child", Some(&uid_of(&trashed_folder))).await;
+    let grandchild = create_workflow(&app, r#"{"name":"g","command":"g"}"#, Some(&uid_of(&child))).await;
+    trash(&app, &uid_of(&trashed_folder)).await;
+    // A trashed notebook at the root goes.
+    let trashed_notebook = create_notebook(&app, "Gone", "g", None).await;
+    trash(&app, &uid_of(&trashed_notebook)).await;
+    // A kept folder whose trashed child goes, while the folder and its other child stay.
+    let kept_folder = create_folder(&app, "Kept", None).await;
+    let trashed_inside = create_notebook(&app, "In", "i", Some(&uid_of(&kept_folder))).await;
+    trash(&app, &uid_of(&trashed_inside)).await;
+    let kept_inside = create_notebook(&app, "Stays", "s", Some(&uid_of(&kept_folder))).await;
+    let kept = create_notebook(&app, "Kept", "k", None).await;
+
+    let answer = call(&app, "EmptyTrash", json!({"owner": owner()})).await;
+    let output = &answer["data"]["emptyTrash"];
+    assert_eq!(output["__typename"], json!("EmptyTrashOutput"), "{answer}");
+    assert_eq!(output["success"], json!(true));
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    let deleted: Vec<String> =
+        output["deletedUids"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_owned()).collect();
+    let expected: Vec<String> =
+        [&trashed_folder, &child, &grandchild, &trashed_notebook, &trashed_inside].iter().map(|o| uid_of(o)).collect();
+    assert_eq!(sorted(deleted), sorted(expected.clone()));
+    let remaining: Vec<String> = store.all().await.unwrap().into_iter().map(|o| o.uid).collect();
+    assert_eq!(sorted(remaining), sorted(vec![uid_of(&kept_folder), uid_of(&kept_inside), uid_of(&kept)]));
+    assert_eq!(store.tombstoned(expected.clone()).await.unwrap().len(), expected.len());
+
+    // An empty trash empties to an empty list.
+    let answer = call(&app, "EmptyTrash", json!({"owner": owner()})).await;
+    assert_eq!(answer["data"]["emptyTrash"]["deletedUids"], json!([]));
+}
+
+#[tokio::test]
+async fn delete_of_a_missing_uid_succeeds_with_that_uid() {
+    let (app, store) = app();
+    let notebook = create_notebook(&app, "N", "n", None).await;
+    let uid = uid_of(&notebook);
+    assert_eq!(delete(&app, &uid).await, vec![uid.clone()]);
+    // The answer to the first delete was lost: the repeated delete still removes it from the terminal.
+    assert_eq!(delete(&app, &uid).await, vec![uid.clone()]);
+    let never = new_uid();
+    assert_eq!(delete(&app, &never).await, vec![never.clone()]);
+    // A uid the store never had gets no tombstone: no other terminal is told to delete it.
+    assert!(store.tombstoned(vec![never]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn untrash_under_a_trashed_parent_moves_the_object_to_the_root() {
+    let (app, store) = app();
+    let folder = create_folder(&app, "F", None).await;
+    let notebook = create_notebook(&app, "N", "n", Some(&uid_of(&folder))).await;
+    trash(&app, &uid_of(&notebook)).await;
+    trash(&app, &uid_of(&folder)).await;
+    let metadata = untrash(&app, &uid_of(&notebook)).await;
+    assert_eq!(metadata["parent"], json!({"__typename": "Space", "uid": OWNER, "type": "User"}));
+    assert_eq!(store.get(&uid_of(&notebook)).await.unwrap().unwrap().parent, None);
+    // The folder itself stays trashed.
+    assert!(store.get(&uid_of(&folder)).await.unwrap().unwrap().trashed_ts.is_some());
+}
+
+// ---------------------------------------------------------------- edit access, actions
+
+#[tokio::test]
+async fn grab_sets_the_current_editor_and_give_up_clears_it() {
+    let (app, store) = app();
+    let notebook = create_notebook(&app, "N", "n", None).await;
+    let uid = uid_of(&notebook);
+    let before = store.get(&uid).await.unwrap().unwrap();
+
+    let answer = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    let output = &answer["data"]["grabNotebookEditAccess"];
+    assert_eq!(output["__typename"], json!("UpdateNotebookEditAccessOutput"), "{answer}");
+    assert_eq!(output["accepted"], json!(true));
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    assert_eq!(output["metadata"]["currentEditorUid"], json!(OWNER));
+    let grabbed = store.get(&uid).await.unwrap().unwrap();
+    assert!(grabbed.current_editor);
+    assert_eq!(grabbed.revision, before.revision);
+    assert!(grabbed.metadata_ts > before.metadata_ts);
+    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(grabbed.metadata_ts.to_wire()));
+    assert_eq!(output["metadata"]["revisionTs"], notebook["metadata"]["revisionTs"]);
+
+    // A repeated grab (the terminal re-grabs at start, finding 7) changes nothing.
+    let again = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    assert_eq!(again["data"]["grabNotebookEditAccess"]["metadata"], output["metadata"]);
+    assert_eq!(store.get(&uid).await.unwrap().unwrap(), grabbed);
+
+    let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let output = &answer["data"]["giveUpNotebookEditAccess"];
+    assert_eq!(output["__typename"], json!("UpdateNotebookEditAccessOutput"), "{answer}");
+    assert_eq!(output["metadata"]["currentEditorUid"], Value::Null);
+    let released = store.get(&uid).await.unwrap().unwrap();
+    assert!(!released.current_editor);
+    assert_eq!(released.revision, before.revision);
+    assert!(released.metadata_ts > grabbed.metadata_ts);
+
+    // Only notebooks have an edit lock; a missing uid is an error.
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, None).await;
+    for target in [uid_of(&workflow), new_uid()] {
+        let answer = call(&app, "GrabNotebookEditAccess", json!({"uid": target})).await;
+        assert_user_facing_error(&answer["data"]["grabNotebookEditAccess"]);
+    }
+}
+
+async fn record_action(app: &Router, uid: &str, ts: &str) -> Value {
+    let answer = call(app, "RecordObjectAction",
+        json!({"action": "EXECUTED", "jsonData": null, "timestamp": ts, "uid": uid})).await;
+    let output = &answer["data"]["recordObjectAction"];
+    assert_eq!(output["__typename"], json!("RecordObjectActionOutput"), "{answer}");
+    assert_eq!(output["responseContext"], json!({"serverVersion": null}));
+    output["history"].clone()
+}
+
+#[tokio::test]
+async fn record_action_returns_a_history_with_a_processed_timestamp() {
+    let (app, store) = app();
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, None).await;
+    let uid = uid_of(&workflow);
+    let before = store.get(&uid).await.unwrap().unwrap();
+    // chrono sends three fraction digits when the last three are zero (finding 2).
+    let history = record_action(&app, &uid, "2026-12-20T10:05:59.120Z").await;
+    assert_eq!(history["uid"], json!(uid));
+    assert_eq!(history["objectType"], json!("Workflow"));
+    assert_eq!(history["latestTimestamp"], json!("2026-12-20T10:05:59.120000Z"));
+    assert_wire_timestamp(&history["latestProcessedAtTimestamp"]);
+    let processed = Timestamp::parse_wire(history["latestProcessedAtTimestamp"].as_str().unwrap()).unwrap();
+    assert!(processed > before.metadata_ts);
+    assert_eq!(history["actions"], json!([{"__typename": "SingleAction", "actionType": "EXECUTED",
+        "processedAtTimestamp": processed.to_wire(), "timestamp": "2026-12-20T10:05:59.120000Z"}]));
+    // Recording an action changes neither content nor metadata.
+    let after = store.get(&uid).await.unwrap().unwrap();
+    assert_eq!((after.revision, after.metadata_ts), (before.revision, before.metadata_ts));
+
+    let second = record_action(&app, &uid, "2026-12-20T10:06:00.000001Z").await;
+    assert_eq!(second["actions"].as_array().unwrap().len(), 2);
+    assert!(second["latestProcessedAtTimestamp"].as_str() > history["latestProcessedAtTimestamp"].as_str());
+
+    let answer = call(&app, "RecordObjectAction",
+        json!({"action": "EXECUTED", "jsonData": null, "timestamp": "2026-12-20T10:05:59.120Z", "uid": new_uid()})).await;
+    assert_user_facing_error(&answer["data"]["recordObjectAction"]);
+}
+
+#[tokio::test]
+async fn poll_returns_action_history_when_actions_ts_differs() {
+    let (app, _) = app();
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, None).await;
+    let history = record_action(&app, &uid_of(&workflow), "2026-12-20T10:05:59.120000Z").await;
+    let entry = |actions: Value| {
+        let mut entry = versions(&workflow);
+        entry["actionsTs"] = actions;
+        json!({"folders": [], "forceRefresh": false, "genericStringObjects": [], "notebooks": [], "workflows": [entry]})
+    };
+    let polled = poll(&app, entry(Value::Null)).await;
+    assert_eq!(polled["actionHistories"], json!([history]));
+    assert_eq!(polled["workflows"], Value::Null, "{polled}");
+    let polled = poll(&app, entry(json!("2001-01-01T00:00:00.000000Z"))).await;
+    assert_eq!(polled["actionHistories"], json!([history]));
+    let polled = poll(&app, entry(history["latestProcessedAtTimestamp"].clone())).await;
+    assert_eq!(polled["actionHistories"], Value::Null, "{polled}");
+}
+
+// ---------------------------------------------------------------- uniqueness keys
+
+#[tokio::test]
+async fn deleted_object_frees_its_uniqueness_key() {
+    let (app, _) = app();
+    let first = create_gso(&app, &client_id(1), Some("Global_Key"), None).await;
+    delete(&app, &uid_of(&first)).await;
+    let second = create_gso(&app, &client_id(2), Some("Global_Key"), None).await;
+    assert_ne!(uid_of(&second), uid_of(&first));
+}
+
+#[tokio::test]
+async fn trashed_object_keeps_it() {
+    let (app, store) = app();
+    let first = create_gso(&app, &client_id(1), Some("Global_Key"), None).await;
+    trash(&app, &uid_of(&first)).await;
+    let answer = call(&app, "CreateGenericStringObject",
+        gso_input(&client_id(2), "JsonEnvVarCollection", "{}", Some("Global_Key"))).await;
+    let output = &answer["data"]["createGenericStringObject"];
+    assert_eq!(output["__typename"], json!("UserFacingError"), "{answer}");
+    assert_eq!(output["error"]["__typename"], json!("GenericStringObjectUniqueKeyConflict"));
+    assert_eq!(store.all().await.unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------- the poll and permissions
+
+#[tokio::test]
+async fn null_permissions_ts_alone_does_not_return_an_object() {
+    let (app, _) = app();
+    let notebook = create_notebook(&app, "N", "n", None).await;
+    // Task 3 finding 9: objects created in an earlier session are listed with permissionsTs null.
+    for permissions in [Value::Null, json!("2001-01-01T00:00:00.000000Z")] {
+        let mut entry = versions(&notebook);
+        entry["permissionsTs"] = permissions.clone();
+        let polled = poll(&app, poll_input(false, vec![entry])).await;
+        assert_eq!(polled["notebooks"], Value::Null, "permissionsTs = {permissions}: {polled}");
+    }
+    // A null revisionTs or metadataTs still differs.
+    for field in ["revisionTs", "metadataTs"] {
+        let mut entry = versions(&notebook);
+        entry["permissionsTs"] = Value::Null;
+        entry[field] = Value::Null;
+        let polled = poll(&app, poll_input(false, vec![entry])).await;
+        assert_eq!(listed(&polled, "notebooks"), vec![&notebook], "{field} = null");
+    }
+}
+
+// ---------------------------------------------------------------- sharing
+
+#[tokio::test]
+async fn sharing_operations_answer_not_available() {
+    let (app, store) = app();
+    let folder = create_folder(&app, "F", None).await;
+    let notebook = create_notebook(&app, "N", "n", Some(&uid_of(&folder))).await;
+    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, None).await;
+    let gso = create_gso(&app, &client_id(1), None, None).await;
+    let (nb, wf, gs) = (uid_of(&notebook), uid_of(&workflow), uid_of(&gso));
+    let team = json!({"uid": "team_uid", "type": "Team"});
+    let before = store.all().await.unwrap();
+    let cases = [
+        ("AddObjectGuests", "addObjectGuests",
+         json!({"accessLevel": "Editor", "objectUid": nb, "userEmails": ["someone@example.com"]})),
+        ("UpdateObjectGuests", "updateObjectGuests",
+         json!({"accessLevel": "Viewer", "emails": ["someone@example.com"], "objectUid": nb})),
+        ("RemoveObjectGuest", "removeObjectGuest",
+         json!({"email": "someone@example.com", "objectUid": nb, "teamUid": null})),
+        ("SetObjectLinkPermissions", "setObjectLinkPermissions", json!({"accessLevel": "Viewer", "uid": nb})),
+        ("RemoveObjectLinkPermissions", "removeObjectLinkPermissions", json!({"uid": nb})),
+        ("LeaveObject", "leaveObject", json!({"objectUid": nb})),
+        ("TransferNotebookOwner", "transferNotebookOwner", json!({"owner": team, "uid": nb})),
+        ("TransferWorkflowOwner", "transferWorkflowOwner", json!({"owner": team, "uid": wf})),
+        ("TransferGenericStringObjectOwner", "transferGenericStringObjectOwner", json!({"owner": team, "uid": gs})),
+    ];
+    for (op, field, input) in cases {
+        let answer = call(&app, op, input).await;
+        let output = &answer["data"][field];
+        assert_user_facing_error(output);
+        assert_eq!(output["error"]["message"], json!("Not available on this server."), "{op}");
+        assert_eq!(answer["data"].as_object().unwrap().len(), 1, "{op}: {answer}");
+    }
+    // Moving to another owner or emptying another owner's trash is the same.
+    let mut input = move_input(&nb, None, "Notebook");
+    input["newOwner"] = team.clone();
+    let answer = call(&app, "MoveObject", input).await;
+    assert_eq!(answer["data"]["moveObject"]["error"]["message"], json!("Not available on this server."));
+    trash(&app, &wf).await;
+    let after_trash = store.all().await.unwrap();
+    let answer = call(&app, "EmptyTrash", json!({"owner": team})).await;
+    assert_eq!(answer["data"]["emptyTrash"]["error"]["message"], json!("Not available on this server."));
+    assert_eq!(store.all().await.unwrap(), after_trash);
+    // Nothing but the trash changed the store.
+    let changed: Vec<String> = after_trash
+        .iter()
+        .filter(|o| !before.contains(o))
+        .map(|o| o.uid.clone())
+        .collect();
+    assert_eq!(changed, vec![wf]);
+}
+
 // ---------------------------------------------------------------- transport
 
 #[tokio::test]
@@ -763,6 +1251,12 @@ async fn content_is_never_logged() {
     call(&app, "UpdateNotebook", json!({"data": secret, "revisionTs": null, "title": title, "uid": new_uid()})).await;
     call_with(&app, "CreateNotebook", None, json!({"title": secret})).await;
     poll(&app, poll_input(true, vec![])).await;
+    call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    call(&app, "MoveObject", move_input(&uid, Some(&new_uid()), "Notebook")).await;
+    call(&app, "TrashObject", json!({"uid": uid})).await;
+    call(&app, "UntrashObject", json!({"uid": uid})).await;
+    call(&app, "DeleteObject", json!({"uid": uid})).await;
+    call(&app, "EmptyTrash", json!({"owner": owner()})).await;
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("capture works"), "{text}");
     // The handler's own lines are captured too: the bad request above is logged by name.

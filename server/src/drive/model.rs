@@ -107,6 +107,29 @@ pub struct ActionHistory {
     pub actions: Vec<ActionRecord>,
 }
 
+/// One committed change of the store, for the live-update subscription. `Debug` shows
+/// uids and kinds only: `StoredObject`'s `Debug` omits content, and an action history
+/// holds no content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Created, or its content (title, data, name, model) replaced.
+    Content(StoredObject),
+    /// Trashed, restored, moved, or its edit lock taken or released.
+    Metadata(StoredObject),
+    /// Deleted for good; a tombstone records it.
+    Deleted(String),
+    /// An action was recorded; `history` is the object's whole processed history.
+    Action { uid: String, history: ActionHistory },
+}
+
+/// What a mutating store method returns: its result and the changes it committed,
+/// in order. A method that changed nothing returns no changes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mutation<T> {
+    pub result: T,
+    pub changes: Vec<Change>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
     Updated(StoredObject),
@@ -122,6 +145,8 @@ pub enum DriveError {
     UniqueKeyConflict,
     #[error("parent is missing or not a folder")]
     InvalidParent,
+    #[error("a folder cannot be moved into itself or below itself")]
+    MoveIntoItself,
     #[error("drive storage error: {0}")]
     Storage(String),
 }

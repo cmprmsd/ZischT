@@ -348,7 +348,9 @@ async fn graphql_answer(
 ) -> (StatusCode, Option<serde_json::Value>) {
     if let Some(result) = drive::ops::handle(&state.drive, operation, variables).await {
         return match result {
-            Ok(answer) => (StatusCode::OK, Some(answer)),
+            // `answer.changes` is what the live-update hub will publish (Task 6); the
+            // store committed them before the answer was built.
+            Ok(answer) => (StatusCode::OK, Some(answer.body)),
             Err(OpError::BadVariables(reason)) => {
                 tracing::warn!("drive_bad_request op={} reason={}", log_field(operation), log_field(&reason));
                 (StatusCode::BAD_REQUEST, None)
