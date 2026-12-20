@@ -456,3 +456,88 @@ async fn a_notebook_created_held_by_its_creator_counts_one_hold() {
     assert_eq!(released.changes.len(), 1);
     assert!(!store.get(&object.uid).await.unwrap().unwrap().current_editor);
 }
+
+#[tokio::test]
+async fn a_far_future_action_timestamp_does_not_move_the_clock() {
+    let path = temp_db("future-action");
+    let store = DriveStore::open(&path).unwrap();
+    let object = store.insert(note("a")).await.unwrap().result;
+    // The terminal's own clock value, stored as given.
+    let far = Timestamp::parse_wire("2099-01-01T00:00:00Z").unwrap();
+    store.record_action(&object.uid, "EXECUTED".into(), far).await.unwrap();
+    drop(store);
+    let store = DriveStore::open(&path).unwrap();
+    let next = store.insert(note("b")).await.unwrap().result;
+    assert!(next.revision < far, "{}", next.revision.to_wire());
+    assert!(next.revision > object.revision);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn retried_update_with_identical_content_is_not_a_conflict() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let before = store.insert(note("old")).await.unwrap().result;
+    let first = store
+        .update_content(&before.uid, ObjectKind::Notebook, Some(before.revision), Some("New".into()), "new".into())
+        .await
+        .unwrap();
+    let UpdateOutcome::Updated(after) = first.result else { panic!("{:?}", first.result) };
+    // The answer was lost; the terminal sends the same save again with the old revision.
+    let retried = store
+        .update_content(&before.uid, ObjectKind::Notebook, Some(before.revision), Some("New".into()), "new".into())
+        .await
+        .unwrap();
+    assert_eq!(retried.result, UpdateOutcome::Updated(after.clone()));
+    assert!(retried.changes.is_empty());
+    assert_eq!(store.get(&before.uid).await.unwrap(), Some(after.clone()));
+    // Different text, or a different title, with the old revision is still a conflict.
+    let other = store
+        .update_content(&before.uid, ObjectKind::Notebook, Some(before.revision), Some("New".into()), "other".into())
+        .await
+        .unwrap();
+    assert_eq!(other.result, UpdateOutcome::Rejected(after.clone()));
+    let retitled = store
+        .update_content(&before.uid, ObjectKind::Notebook, Some(before.revision), Some("Other".into()), "new".into())
+        .await
+        .unwrap();
+    assert_eq!(retitled.result, UpdateOutcome::Rejected(after));
+}
+
+#[tokio::test]
+async fn an_outside_lock_is_waited_for() {
+    let path = temp_db("busy");
+    let store = DriveStore::open(&path).unwrap();
+    let timeout: i64 = store
+        .run(|conn, _| Ok(conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(timeout, 5000);
+    // An outside writer (sqlite3's `.backup` reads, but a shell may write) holds
+    // the lock briefly; the store's write waits for it instead of failing.
+    let outside = rusqlite::Connection::open(&path).unwrap();
+    outside.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        outside.execute_batch("COMMIT").unwrap();
+    });
+    store.insert(note("waits")).await.unwrap();
+    release.join().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn an_existing_database_file_is_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = temp_db("mode");
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    drop(DriveStore::open(&path).unwrap());
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    // An existing directory is left as it is.
+    assert_eq!(mode(dir), 0o755);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -57,13 +57,15 @@ pub fn migrate(conn: &mut Connection) -> Result<(), DriveError> {
     Ok(())
 }
 
-/// The greatest timestamp in any column, so the clock can resume above it.
+/// The greatest server-issued timestamp, so the clock can resume above it. An
+/// action's `ts` is the terminal's own clock and is left out: a terminal with a
+/// wrong clock must not push the server's into the future.
 pub fn clock_floor(conn: &Connection) -> Result<Timestamp, DriveError> {
     let max: i64 = conn.query_row(
         "SELECT MAX(
             (SELECT COALESCE(MAX(MAX(revision, metadata_ts, COALESCE(trashed_ts, 0), COALESCE(actions_ts, 0))), 0) FROM objects),
             (SELECT COALESCE(MAX(deleted_ts), 0) FROM tombstones),
-            (SELECT COALESCE(MAX(MAX(ts, COALESCE(processed_ts, 0))), 0) FROM actions)
+            (SELECT COALESCE(MAX(processed_ts), 0) FROM actions)
         )",
         [],
         |row| row.get(0),

@@ -52,6 +52,9 @@ impl DriveStore {
     pub fn open(path: &Path) -> Result<DriveStore, DriveError> {
         prepare_file(path)?;
         let conn = Connection::open(path)?;
+        // An outside `sqlite3` (a `.backup` while the server runs) may hold a lock
+        // for a moment; wait for it rather than fail the request.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         DriveStore::from_connection(conn)
     }
@@ -206,7 +209,9 @@ impl DriveStore {
         .await
     }
 
-    /// Replaces title and data. A set `expected` that differs from the stored revision is rejected.
+    /// Replaces title and data. A set `expected` that differs from the stored revision is
+    /// rejected, unless title and data equal the stored ones: then the stored object is
+    /// returned as updated, unchanged and with no change to publish.
     pub async fn update_content(
         &self,
         uid: &str,
@@ -222,6 +227,11 @@ impl DriveStore {
                 return Ok(Mutation { result: UpdateOutcome::NotFound, changes: vec![] });
             };
             if expected.is_some_and(|expected| expected != stored.revision) {
+                // A save repeated after its answer was lost carries the old revision
+                // and the text it already stored: it succeeded, and changes nothing.
+                if stored.title == title && stored.data == data {
+                    return Ok(Mutation { result: UpdateOutcome::Updated(stored), changes: vec![] });
+                }
                 return Ok(Mutation { result: UpdateOutcome::Rejected(stored), changes: vec![] });
             }
             tx.execute(
@@ -624,20 +634,23 @@ fn row_to_object(row: &Row<'_>) -> rusqlite::Result<StoredObject> {
     })
 }
 
-/// Creates the directory (0700) and the file (0600) so the database is never world-readable.
+/// Creates the directory (0700) and the file (0600) so the database is never
+/// world-readable. An existing file is set to 0600 too; an existing directory
+/// keeps its mode.
 fn prepare_file(path: &Path) -> Result<(), DriveError> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let io = |err: std::io::Error| DriveError::Storage(format!("{}: {err}", path.display()));
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(io)?;
     }
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .open(path)
         .map_err(io)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(io)?;
     Ok(())
 }
 

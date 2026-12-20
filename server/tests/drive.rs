@@ -22,13 +22,16 @@ fn app_with_token(token: Option<&str>) -> (Router, DriveStore) {
 }
 
 fn app_with(token: Option<&str>, capture: Option<Capture>) -> (Router, DriveStore) {
+    app_on(token, capture, DriveStore::open_in_memory().unwrap())
+}
+
+fn app_on(token: Option<&str>, capture: Option<Capture>, drive: DriveStore) -> (Router, DriveStore) {
     let token_line = token.map(|t| format!("token = \"{t}\"\n")).unwrap_or_default();
     let text = format!(
         "{token_line}default_model = \"local/m\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n"
     );
     let config = Config::from_toml(&text).unwrap();
     let providers = Providers::from_config(&config);
-    let drive = DriveStore::open_in_memory().unwrap();
     let app = router(AppState {
         config: Arc::new(config),
         providers: Arc::new(providers),
@@ -415,6 +418,31 @@ async fn stale_revision_is_rejected_with_the_stored_object() {
     assert_eq!(update["__typename"], json!("GenericStringObjectUpdateRejected"), "{answer}");
     assert_eq!(update["conflictingGenericStringObject"], object);
     assert_eq!(update["revisionTs"], object["metadata"]["revisionTs"]);
+}
+
+#[tokio::test]
+async fn retried_update_with_identical_content_is_not_a_conflict() {
+    let (app, store) = app();
+    let notebook = create_notebook(&app, "Title", "first text", None).await;
+    let uid = uid_of(&notebook);
+    let save = json!({"data": "second text", "revisionTs": notebook["metadata"]["revisionTs"], "title": "New",
+                      "uid": uid});
+    let first = call(&app, "UpdateNotebook", save.clone()).await;
+    assert_eq!(first["data"]["updateNotebook"]["update"]["__typename"], json!("ObjectUpdateSuccess"), "{first}");
+    let stored = store.get(&uid).await.unwrap().unwrap();
+    // The first answer was lost: the same save comes again with the old revision.
+    let retried = call(&app, "UpdateNotebook", save).await;
+    let update = &retried["data"]["updateNotebook"]["update"];
+    assert_eq!(update["__typename"], json!("ObjectUpdateSuccess"), "{retried}");
+    assert_eq!(update["revisionTs"], json!(stored.revision.to_wire()));
+    assert_eq!(store.get(&uid).await.unwrap().unwrap(), stored);
+
+    let workflow = create_workflow(&app, r#"{"name":"a","command":"a"}"#, None).await;
+    let save = json!({"data": r#"{"name":"b","command":"b"}"#, "revisionTs": workflow["metadata"]["revisionTs"],
+                      "uid": uid_of(&workflow)});
+    call(&app, "UpdateWorkflow", save.clone()).await;
+    let retried = call(&app, "UpdateWorkflow", save).await;
+    assert_eq!(retried["data"]["updateWorkflow"]["update"]["__typename"], json!("ObjectUpdateSuccess"), "{retried}");
 }
 
 #[tokio::test]
@@ -1357,4 +1385,88 @@ async fn upgrade_attempt_logs_header_names_but_no_token() {
     assert!(line.contains(r#"upgrade="websocket""#), "{line}");
     assert!(!text.contains(token), "{text}");
     assert!(!text.contains("c2VjcmV0LWtleS12YWx1ZQ"), "{text}");
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("warp-drive-{name}-{}", new_uid()))
+}
+
+#[tokio::test]
+async fn a_failed_save_logs_the_storage_error_but_no_content() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let dir = temp_dir("failing");
+    let path = dir.join("drive.sqlite");
+    let (app, _) = app_on(None, None, DriveStore::open(&path).unwrap());
+    // Another process breaks the database under the running store.
+    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE objects").unwrap();
+    let (status, _) =
+        call_with(&app, "CreateNotebook", None, notebook_input("SECRET-TITLE", "SECRET-NOTEBOOK-TEXT", None)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let line = text.lines().find(|line| line.contains("drive_failed")).unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("op=CreateNotebook"), "{line}");
+    assert!(line.contains("no such table: objects"), "{line}");
+    assert!(!text.contains("SECRET"), "{text}");
+}
+
+/// Runs the server binary with a config listening on `listen` and storing its
+/// database at `database`; returns its exit status and standard error.
+fn run_server(dir: &std::path::Path, listen: &str, database: &std::path::Path) -> (Option<i32>, String) {
+    let config = dir.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "listen = \"{listen}\"\ndefault_model = \"local/m\"\n[drive]\ndatabase = \"{}\"\n\
+             [[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n",
+            database.display()
+        ),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_warp-local-server"))
+        .arg("--config")
+        .arg(&config)
+        .env_remove("WARP_LOCAL_SERVER_CAPTURE_DIR")
+        .env("WARP_LOCAL_SERVER_LOG", "info")
+        .output()
+        .unwrap();
+    (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[tokio::test]
+async fn a_second_server_that_cannot_bind_leaves_the_database_alone() {
+    let dir = temp_dir("second");
+    let database = dir.join("drive.sqlite");
+    let store = DriveStore::open(&database).unwrap();
+    let object = store.insert(warp_local_server::drive::NewObject::new(ObjectKind::Notebook, "x")).await.unwrap().result;
+    store.hold(&object.uid).await.unwrap();
+    // The running instance has the port and the notebook held.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = taken.local_addr().unwrap().to_string();
+    let (code, stderr) = run_server(&dir, &listen, &database);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("cannot bind"), "{stderr}");
+    assert!(store.get(&object.uid).await.unwrap().unwrap().current_editor);
+    drop(store);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_database_that_cannot_be_opened_exits_with_status_2_naming_it() {
+    let dir = temp_dir("unopenable");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Its directory would have to be a file.
+    std::fs::write(dir.join("not-a-dir"), b"").unwrap();
+    let database = dir.join("not-a-dir").join("drive.sqlite");
+    let (code, stderr) = run_server(&dir, "127.0.0.1:0", &database);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("cannot open the drive database") && stderr.contains(&database.display().to_string()),
+            "{stderr}");
 }

@@ -67,19 +67,21 @@ async fn main() -> ExitCode {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
+    // The port first: opening the store clears the stored edit holds, which must
+    // not happen to the database of a server that is already running on it.
+    let listener = match tokio::net::TcpListener::bind(config.listen).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            tracing::error!("cannot bind {}: {err}", config.listen);
+            return ExitCode::from(1);
+        }
+    };
     let database = config.drive.resolved_database();
     let drive = match DriveStore::open(&database) {
         Ok(store) => store,
         Err(err) => {
             eprintln!("cannot open the drive database {}: {err}", database.display());
             return ExitCode::from(2);
-        }
-    };
-    let listener = match tokio::net::TcpListener::bind(config.listen).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            tracing::error!("cannot bind {}: {err}", config.listen);
-            return ExitCode::from(1);
         }
     };
     let capture = match std::env::var_os(CAPTURE_DIR_VAR).filter(|dir| !dir.is_empty()) {

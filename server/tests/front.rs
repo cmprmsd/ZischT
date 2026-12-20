@@ -88,6 +88,22 @@ async fn token_is_enforced_when_configured() {
 }
 
 #[tokio::test]
+async fn only_a_websocket_get_of_the_drive_endpoint_skips_the_token() {
+    let guarded = app(Some("secret"));
+    let websocket = [("upgrade", "websocket"), ("connection", "Upgrade")];
+    let h2c = [("upgrade", "h2c"), ("connection", "Upgrade")];
+    let cases: [(&str, &str, &[(&str, &str)]); 3] = [
+        ("POST", "/graphql/v2?op=GetReferralInfo", &websocket),
+        ("GET", "/ai/multi-agent", &websocket),
+        ("GET", "/graphql/v2", &h2c),
+    ];
+    for (method, uri, headers) in cases {
+        let status = send_with(&guarded, method, uri, headers, b"{}".to_vec()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri} {headers:?}");
+    }
+}
+
+#[tokio::test]
 async fn doubled_slash_paths_are_served() {
     let (status, _) = send(&app(None), "POST", "//graphql/v2?op=GetReferralInfo", None, "{}").await;
     assert_eq!(status, StatusCode::OK);

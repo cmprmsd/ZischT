@@ -412,8 +412,10 @@ async fn graphql_answer(
                 tracing::warn!("drive_bad_request op={} reason={}", log_field(operation), log_field(&reason));
                 (StatusCode::BAD_REQUEST, None, Vec::new())
             }
-            Err(OpError::Storage(_)) => {
-                tracing::warn!("drive_failed op={}", log_field(operation));
+            // Every storage error is SQLite's own message, a path or a fixed text;
+            // none carries object content.
+            Err(OpError::Storage(err)) => {
+                tracing::warn!("drive_failed op={} error={}", log_field(operation), log_field(&err.to_string()));
                 (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new())
             }
         };
