@@ -114,3 +114,12 @@ fn drive_and_workspace_polls_are_left_to_the_drive_module() {
     assert!(graphql_answer(&config, "GetUpdatedCloudObjects").is_none());
     assert!(graphql_answer(&config, "GetWorkspacesMetadataForUser").is_none());
 }
+
+#[test]
+fn ai_credit_availability_is_available_without_a_warp_credit_source() {
+    assert_eq!(
+        answer("GetAICreditAvailability"),
+        json!({"data":{"user":{"__typename":"UserOutput","user":{
+          "aiCreditAvailability":{"available":true,"denialReason":"NONE","creditSource":null}}}}})
+    );
+}

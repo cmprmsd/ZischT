@@ -23,6 +23,11 @@ pub fn graphql_answer(config: &Config, operation: &str) -> Option<Value> {
         "GetReferralInfo" => Some(user_output(json!({"referrals": {
             "referralCode": "", "numberClaimed": 0, "isReferred": false}}))),
         "GetFeatureModelChoices" => Some(model_choices(config)),
+        // Available, with no Warp credit source: requests go to the configured
+        // providers, like the "BYO API key" case that has none. `available: true`
+        // hides the out-of-credits prompt alert and the buy-credits banner.
+        "GetAICreditAvailability" => Some(user_output(json!({"aiCreditAvailability": {
+            "available": true, "denialReason": "NONE", "creditSource": null}}))),
         _ => None,
     }
 }
