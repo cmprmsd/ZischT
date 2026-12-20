@@ -1038,3 +1038,162 @@ fn only_the_last_query_of_a_request_carries_its_context() {
     assert_eq!(turn.history[0].content, "first");
     assert!(turn.history[1].content.contains("block-output-2"));
 }
+
+fn history_summary(text: &str) -> message::Message {
+    message::Message::Summarization(message::Summarization {
+        finished_duration: Some(Default::default()),
+        summary_type: Some(message::summarization::SummaryType::ConversationSummary(
+            message::summarization::ConversationSummary {
+                summary: text.into(),
+                token_count: 3,
+            },
+        )),
+    })
+}
+
+/// `request` with the `server_message_data` of history message `index` set.
+fn with_data(mut request: Request, index: usize, data: &str) -> Request {
+    request.task_context.as_mut().unwrap().tasks[0].messages[index].server_message_data =
+        data.into();
+    request
+}
+
+#[test]
+fn the_newest_summary_starts_the_history() {
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("old question"),
+            history_text("old answer"),
+            history_summary("first summary"),
+            history_query("middle question"),
+            history_text("middle answer"),
+            history_summary("second summary"),
+        ],
+    );
+    let request = with_data(with_data(request, 2, SUMMARY_DATA), 5, SUMMARY_DATA);
+    let turn = read(&request);
+    assert_eq!(roles(&turn), vec![Role::User, Role::User]);
+    assert!(turn.history[0].content.starts_with(SUMMARY_NOTE));
+    assert!(turn.history[0].content.contains("```\nsecond summary\n```"));
+    assert_eq!(turn.history[1].content, "next");
+    assert_eq!(
+        turn.user_sources,
+        vec![Some("m5".to_owned()), Some(turn.echoes[0].id.clone())]
+    );
+}
+
+#[test]
+fn a_summary_naming_its_kept_turn_keeps_that_turn_after_it() {
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("old question"),
+            history_text("old answer"),
+            history_query("kept question"),
+            history_summary("the summary"),
+            history_text("kept answer"),
+        ],
+    );
+    let turn = read(&with_data(request, 3, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}m2")));
+    let contents: Vec<&str> = turn.history.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(roles(&turn), vec![Role::User, Role::User, Role::Assistant, Role::User]);
+    assert!(contents[0].contains("the summary"));
+    assert_eq!(&contents[1..], ["kept question", "kept answer", "next"]);
+    assert!(contents.iter().all(|c| !c.contains("old")));
+    assert_eq!(turn.user_sources[..2], [Some("m3".to_owned()), Some("m2".to_owned())]);
+}
+
+#[test]
+fn a_summary_whose_kept_turn_is_not_found_replaces_everything_before_it() {
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("old question"),
+            history_text("old answer"),
+            history_summary("the summary"),
+        ],
+    );
+    let turn = read(&with_data(request, 2, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}gone")));
+    assert_eq!(roles(&turn), vec![Role::User, Role::User]);
+    assert!(turn.history.iter().all(|m| !m.content.contains("old")));
+}
+
+#[test]
+fn an_empty_summary_is_no_cut_off() {
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![history_query("old question"), history_text("old answer"), history_summary("  ")],
+    );
+    let turn = read(&request);
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+}
+
+#[test]
+fn todo_lists_survive_a_summary() {
+    use warp_multi_agent_api::message::update_todos::Operation;
+    use warp_multi_agent_api::message::UpdateTodos;
+    use warp_multi_agent_api::{CreateTodoList, TodoItem};
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("plan it"),
+            message::Message::UpdateTodos(UpdateTodos {
+                operation: Some(Operation::CreateTodoList(CreateTodoList {
+                    initial_todos: vec![TodoItem {
+                        id: "t1".into(),
+                        title: "First step".into(),
+                        ..Default::default()
+                    }],
+                })),
+            }),
+            history_summary("the summary"),
+        ],
+    );
+    let turn = read(&request);
+    assert_eq!(turn.todos.current().unwrap().pending[0].title, "First step");
+    assert_eq!(roles(&turn), vec![Role::User, Role::User]);
+}
+
+#[test]
+fn summarize_conversation_is_a_summarize_turn_echoed_as_a_system_query() {
+    let request = with_history(
+        request_of(Type::SummarizeConversation(
+            warp_multi_agent_api::request::input::SummarizeConversation {
+                prompt: "  keep the errors ".into(),
+            },
+        )),
+        vec![history_query("q"), history_text("a")],
+    );
+    let turn = read(&request);
+    assert_eq!(
+        turn.kind,
+        TurnKind::Summarize {
+            prompt: Some("keep the errors".into())
+        }
+    );
+    assert_eq!(turn.task_id, "T");
+    assert!(matches!(
+        &turn.echoes[0].message,
+        Some(message::Message::SystemQuery(_))
+    ));
+    assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
+    assert_eq!(input_summary(&request), "summarize_conversation");
+
+    let empty = request_of(Type::SummarizeConversation(Default::default()));
+    assert_eq!(read(&empty).kind, TurnKind::Summarize { prompt: None });
+}
+
+#[test]
+fn the_requests_window_limit_is_read() {
+    let mut request = inputs(vec![query("q")]);
+    request.settings = Some(Settings {
+        model_config: Some(ModelConfig {
+            base_model_context_window_limit: 32_000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert_eq!(read(&request).window_limit, 32_000);
+    assert_eq!(read(&inputs(vec![query("q")])).window_limit, 0);
+}

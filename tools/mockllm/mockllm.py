@@ -7,7 +7,10 @@ rounds; round n answers the n-th request:
     {"text": "...", "tool_calls": [{"name": "...", "arguments": {...}}]}
 
 A round may also have "delay": seconds the stream stays open after its first
-chunk before the rest follows (so the terminal is busy for that long).
+chunk before the rest follows (so the terminal is busy for that long), and
+"usage": {"prompt_tokens": n, "completion_tokens": m}, sent as a last chunk
+with empty "choices" when the request asks for it
+(stream_options.include_usage), as OpenAI does.
 
 Text is streamed in three-character chunks, each tool call's arguments in two
 fragments. Requests beyond the script are answered {"text": "script exhausted"}.
@@ -29,7 +32,7 @@ message roles, offered tool names, the first message's content when it is a
 system message, the names of the assistant messages' tool calls in order, the
 user messages' contents (each cut to 4000 characters), the tool messages'
 contents (each cut to 400 characters), and the last message's
-role and content;
+role and content, and whether it asked for usage ("usage_asked");
 a rejected request also has "rejected" with the reason.
 """
 import argparse
@@ -120,7 +123,7 @@ def chunk(delta, finish_reason=None):
     }
 
 
-def round_chunks(round_, number, command_id):
+def round_chunks(round_, number, command_id, usage_asked=False):
     """The stream chunks answering one request with this round."""
     chunks = [chunk({"role": "assistant"})]
     text = round_.get("text") or ""
@@ -141,6 +144,11 @@ def round_chunks(round_, number, command_id):
             "function": {"arguments": arguments[middle:]},
         }]}))
     chunks.append(chunk({}, "tool_calls" if calls else "stop"))
+    if usage_asked and round_.get("usage"):
+        usage = dict(round_["usage"])
+        usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+        chunks.append({"id": "chatcmpl-mock", "object": "chat.completion.chunk",
+                       "model": "mock", "choices": [], "usage": usage})
     return chunks
 
 
@@ -163,6 +171,7 @@ def log_entry(number, body):
                           for message in messages if message.get("role") == "tool"],
         "last_role": last.get("role"),
         "last_content": last.get("content"),
+        "usage_asked": bool((body.get("stream_options") or {}).get("include_usage")),
     }
 
 
@@ -212,7 +221,8 @@ def make_server(host: str, port: int, script_path: str, log_path: str) -> Thread
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            for index, item in enumerate(round_chunks(round_, number, command_id)):
+            usage_asked = bool((body.get("stream_options") or {}).get("include_usage"))
+            for index, item in enumerate(round_chunks(round_, number, command_id, usage_asked)):
                 self.wfile.write(f"data: {json.dumps(item)}\n\n".encode())
                 self.wfile.flush()
                 if index == 0 and round_.get("delay"):

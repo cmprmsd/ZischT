@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -51,6 +52,10 @@ pub struct OpenAiProvider {
     client: reqwest::Client,
     idle_timeout: Duration,
     limits: StreamLimits,
+    /// Set when this provider rejected a request asking for usage
+    /// (`stream_options`) and took it without: later requests, for the
+    /// life of the process, do not ask.
+    usage_rejected: AtomicBool,
 }
 
 // The configuration holds the API key, so only the harmless fields are shown.
@@ -94,6 +99,7 @@ impl OpenAiProvider {
             client,
             idle_timeout,
             limits: StreamLimits::default(),
+            usage_rejected: AtomicBool::new(false),
         })
     }
 
@@ -112,12 +118,17 @@ fn idle_error(name: &str, limit: Duration) -> ProviderError {
     ProviderError::Unavailable(format!("no data from {name} for {} s", limit.as_secs()))
 }
 
-fn request_body(request: &ChatRequest) -> Value {
+/// The request's JSON body. With `usage`, the stream is asked to end with
+/// the call's token counts (`stream_options.include_usage`).
+fn request_body(request: &ChatRequest, usage: bool) -> Value {
     let mut body = json!({
         "model": request.model,
         "stream": true,
         "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
     });
+    if usage {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     if !request.tools.is_empty() {
         body["tools"] = request
             .tools
@@ -219,18 +230,20 @@ async fn read_error_body(response: reqwest::Response, limit: Duration) -> String
     String::from_utf8_lossy(&body).into_owned()
 }
 
-#[async_trait]
-impl Provider for OpenAiProvider {
-    async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
-        let key = self
-            .config
-            .resolved_api_key()
-            .map_err(|error| ProviderError::Other(format!("provider {:?}: {error}", self.name)))?;
+impl OpenAiProvider {
+    /// Posts `request`: the response when its status is a success, else
+    /// the status with the start of the body.
+    async fn post(
+        &self,
+        request: &ChatRequest,
+        key: Option<&str>,
+        usage: bool,
+    ) -> Result<Result<reqwest::Response, (reqwest::StatusCode, String)>, ProviderError> {
         let mut http = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request_body(&request).to_string());
+            .body(request_body(request, usage).to_string());
         if let Some(key) = key {
             http = http.bearer_auth(key);
         }
@@ -242,17 +255,52 @@ impl Provider for OpenAiProvider {
             Ok(Ok(response)) => response,
         };
         let status = response.status();
-        if !status.is_success() {
-            let body = read_error_body(response, self.idle_timeout).await;
-            // The body may quote the conversation (attached content, an
-            // image's data URL), so only its size is logged, at any level.
-            tracing::debug!(
-                "provider {} answered {status} with a {} bytes body",
-                self.name,
-                body.len()
-            );
-            return Err(status_error(status, &body));
+        if status.is_success() {
+            return Ok(Ok(response));
         }
+        let body = read_error_body(response, self.idle_timeout).await;
+        // The body may quote the conversation (attached content, an
+        // image's data URL), so only its size is logged, at any level.
+        tracing::debug!(
+            "provider {} answered {status} with a {} bytes body",
+            self.name,
+            body.len()
+        );
+        Ok(Err((status, body)))
+    }
+}
+
+/// A rejection that may be the provider refusing `stream_options`, an
+/// unknown field to some OpenAI-compatible servers: a 400 or 422 that is
+/// not about the context window.
+fn may_reject_usage(status: reqwest::StatusCode, body: &str) -> bool {
+    matches!(status.as_u16(), 400 | 422) && !mentions_context_limit(body)
+}
+
+#[async_trait]
+impl Provider for OpenAiProvider {
+    async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
+        let key = self
+            .config
+            .resolved_api_key()
+            .map_err(|error| ProviderError::Other(format!("provider {:?}: {error}", self.name)))?;
+        let usage = !self.usage_rejected.load(Ordering::Relaxed);
+        let mut answer = self.post(&request, key.as_deref(), usage).await?;
+        // Asked once more without usage; if that is taken, usage is not
+        // asked for again (the turn estimates it instead).
+        if let Err((status, body)) = &answer {
+            if usage && may_reject_usage(*status, body) {
+                answer = self.post(&request, key.as_deref(), false).await?;
+                if answer.is_ok() {
+                    self.usage_rejected.store(true, Ordering::Relaxed);
+                    tracing::info!(
+                        "provider {} does not take stream_options; usage is estimated from now on",
+                        self.name
+                    );
+                }
+            }
+        }
+        let response = answer.map_err(|(status, body)| status_error(status, &body))?;
         let state = StreamState {
             name: self.name.clone(),
             idle_timeout: self.idle_timeout,
@@ -384,10 +432,14 @@ impl StreamState {
             ));
             return;
         }
-        let Some(choice) = chunk.get("choices").and_then(|c| c.get(0)) else {
-            return;
-        };
-        if let Some(delta) = choice.get("delta") {
+        // With `include_usage` the counts come in a last chunk whose
+        // `choices` is empty; some servers put them on other chunks too.
+        let usage = chunk.get("usage").and_then(usage_event);
+        if let Some(delta) = chunk
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|choice| choice.get("delta"))
+        {
             if let Some(text) = delta.get("content").and_then(Value::as_str) {
                 if !text.is_empty() {
                     self.pending
@@ -402,6 +454,9 @@ impl StreamState {
                     self.add_tool_call_fragment(fragment);
                 }
             }
+        }
+        if let Some(usage) = usage {
+            self.pending.push_back(Ok(usage));
         }
         // `finish_reason` is not a reliable end of the tool calls (some
         // providers send an early or empty one), so they are emitted at
@@ -497,6 +552,21 @@ impl StreamState {
             })));
         }
     }
+}
+
+/// The usage event of a chunk's `usage` object; None when it has no
+/// prompt token count (null, or a server that counts only a total).
+fn usage_event(usage: &Value) -> Option<ProviderEvent> {
+    let count = |name: &str| {
+        usage
+            .get(name)
+            .and_then(Value::as_u64)
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+    };
+    Some(ProviderEvent::Usage {
+        prompt_tokens: count("prompt_tokens")?,
+        completion_tokens: count("completion_tokens").unwrap_or(0),
+    })
 }
 
 /// True when `text` is one whole JSON value, so further fragments cannot

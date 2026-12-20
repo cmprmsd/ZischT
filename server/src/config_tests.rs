@@ -268,3 +268,14 @@ fn drive_database_can_be_set() {
     let err = Config::from_toml(&format!("{MINIMAL}\n[drive]\nbogus = 1\n")).map(|_| ()).unwrap_err();
     assert!(matches!(err, ConfigError::Parse(_)), "{err}");
 }
+
+#[test]
+fn auto_compaction_is_on_unless_the_agent_section_turns_it_off() {
+    assert!(Config::from_toml(MINIMAL).unwrap().agent.auto_compact);
+    let off = format!("{MINIMAL}\n[agent]\nauto_compact = false\n");
+    assert!(!Config::from_toml(&off).unwrap().agent.auto_compact);
+    let empty = format!("{MINIMAL}\n[agent]\n");
+    assert!(Config::from_toml(&empty).unwrap().agent.auto_compact);
+    let unknown = format!("{MINIMAL}\n[agent]\nauto_compact_typo = true\n");
+    assert!(Config::from_toml(&unknown).is_err());
+}

@@ -187,3 +187,23 @@ fn images_count_toward_the_budget() {
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].content, "q2");
 }
+
+#[test]
+fn the_request_limit_lowers_the_window_but_never_raises_it() {
+    assert_eq!(context_window(128_000, 0), 128_000);
+    assert_eq!(context_window(128_000, 32_000), 32_000);
+    assert_eq!(context_window(32_000, 128_000), 32_000);
+}
+
+#[test]
+fn dropped_counts_the_messages_fit_would_drop() {
+    let messages = vec![
+        plain(Role::System, "s"),
+        plain(Role::User, &text(40)),
+        plain(Role::Assistant, &text(40)),
+        plain(Role::User, &text(10)),
+    ];
+    assert_eq!(dropped(&messages, window(100)), Ok(0));
+    assert_eq!(dropped(&messages, window(60)), Ok(2));
+    assert_eq!(dropped(&messages, window(5)), Err(TooLarge));
+}

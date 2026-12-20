@@ -28,6 +28,15 @@ use crate::provider::{ChatMessage, Role, ToolCallRequest};
 /// with the message, so such messages are recognised in later requests.
 pub const SERVER_NOTICE: &str = "warp-local-server:notice";
 
+/// `server_message_data` of a summary the server wrote. A summary made to
+/// fit the window (auto-compaction) summarises only the messages before
+/// the user turn it was made in, whose first message id follows
+/// [`SUMMARY_KEEP_FROM`]; a summary the user asked for (`/compact`)
+/// summarises everything before it.
+pub const SUMMARY_DATA: &str = "warp-local-server:summary";
+/// Separates [`SUMMARY_DATA`] from the id of the first message kept.
+pub const SUMMARY_KEEP_FROM: &str = ":keep_from=";
+
 /// Prefix of the `server_message_data` of an `update_todos` message the
 /// server wrote for the model's `update_todos` call; the call id follows.
 pub const TODO_CALL: &str = "warp-local-server:update_todos:";
@@ -77,8 +86,13 @@ pub struct Turn {
     pub mcp: McpCatalogue,
     /// The conversation as chat messages: the root task's messages with each
     /// sub-task's in the place of the call that started it, the new inputs
-    /// in their tasks.
+    /// in their tasks; from the newest summary on, when there is one.
     pub history: Vec<ChatMessage>,
+    /// For each user message of `history`, in order, the id of the task
+    /// message it was made from (None for one the server added).
+    pub user_sources: Vec<Option<String>>,
+    /// The request's `base_model_context_window_limit` (0: none).
+    pub window_limit: u32,
     /// The new inputs as task messages, each in its task, to send back
     /// before any model output.
     pub echoes: Vec<Message>,
@@ -104,12 +118,15 @@ pub struct CliTask {
     pub is_new: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnKind {
     /// New user queries or tool results.
     Inputs,
     /// Continue from the history after a broken stream.
     Resume,
+    /// `/compact`: summarise the conversation; `prompt` is what the user
+    /// asked the summary to keep (user content: never logged).
+    Summarize { prompt: Option<String> },
     /// An input this server does not handle, by its protocol field name.
     Unsupported(&'static str),
 }
@@ -201,21 +218,46 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .as_ref()
         .and_then(|input| input.context.clone())
         .or_else(|| messages.iter().rev().find_map(|message| message_context(message)));
+    // The model gets the newest summary in place of what it summarised.
+    let (summarised, messages) = from_last_summary(messages);
+    let mut todos = TodoLists::default();
+    for message in summarised {
+        if let Some(message::Message::UpdateTodos(update)) = &message.message {
+            if let Some(operation) = &update.operation {
+                todos.apply(operation);
+            }
+        }
+    }
     // Images go with the newest query only; earlier ones are named, so a
     // conversation does not upload every image again with each request.
     let newest_query = messages
         .iter()
         .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
     let mut history = Vec::new();
-    let mut todos = TodoLists::default();
+    let mut user_sources = Vec::new();
     for (index, message) in messages.into_iter().enumerate() {
         let images = match (Some(index) == newest_query, vision) {
             (true, true) => attachments::Images::Send,
             (true, false) => attachments::Images::Unsupported,
             (false, _) => attachments::Images::Earlier,
         };
+        let before = history.len();
         push_chat_message(&mut history, message, images, &mcp, &mut todos, send_input);
+        // A user message is never merged into another, so a new one is
+        // this message's.
+        if history.len() > before && history[before].role == Role::User {
+            user_sources.push(Some(message.id.clone()));
+        }
     }
+    // The dangling calls' answers are tool messages; only the "continue"
+    // the server may add is a user message.
+    let history = ask_to_continue(answer_dangling_calls(history));
+    if history.iter().filter(|m| m.role == Role::User).count() > user_sources.len() {
+        user_sources.push(None);
+    }
+    let window_limit = settings
+        .and_then(|settings| settings.model_config.as_ref())
+        .map_or(0, |model| model.base_model_context_window_limit);
 
     let in_subtask = cli.is_some();
     Turn {
@@ -233,7 +275,9 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         // History calls of MCP tools were named with the catalogue above; a
         // CLI sub-task is offered none (they are not CLI agent tools).
         mcp: if in_subtask { McpCatalogue::default() } else { mcp },
-        history: ask_to_continue(answer_dangling_calls(history)),
+        history,
+        user_sources,
+        window_limit,
         echoes,
         closing,
         kind,
@@ -440,7 +484,7 @@ fn transcript(task: &Task, mcp: &McpCatalogue, send_input: bool) -> String {
 
 /// `text` cut to at most `limit` characters, the end kept after a
 /// `[truncated]` line.
-fn keep_end(text: &str, limit: usize) -> String {
+pub(crate) fn keep_end(text: &str, limit: usize) -> String {
     let total = text.chars().count();
     if total <= limit {
         return text.to_owned();
@@ -529,6 +573,60 @@ fn walk<'a>(
     }
 }
 
+/// True for a summary of the conversation with text.
+fn is_summary(message: &Message) -> bool {
+    matches!(
+        &message.message,
+        Some(message::Message::Summarization(message::Summarization {
+            summary_type: Some(message::summarization::SummaryType::ConversationSummary(summary)),
+            ..
+        })) if !summary.summary.trim().is_empty()
+    )
+}
+
+/// `messages` (in conversation order) split at the newest summary: what
+/// it summarised, and what the model gets: the summary, then the messages
+/// it left out of the summary, then everything after it. A summary made to
+/// fit the window names the first message it left out (its user turn,
+/// [`SUMMARY_KEEP_FROM`]); a summary that names none, or one no longer
+/// found before it, summarised everything before it. Across tasks this is
+/// the linearized order: a CLI sub-task's messages count where its call
+/// stands (the sub-tasks are closed before a summary is made, so their
+/// transcripts sit before it).
+fn from_last_summary(messages: Vec<&Message>) -> (Vec<&Message>, Vec<&Message>) {
+    let Some(summary) = messages.iter().rposition(|message| is_summary(message)) else {
+        return (Vec::new(), messages);
+    };
+    let keep_from = messages[summary]
+        .server_message_data
+        .strip_prefix(SUMMARY_DATA)
+        .and_then(|data| data.strip_prefix(SUMMARY_KEEP_FROM))
+        .filter(|id| !id.is_empty())
+        .and_then(|id| messages[..summary].iter().position(|message| message.id == id))
+        .unwrap_or(summary);
+    let summarised = messages[..keep_from].to_vec();
+    let kept = std::iter::once(messages[summary])
+        .chain(messages[keep_from..summary].iter().copied())
+        .chain(messages[summary + 1..].iter().copied())
+        .collect();
+    (summarised, kept)
+}
+
+/// What the model is told before a summary of the conversation.
+pub const SUMMARY_NOTE: &str = "The earlier part of this conversation was summarised to save \
+     space; the messages it covers are no longer available. The summary, given as a record:";
+
+/// The chat form of a summary: one user message, the summary fenced.
+pub fn summary_message(summary: &str) -> ChatMessage {
+    ChatMessage {
+        role: Role::User,
+        content: format!("{SUMMARY_NOTE}\n{}", attachments::fenced(summary)),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        images: Vec::new(),
+    }
+}
+
 /// The model id the request asks for; empty when it names none.
 pub fn wire_model(request: &Request) -> String {
     request
@@ -601,6 +699,25 @@ fn new_inputs(request: &Request) -> (TurnKind, Vec<message::Message>) {
             }
         }
         Some(Type::ResumeConversation(_)) => (TurnKind::Resume, Vec::new()),
+        // Echoed as the system query the terminal keeps for it, so the
+        // conversation records that it was compacted here.
+        Some(Type::SummarizeConversation(summarize)) => {
+            let prompt = summarize.prompt.trim();
+            let payload = message::Message::SystemQuery(message::SystemQuery {
+                r#type: Some(message::system_query::Type::SummarizeConversation(
+                    message::SummarizeConversation {
+                        prompt: summarize.prompt.clone(),
+                    },
+                )),
+                context: context.cloned(),
+            });
+            (
+                TurnKind::Summarize {
+                    prompt: (!prompt.is_empty()).then(|| prompt.to_owned()),
+                },
+                vec![payload],
+            )
+        }
         Some(Type::QueryWithCannedResponse(canned)) => {
             let query = input::UserQuery {
                 query: canned.query.clone(),
@@ -770,6 +887,11 @@ fn push_chat_message(
                 }),
             }
         }
+        // A summary: in its place, the model is given it as a user message.
+        message::Message::Summarization(message::Summarization {
+            summary_type: Some(message::summarization::SummaryType::ConversationSummary(summary)),
+            ..
+        }) if !summary.summary.trim().is_empty() => chat.push(summary_message(&summary.summary)),
         // A closed CLI sub-task: its transcript, as one user message.
         message::Message::ToolCallResult(message::ToolCallResult {
             result: Some(message::tool_call_result::Result::Subagent(result)),
@@ -928,6 +1050,7 @@ pub fn input_summary(request: &Request) -> String {
         None => Vec::new(),
         Some(Type::UserInputs(inputs)) => inputs.inputs.iter().map(user_input_summary).collect(),
         Some(Type::ResumeConversation(_)) => vec!["resume".to_owned()],
+        Some(Type::SummarizeConversation(_)) => vec!["summarize_conversation".to_owned()],
         Some(_) => vec![format!("other:{}", input_kind(request))],
     };
     if names.is_empty() {

@@ -136,6 +136,24 @@
 #             Pass: the server logged both inputs in one request; the mock's
 #             second request ends with the follow-up, after a tool message
 #             telling the model the user dismissed the card without answering.
+#   compact   ui-extras-compact.sh sends three prompts (the mock reports
+#             40 500, 60 500 and 90 600 tokens of usage, of the 128 000-token
+#             window), then "/compact keep the tokens", then one more prompt;
+#             the pointer rests on the input footer's context ring after the
+#             first and third answers, after the compaction and at the end
+#             (screenshots compact-<n>-ring, the tooltip "N% context
+#             remaining"; compact-3-usage shows the usage details opened from the "credits" link). Pass: the
+#             server logged each turn's usage (40 500 tokens in the window
+#             after the first answer, 90 600 and a total of 191 600 after the
+#             third), the summarize_conversation request with a manual
+#             compaction and summarized=true, then the last turn with the
+#             window holding only the summary and the prompt; nothing of the
+#             prompts, the instructions or the summary is in server.log; the
+#             mock's fourth request (the summary) was offered no tool, had
+#             the summary prompt as system message and the whole
+#             conversation and the instructions in its user message; its
+#             fifth holds exactly system, the summary, the new prompt: none
+#             of the first three prompts or the first answer.
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras),
 # which each phase clears first.
 # Exit 0 only if every phase passed.
@@ -143,7 +161,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel)
+all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -255,6 +273,7 @@ run() {
                 UI_AGENT_PROMPT="help me choose" UI_AGENT_SETTLE=6
                 UI_ASK_KEYS="${UI_ASK_KEYS:-$keys}" UI_ASK_FOLLOW_UP="$follow_up")
             ;;
+        compact) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-compact.sh") ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac
     echo "=== phase $phase"

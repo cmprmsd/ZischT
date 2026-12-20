@@ -858,3 +858,103 @@ async fn an_error_body_is_not_logged_even_at_debug() {
         matches!(error, ProviderError::Status { status: 400, message } if message.contains("bad image"))
     );
 }
+
+#[tokio::test]
+async fn usage_is_asked_for_and_reported() {
+    let server = serve(ok(vec![sse(&[
+        text_chunk("hi"),
+        json!({"choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 7, "total_tokens": 127}}),
+    ])]))
+    .await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
+    let got = collect(&provider, request()).await.unwrap();
+    assert_eq!(
+        got,
+        vec![
+            text("hi"),
+            Ok(ProviderEvent::Usage {
+                prompt_tokens: 120,
+                completion_tokens: 7
+            })
+        ]
+    );
+    let recorded = server.recorded.lock().unwrap().clone();
+    assert_eq!(recorded[0].body["stream_options"], json!({"include_usage": true}));
+}
+
+#[tokio::test]
+async fn a_null_usage_on_ordinary_chunks_is_no_usage() {
+    let got = events(ok(vec![sse(&[
+        json!({"choices": [{"delta": {"content": "a"}}], "usage": null}),
+    ])]))
+    .await;
+    assert_eq!(got, vec![text("a")]);
+}
+
+/// A server that refuses any request carrying `stream_options` with a 400
+/// and answers the others; records every request body.
+async fn serve_refusing_stream_options() -> (String, Arc<Mutex<Vec<Value>>>) {
+    async fn handle(State(seen): State<Arc<Mutex<Vec<Value>>>>, body: String) -> Response {
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let refuse = body.get("stream_options").is_some();
+        seen.lock().unwrap().push(body);
+        if refuse {
+            return Response::builder()
+                .status(400)
+                .body(Body::from(r#"{"error":{"message":"Unrecognized request argument supplied: stream_options"}}"#))
+                .unwrap();
+        }
+        Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(sse(&[text_chunk("ok")])))
+            .unwrap()
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handle))
+        .with_state(Arc::clone(&seen));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}/v1"), seen)
+}
+
+#[tokio::test]
+async fn a_provider_refusing_stream_options_is_asked_again_without_and_never_again_with() {
+    let (base_url, seen) = serve_refusing_stream_options().await;
+    let provider = OpenAiProvider::new(&config(&base_url, None)).unwrap();
+    assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
+    assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
+    let seen = seen.lock().unwrap();
+    let asked: Vec<bool> = seen.iter().map(|body| body.get("stream_options").is_some()).collect();
+    assert_eq!(asked, vec![true, false, false]);
+}
+
+#[tokio::test]
+async fn a_400_that_is_not_about_usage_is_still_reported() {
+    // Asked again without stream_options, the same 400 is the answer, and
+    // usage is still asked for next time.
+    let server = serve(Reply {
+        status: 400,
+        chunks: vec![b"bad temperature".to_vec()],
+        stall: false,
+        location: None,
+    })
+    .await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
+    let error = match provider.stream(request()).await {
+        Err(error) => error,
+        Ok(_) => panic!("should fail"),
+    };
+    assert_eq!(error, status(400, "400 Bad Request: bad temperature"));
+    let _ = provider.stream(request()).await;
+    let recorded = server.recorded.lock().unwrap().clone();
+    let asked: Vec<bool> = recorded
+        .iter()
+        .map(|r| r.body.get("stream_options").is_some())
+        .collect();
+    assert_eq!(asked, vec![true, false, true, false]);
+}

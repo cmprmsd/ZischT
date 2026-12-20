@@ -88,6 +88,12 @@ pub enum ProviderEvent {
     TextDelta(String),
     /// A complete tool call, emitted once its arguments have finished streaming.
     ToolCall(ToolCallRequest),
+    /// The tokens the provider counted for this call, when it reports them
+    /// (OpenAI: `stream_options.include_usage`). The last one counts.
+    Usage {
+        prompt_tokens: u32,
+        completion_tokens: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -19,6 +19,28 @@ const IMAGE_TOKENS: u64 = 1_000;
 /// Tool outputs among this many last messages are always kept.
 const KEPT_RECENT: usize = 4;
 
+/// The context window a request is budgeted against: the model's
+/// configured window, lowered to the request's
+/// `base_model_context_window_limit` when that is set (0 means the model's
+/// own). Every share of the window (rules, MCP tools, the messages, the
+/// usage the terminal shows) is taken from this one value.
+pub fn context_window(configured: u32, request_limit: u32) -> u32 {
+    if request_limit == 0 {
+        configured
+    } else {
+        configured.min(request_limit)
+    }
+}
+
+/// How many messages `fit` would drop from the start of `messages` (whole
+/// turns; tool outputs it would only shorten do not count). Err when even
+/// the minimum does not fit.
+pub fn dropped(messages: &[ChatMessage], context_window: u32) -> Result<usize, TooLarge> {
+    let mut fitted = messages.to_vec();
+    fit(&mut fitted, context_window)?;
+    Ok(messages.len() - fitted.len())
+}
+
 /// The budget of a model with `context_window` tokens, in characters by
 /// the same estimate `fit` uses.
 pub fn budget_chars(context_window: u32) -> usize {

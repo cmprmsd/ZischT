@@ -1,22 +1,28 @@
 //! Builders for the response events and client actions the terminal applies.
 
-use std::time::SystemTime;
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime};
 
 use prost_types::FieldMask;
 use warp_multi_agent_api::client_action::{
     Action, AddMessagesToTask, AppendToMessageContent, CreateTask, UpdateTaskDescription,
+    UpdateTaskServerData,
 };
 use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
 use warp_multi_agent_api::message::tool_call_result::{self, ServerResult};
 use warp_multi_agent_api::message::update_todos::Operation;
+use warp_multi_agent_api::message::summarization::{ConversationSummary, SummaryType};
 use warp_multi_agent_api::message::{
-    self, AgentOutput, ModelUsed, ToolCall, ToolCallResult, UpdateTodos,
+    self, AgentOutput, ModelUsed, Summarization, ToolCall, ToolCallResult, UpdateTodos,
 };
 use warp_multi_agent_api::response_event::stream_finished::{
-    ContextWindowExceeded, Done, InternalError, InvalidApiKey, LlmUnavailable, Reason,
+    ContextWindowExceeded, ConversationUsageMetadata, Done, InternalError, InvalidApiKey,
+    LlmUnavailable, ModelTokenUsage, Reason,
 };
 use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, StreamInit};
 use warp_multi_agent_api::{task, ClientAction, LlmProvider, Message, ResponseEvent, Task};
+
+use super::usage::{ConversationUsage, PRIMARY_AGENT};
 
 /// Field-mask path of a message's agent text, for appends.
 const AGENT_OUTPUT_TEXT_PATH: &str = "agent_output.text";
@@ -219,6 +225,76 @@ fn finished(reason: Reason) -> ResponseEvent {
 
 pub fn finished_done() -> ResponseEvent {
     finished(Reason::Done(Done {}))
+}
+
+/// `finished{done}` with the conversation's usage: the share of the window
+/// it takes (the context ring), the last call's input tokens, and the token
+/// total of the configured model as a row of the usage footer. The terminal
+/// replaces its figures with these on every finish that carries them, so the
+/// total is the conversation's, not the turn's. The rows are the "own key"
+/// ones (`byok_token_usage`, keyed by model id): the terminal shows a key
+/// icon by them, and needs no custom-endpoint registration to label them.
+#[allow(deprecated)]
+pub fn finished_done_with_usage(usage: &ConversationUsage) -> ResponseEvent {
+    let mut event = finished_done();
+    if let Some(response_event::Type::Finished(finished)) = &mut event.r#type {
+        let row = ModelTokenUsage {
+            model_id: usage.model_id.clone(),
+            total_tokens: usage.total_tokens,
+            token_usage_by_category: HashMap::from([(
+                PRIMARY_AGENT.to_owned(),
+                usage.total_tokens,
+            )]),
+        };
+        finished.conversation_usage_metadata = Some(ConversationUsageMetadata {
+            context_window_usage: usage.fraction(),
+            total_input_tokens: usage.input_tokens,
+            summarized: usage.summarized,
+            byok_token_usage: if usage.total_tokens > 0 {
+                HashMap::from([(usage.model_id.clone(), row)])
+            } else {
+                HashMap::new()
+            },
+            ..Default::default()
+        });
+    }
+    event
+}
+
+/// Sets the task's `server_data`, which the terminal keeps and sends back.
+pub fn update_task_server_data(task_id: &str, server_data: String) -> ResponseEvent {
+    actions(vec![Action::UpdateTaskServerData(UpdateTaskServerData {
+        task_id: task_id.to_owned(),
+        server_data,
+    })])
+}
+
+/// A finished conversation summary, which the terminal shows as
+/// "Conversation summarized" (collapsible, the summary as markdown). Its
+/// `server_message_data` says where the summarised part ends
+/// (`super::history::SUMMARY_DATA`).
+pub fn summarization(
+    task_id: &str,
+    request_id: &str,
+    summary: &str,
+    token_count: u32,
+    took: Duration,
+    server_message_data: String,
+) -> Message {
+    let mut message = new_message(task_id, request_id);
+    message.server_message_data = server_message_data;
+    message.message = Some(message::Message::Summarization(Summarization {
+        // Set, so the terminal shows the summary as finished.
+        finished_duration: Some(prost_types::Duration {
+            seconds: i64::try_from(took.as_secs()).unwrap_or(i64::MAX),
+            nanos: i32::try_from(took.subsec_nanos()).unwrap_or(0),
+        }),
+        summary_type: Some(SummaryType::ConversationSummary(ConversationSummary {
+            summary: summary.to_owned(),
+            token_count: i32::try_from(token_count).unwrap_or(i32::MAX),
+        })),
+    }));
+    message
 }
 
 pub fn finished_error(error: FinishError) -> ResponseEvent {

@@ -19,7 +19,8 @@ The expectations file is a JSON object; every key is optional:
                         "tools_contains": [name...], "tools": [name...],
                         "roles": [role...], "calls": [name...],
                         "tool_contains": [text...],
-                        "user_contains": [text...]},
+                        "user_contains": [text...],
+                        "user_excludes": [text...]},
                        applied to last_content (system_*: to the request's
                        system message); contains_file means the
                        file's content (without its final newline) as read
@@ -30,7 +31,8 @@ The expectations file is a JSON object; every key is optional:
                        assistant messages' tool calls; tool_contains: texts
                        each found in some tool message (first 400 characters);
                        user_contains: texts each found in some user message
-                       (first 4000 characters)
+                       (first 4000 characters); user_excludes: texts found
+                       in no user message (first 4000 characters)
   "files":             list of {"path": ..., "content": ...}: the file exists
                        with exactly this content
   "show":              mock request numbers whose last message is printed,
@@ -143,6 +145,9 @@ def main():
         for text in spec.get("user_contains", []):
             check(any(text in content for content in request.get("user_contents") or []),
                   f"request {number} has a user message containing {text!r}")
+        for text in spec.get("user_excludes", []):
+            check(all(text not in content for content in request.get("user_contents") or []),
+                  f"request {number} has no user message containing {text!r}")
         for name in spec.get("tools_contains", []):
             check(name in (request.get("tools") or []), f"request {number} offers the function {name!r}")
         if "tools" in spec:

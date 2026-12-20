@@ -3,15 +3,18 @@
 
 pub mod attachments;
 pub mod budget;
+pub mod compact;
 pub mod context;
 pub mod events;
 pub mod history;
 pub mod mcp;
 pub mod rules;
 pub mod tools;
+pub mod usage;
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -33,6 +36,7 @@ use crate::sse::sse_frame;
 use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
 use tools::todos::{self, TodoLists};
+use usage::{CallUsage, ConversationUsage, Tally};
 
 /// Events buffered between the turn task and the response body.
 const EVENT_BUFFER: usize = 16;
@@ -122,6 +126,13 @@ struct Output {
     model_used: Option<Message>,
     text_chars: usize,
     tool_names: Vec<&'static str>,
+    /// The tokens of the turn's provider calls.
+    tally: Tally,
+    /// Set by a summary: what the conversation takes in the window after
+    /// it, instead of the last call's tokens.
+    context_after_summary: Option<u64>,
+    /// The turn wrote a summary.
+    summarized: bool,
 }
 
 impl Output {
@@ -247,6 +258,45 @@ impl Output {
         self.add(message).await
     }
 
+    /// Writes `summary` as a summarization message of the turn's task,
+    /// with `server_message_data` (`history::SUMMARY_DATA`).
+    async fn summary(
+        &mut self,
+        summary: &compact::Summary,
+        took: std::time::Duration,
+        server_message_data: String,
+    ) -> Result<(), Closed> {
+        let message = events::summarization(
+            &self.task_id,
+            &self.request_id,
+            &summary.text,
+            summary.usage.completion_tokens,
+            took,
+            server_message_data,
+        );
+        self.summarized = true;
+        self.tally.summary(summary.usage);
+        self.add(message).await
+    }
+
+    /// The conversation's usage after the turn.
+    fn usage(
+        &self,
+        model_id: String,
+        context_window: u32,
+        previous_total: u64,
+    ) -> ConversationUsage {
+        let last = self.tally.last.unwrap_or_default();
+        ConversationUsage {
+            model_id,
+            context_window,
+            context_tokens: self.context_after_summary.unwrap_or(last.total()),
+            input_tokens: last.prompt_tokens,
+            total_tokens: previous_total.saturating_add(self.tally.tokens),
+            summarized: self.summarized,
+        }
+    }
+
     fn log_finished(&self, reason: &str) {
         let tool_calls = if self.tool_names.is_empty() {
             "-".to_owned()
@@ -274,10 +324,12 @@ async fn run_turn(
         .vision;
     let mut turn = history::read_request(&request, &mut UuidIds, vision);
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
+    let window = budget::context_window(model.context_window, turn.window_limit);
+    let previous_tokens = usage::previous_total(&request, &turn.root_task_id);
     // Read on every request, so a rule edited in Drive applies to the next one.
     let rules = if rules_enabled(&request) {
         let loaded = rules::load(&drive).await;
-        Some(rules::select(&loaded, rules::allowance(model.context_window)))
+        Some(rules::select(&loaded, rules::allowance(window)))
     } else {
         None
     };
@@ -330,6 +382,9 @@ async fn run_turn(
         )),
         text_chars: 0,
         tool_names: Vec::new(),
+        tally: Tally::default(),
+        context_after_summary: None,
+        summarized: false,
     };
     let result = async {
         output
@@ -373,7 +428,7 @@ async fn run_turn(
                 .send(events::add_messages(&turn.task_id, here))
                 .await?;
         }
-        let outcome = respond(&config, &providers, &turn, &rules, &mut output).await?;
+        let outcome = respond(&config, &providers, &turn, &rules, window, &mut output).await?;
         // The title is the conversation's, so the root task's.
         if turn.is_first {
             if let Some(title) = title {
@@ -382,8 +437,35 @@ async fn run_turn(
                     .await?;
             }
         }
+        // The conversation's running total, kept by the terminal for the
+        // next request (tokens spent on a failed turn count too).
+        if output.tally.tokens > 0 {
+            output
+                .send(events::update_task_server_data(
+                    &turn.root_task_id,
+                    usage::server_data(previous_tokens.saturating_add(output.tally.tokens)),
+                ))
+                .await?;
+        }
+        // Usage goes with a successful finish only: the terminal keeps its
+        // figures from the last one when a finish carries none.
         let (event, reason) = match outcome {
-            Ok(()) => (events::finished_done(), "done"),
+            Ok(()) => {
+                let usage = output.usage(
+                    format!("{}/{}", provider_config.name, model.id),
+                    window,
+                    previous_tokens,
+                );
+                tracing::info!(
+                    "agent_usage request={} window={window} context_tokens={} turn_tokens={} total_tokens={} summarized={}",
+                    output.request_id,
+                    usage.context_tokens,
+                    output.tally.tokens,
+                    usage.total_tokens,
+                    usage.summarized
+                );
+                (events::finished_done_with_usage(&usage), "done")
+            }
             Err(failure) => {
                 let reason = failure.finish.log_name();
                 tracing::warn!(
@@ -488,16 +570,18 @@ impl Failure {
 }
 
 /// Prepares the chat and runs the provider rounds. The outer error means the
-/// response was dropped; the inner one is how the turn failed.
+/// response was dropped; the inner one is how the turn failed. `window` is
+/// the turn's context window (`budget::context_window`).
 async fn respond(
     config: &Config,
     providers: &Providers,
     turn: &Turn,
     rules: &rules::Selection,
+    window: u32,
     output: &mut Output,
 ) -> Result<Result<(), Failure>, Closed> {
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
-    if let TurnKind::Unsupported(name) = turn.kind {
+    if let TurnKind::Unsupported(name) = &turn.kind {
         return Ok(Err(Failure::new(
             FinishError::Internal(format!(
                 "This build's server does not support \"{name}\" yet."
@@ -519,7 +603,7 @@ async fn respond(
     // MCP tool specs take at most a fifth of the window, so a server with
     // very many tools cannot make every request too large; the rest of the
     // budget is for the messages.
-    let mcp = turn.mcp.within(mcp_share(model.context_window));
+    let mcp = turn.mcp.within(mcp_share(window));
     let chat_messages = |rules_section: Option<&str>| {
         let mut system =
             context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules_section);
@@ -542,6 +626,25 @@ async fn respond(
         messages.extend(turn.history.iter().cloned());
         messages
     };
+    let summary_model = compact::SummaryModel {
+        id: &model.id,
+        context_window: window,
+        prompts_dir: config.prompts_dir.as_deref(),
+    };
+    if let TurnKind::Summarize { prompt } = &turn.kind {
+        let system = chat_messages(rules.section.as_deref()).swap_remove(0);
+        return compact_conversation(
+            providers,
+            provider_config,
+            model,
+            &summary_model,
+            turn,
+            prompt.as_deref(),
+            &system,
+            output,
+        )
+        .await;
+    }
     let mut specs = if turn.offers_tools {
         tools::specs(&turn.supported_tools)
     } else {
@@ -551,24 +654,48 @@ async fn respond(
         specs.push(todos::spec());
     }
     specs.extend(mcp.specs());
-    let window = model
-        .context_window
+    let window = window
         .saturating_sub(u32::try_from(mcp.spec_chars().div_ceil(3)).unwrap_or(u32::MAX));
     let mut messages = chat_messages(rules.section.as_deref());
-    let mut fits = budget::fit(&mut messages, window).is_ok();
+    let mut dropped = budget::dropped(&messages, window);
     // The rules are within their allowance, but the rest of the request may
     // still leave no room for them: then once more without them, a note in
-    // their place. `fit` may have shortened `messages`, so they are rebuilt.
-    if !fits && rules.kept > 0 {
+    // their place.
+    if dropped.is_err() && rules.kept > 0 {
         tracing::info!(
             "rules_left_out_for_window request={} count={}",
             output.request_id,
             rules.kept
         );
         messages = chat_messages(Some(rules::LEFT_OUT_FOR_WINDOW));
-        fits = budget::fit(&mut messages, window).is_ok();
+        dropped = budget::dropped(&messages, window);
     }
-    if !fits {
+    let Ok(dropped) = dropped else {
+        return Ok(Err(Failure::new(
+            FinishError::ContextWindowExceeded,
+            "context_budget",
+            provider_config,
+        )));
+    };
+    // Whole turns would be left out: summarised first, when allowed.
+    if dropped > 0 && config.agent.auto_compact {
+        let compacted = auto_compact(
+            providers,
+            provider_config,
+            &summary_model,
+            turn,
+            &messages,
+            dropped,
+            output,
+        )
+        .await?;
+        if let Some(compacted) = compacted {
+            messages = compacted;
+        }
+    }
+    // Shortens what is still too long (tool outputs, then whole turns:
+    // without a summary, as before).
+    if budget::fit(&mut messages, window).is_err() {
         return Ok(Err(Failure::new(
             FinishError::ContextWindowExceeded,
             "context_budget",
@@ -692,6 +819,156 @@ async fn respond(
     }
 }
 
+/// `/compact`: summarises the conversation (everything the model would be
+/// given, from the newest earlier summary on) and writes the summary as one
+/// summarization message, which later requests start from. A failure is
+/// reported in-band like any provider failure, and nothing is written, so
+/// the conversation stays whole. `system` is the turn's system message,
+/// for the estimate of what the conversation takes after the summary.
+#[allow(clippy::too_many_arguments)]
+async fn compact_conversation(
+    providers: &Providers,
+    provider_config: &ProviderConfig,
+    model: &ModelConfig,
+    summary_model: &compact::SummaryModel<'_>,
+    turn: &Turn,
+    prompt: Option<&str>,
+    system: &ChatMessage,
+    output: &mut Output,
+) -> Result<Result<(), Failure>, Closed> {
+    let started = Instant::now();
+    // The "continue" the server adds after an assistant message is not
+    // part of the conversation.
+    let messages = match (turn.history.split_last(), turn.user_sources.last()) {
+        (Some((last, earlier)), Some(None))
+            if last.role == Role::User && last.content == history::CONTINUE =>
+        {
+            earlier
+        }
+        _ => &turn.history[..],
+    };
+    let summary = summarize(
+        providers,
+        provider_config,
+        summary_model,
+        messages,
+        prompt,
+        output,
+    )
+    .await?;
+    let summary = match summary {
+        Ok(summary) => summary,
+        Err(error) => {
+            return Ok(Err(
+                report_provider_error(error, provider_config, model, output).await?,
+            ))
+        }
+    };
+    tracing::info!(
+        "conversation_compacted request={} kind=manual messages={} summary_chars={}",
+        output.request_id,
+        messages.len(),
+        summary.text.chars().count()
+    );
+    output.context_after_summary = Some(
+        usage::estimate_message(system)
+            + usage::estimate_message(&history::summary_message(&summary.text)),
+    );
+    output
+        .summary(&summary, started.elapsed(), history::SUMMARY_DATA.to_owned())
+        .await?;
+    Ok(Ok(()))
+}
+
+/// Summarises the first `dropped` messages after the system message of
+/// `messages`, which the budget would leave out, and writes the summary as
+/// a summarization message naming the first message kept; returns the
+/// messages with the summary in place of those. None when the turn falls
+/// back to leaving them out: in a CLI sub-task (its messages follow the
+/// root's in the conversation, so no summary placed there could stand
+/// before them), when the kept part does not start at a message of the
+/// history, or when the summary fails (one warn line, no content).
+async fn auto_compact(
+    providers: &Providers,
+    provider_config: &ProviderConfig,
+    summary_model: &compact::SummaryModel<'_>,
+    turn: &Turn,
+    messages: &[ChatMessage],
+    dropped: usize,
+    output: &mut Output,
+) -> Result<Option<Vec<ChatMessage>>, Closed> {
+    if turn.cli.is_some() {
+        return Ok(None);
+    }
+    let (system, rest) = messages.split_first().expect("the system message");
+    let (part, kept) = rest.split_at(dropped);
+    // The kept part starts at a user message (`budget::fit` drops whole
+    // turns); its source is the one after the part's own user messages.
+    let users = part.iter().filter(|message| message.role == Role::User).count();
+    let Some(keep_from) = turn.user_sources.get(users).cloned().flatten() else {
+        return Ok(None);
+    };
+    let started = Instant::now();
+    let summary = summarize(providers, provider_config, summary_model, part, None, output).await?;
+    let summary = match summary {
+        Ok(summary) => summary,
+        Err(error) => {
+            tracing::warn!(
+                "auto_compact_failed request={} kind={} provider={}; leaving {dropped} messages out instead",
+                output.request_id,
+                provider_error_kind(&error),
+                provider_config.name
+            );
+            return Ok(None);
+        }
+    };
+    tracing::info!(
+        "conversation_compacted request={} kind=auto messages={dropped} summary_chars={}",
+        output.request_id,
+        summary.text.chars().count()
+    );
+    output
+        .summary(
+            &summary,
+            started.elapsed(),
+            format!("{}{}{keep_from}", history::SUMMARY_DATA, history::SUMMARY_KEEP_FROM),
+        )
+        .await?;
+    let mut compacted = Vec::with_capacity(kept.len() + 2);
+    compacted.push(system.clone());
+    compacted.push(history::summary_message(&summary.text));
+    compacted.extend(kept.iter().cloned());
+    Ok(Some(compacted))
+}
+
+/// Asks the turn's provider for a summary of `messages`, giving up as soon
+/// as the response is dropped.
+async fn summarize(
+    providers: &Providers,
+    provider_config: &ProviderConfig,
+    summary_model: &compact::SummaryModel<'_>,
+    messages: &[ChatMessage],
+    prompt: Option<&str>,
+    output: &Output,
+) -> Result<Result<compact::Summary, ProviderError>, Closed> {
+    let provider = providers.get(&provider_config.name);
+    tokio::select! {
+        _ = output.sender.closed() => Err(Closed),
+        summary = compact::summarize(provider.as_ref(), summary_model, messages, prompt) => Ok(summary),
+    }
+}
+
+/// The kind of a provider failure, for a log line: never its text.
+fn provider_error_kind(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::InvalidApiKey => "invalid_api_key",
+        ProviderError::Unavailable(_) => "unreachable",
+        ProviderError::Status { .. } => "http_status",
+        ProviderError::ContextWindowExceeded => "context_window",
+        ProviderError::Other(_) => "provider_error",
+    }
+}
+
 /// One model call, read.
 enum Step {
     /// A call the terminal runs.
@@ -783,14 +1060,29 @@ async fn provider_round(
         text: String::new(),
         calls: Vec::new(),
     };
+    let mut reported = None;
     loop {
         let item = tokio::select! {
             _ = output.sender.closed() => return Err(Closed),
             item = stream.next() => item,
         };
         match item {
-            None => return Ok(Ok(round)),
+            None => {
+                output.tally.answer(reported.unwrap_or_else(|| {
+                    usage::estimate_call(chat, &round.text, &round.calls)
+                }));
+                return Ok(Ok(round));
+            }
             Some(Err(error)) => return Ok(Err(error)),
+            Some(Ok(ProviderEvent::Usage {
+                prompt_tokens,
+                completion_tokens,
+            })) => {
+                reported = Some(CallUsage {
+                    prompt_tokens,
+                    completion_tokens,
+                })
+            }
             Some(Ok(ProviderEvent::TextDelta(delta))) => {
                 output.text(&delta).await?;
                 round.text.push_str(&delta);

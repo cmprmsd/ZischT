@@ -96,6 +96,29 @@ impl DriveConfig {
     }
 }
 
+/// How the agent runs turns (`[agent]`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    /// When a conversation outgrows the model's window, summarise the
+    /// messages that would be left out instead of leaving them out silently
+    /// (default true).
+    #[serde(default = "default_auto_compact")]
+    pub auto_compact: bool,
+}
+
+fn default_auto_compact() -> bool {
+    true
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        AgentConfig {
+            auto_compact: default_auto_compact(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub listen: SocketAddr,
@@ -103,6 +126,7 @@ pub struct Config {
     pub default_model: String,
     pub prompts_dir: Option<PathBuf>,
     pub drive: DriveConfig,
+    pub agent: AgentConfig,
     pub providers: Vec<ProviderConfig>,
 }
 
@@ -133,6 +157,7 @@ impl fmt::Debug for Config {
             .field("default_model", &self.default_model)
             .field("prompts_dir", &self.prompts_dir)
             .field("drive", &self.drive)
+            .field("agent", &self.agent)
             .field("providers", &self.providers)
             .finish()
     }
@@ -147,6 +172,8 @@ struct RawConfig {
     prompts_dir: Option<PathBuf>,
     #[serde(default)]
     drive: DriveConfig,
+    #[serde(default)]
+    agent: AgentConfig,
     #[serde(default)]
     providers: Vec<RawProvider>,
 }
@@ -231,6 +258,7 @@ impl Config {
             default_model: raw.default_model,
             prompts_dir: raw.prompts_dir,
             drive: raw.drive,
+            agent: raw.agent,
             providers,
         };
         if !config.model_ids().contains(&config.default_model) {

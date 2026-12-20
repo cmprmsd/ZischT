@@ -37,19 +37,26 @@ pub fn system_message(
 /// The prompt file, read on every request so edits apply at once; the
 /// built-in prompt when there is no file or it cannot be read.
 fn prompt(prompts_dir: Option<&Path>) -> String {
+    prompt_file(prompts_dir, PROMPT_FILE, DEFAULT_PROMPT)
+}
+
+/// The prompt `file` of the prompts directory, read on every call so edits
+/// apply at once; `default` when there is no directory or file, or it
+/// cannot be read.
+pub fn prompt_file(prompts_dir: Option<&Path>, file: &str, default: &str) -> String {
     let Some(dir) = prompts_dir else {
-        return DEFAULT_PROMPT.to_owned();
+        return default.to_owned();
     };
-    let path = dir.join(PROMPT_FILE);
+    let path = dir.join(file);
     match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_PROMPT.to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => default.to_owned(),
         Err(error) => {
             tracing::warn!(
                 "cannot read {}: {error}; using the built-in prompt",
                 path.display()
             );
-            DEFAULT_PROMPT.to_owned()
+            default.to_owned()
         }
     }
 }

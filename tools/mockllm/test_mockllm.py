@@ -28,8 +28,10 @@ class MockLlmTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def chat(self, messages, model="alpha", tools=None):
+    def chat(self, messages, model="alpha", tools=None, usage=False):
         body = {"model": model, "stream": True, "messages": messages}
+        if usage:
+            body["stream_options"] = {"include_usage": True}
         if tools:
             body["tools"] = [
                 {"type": "function", "function": {"name": name, "description": "", "parameters": {}}}
@@ -65,6 +67,17 @@ class MockLlmTest(unittest.TestCase):
         self.assertEqual([t for t in texts if t], ["Hel", "lo ", "wor", "ld"])
         self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
         self.assertTrue(all(c["choices"][0]["finish_reason"] is None for c in chunks[:-1]))
+
+    def test_usage_is_sent_last_only_when_asked_for(self):
+        round_ = {"text": "hi", "usage": {"prompt_tokens": 40000, "completion_tokens": 1000}}
+        self.start([round_, round_])
+        chunks = self.chunks(self.chat([{"role": "user", "content": "q"}], usage=True))
+        self.assertEqual(chunks[-1]["choices"], [])
+        self.assertEqual(chunks[-1]["usage"],
+                         {"prompt_tokens": 40000, "completion_tokens": 1000, "total_tokens": 41000})
+        chunks = self.chunks(self.chat([{"role": "user", "content": "q"}]))
+        self.assertTrue(all("usage" not in item for item in chunks))
+        self.assertEqual([line["usage_asked"] for line in self.lines()], [True, False])
 
     def test_tool_call_arguments_arrive_in_fragments(self):
         arguments = {"queries": ["root"], "path": "/etc/passwd"}

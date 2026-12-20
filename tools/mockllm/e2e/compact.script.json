@@ -1,0 +1,7 @@
+[
+  {"text": "Answer one ANSWER-TOKEN-1.", "usage": {"prompt_tokens": 40000, "completion_tokens": 500}},
+  {"text": "Answer two.", "usage": {"prompt_tokens": 60000, "completion_tokens": 500}},
+  {"text": "Answer three.", "usage": {"prompt_tokens": 90000, "completion_tokens": 600}},
+  {"text": "## Goals\n- SUMMARY-TOKEN-4: the user asked three questions and wants the tokens kept.\n\n## Open problems\n- None.", "usage": {"prompt_tokens": 1200, "completion_tokens": 40}},
+  {"text": "Answer after compact.", "usage": {"prompt_tokens": 2000, "completion_tokens": 20}}
+]

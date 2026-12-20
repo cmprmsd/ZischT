@@ -19,11 +19,24 @@ default_model = "melious/model-one"
 # [drive]
 # database = "/home/me/.local/state/warp-local-server/drive.sqlite"
 
+# When a conversation outgrows the model's context window, the oldest turns no
+# longer fit. With auto_compact (default true) the server first asks the model
+# to summarise those turns, shows the summary in the conversation ("Conversation
+# summarized") and continues from it; if that fails, or with auto_compact =
+# false, they are left out without a summary. /compact in the terminal
+# summarises the whole conversation at any time. The window is the model's
+# context_window, or the profile's context window limit when that is smaller.
+# [agent]
+# auto_compact = true
+
 [[providers]]
 name = "melious"                              # Must not contain "/".
 kind = "openai"                               # "openai" (default) or "scripted".
 base_url = "https://api.melious.ai/v1"
 api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key (or use `api_key`).
+# Token usage (the terminal's context ring) is asked for with
+# stream_options.include_usage; a server that refuses that field is asked again
+# without it, and from then on its usage is estimated.
 # Seconds a response may stay silent before the server gives up on it
 # (default 120, minimum 5). Raise it for a local model that loads slowly.
 # idle_timeout_secs = 120
