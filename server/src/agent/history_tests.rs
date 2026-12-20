@@ -1197,3 +1197,88 @@ fn the_requests_window_limit_is_read() {
     assert_eq!(read(&request).window_limit, 32_000);
     assert_eq!(read(&inputs(vec![query("q")])).window_limit, 0);
 }
+
+#[test]
+fn an_older_summary_inside_the_kept_span_is_not_sent_again() {
+    // S1 was written after the echo of q3, the query it was made in; S2
+    // keeps from q3, so the span it keeps holds S1, which S2 summarised.
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("q1"),
+            history_text("a1"),
+            history_query("q2"),
+            history_text("a2"),
+            history_query("q3"),
+            history_summary("FIRST-SUMMARY"),
+            history_text("a3"),
+            history_query("q4"),
+            history_text("a4"),
+            history_summary("SECOND-SUMMARY"),
+        ],
+    );
+    let request = with_data(request, 5, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}m2"));
+    let request = with_data(request, 9, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}m4"));
+    let turn = read(&request);
+    let contents: Vec<&str> = turn.history.iter().map(|m| m.content.as_str()).collect();
+    assert!(contents[0].contains("SECOND-SUMMARY"), "{contents:?}");
+    assert_eq!(&contents[1..], ["q3", "a3", "q4", "a4", "next"]);
+    assert!(contents.iter().all(|c| !c.contains("FIRST-SUMMARY")), "{contents:?}");
+    assert_eq!(
+        turn.user_sources[..3],
+        [Some("m9".to_owned()), Some("m4".to_owned()), Some("m7".to_owned())]
+    );
+}
+
+#[test]
+fn the_current_todo_list_follows_the_summary() {
+    use warp_multi_agent_api::message::update_todos::Operation;
+    use warp_multi_agent_api::message::UpdateTodos;
+    use warp_multi_agent_api::{CreateTodoList, MarkTodosCompleted, TodoItem};
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![
+            history_query("plan it"),
+            message::Message::UpdateTodos(UpdateTodos {
+                operation: Some(Operation::CreateTodoList(CreateTodoList {
+                    initial_todos: vec![
+                        TodoItem {
+                            id: "t1".into(),
+                            title: "First step".into(),
+                            ..Default::default()
+                        },
+                        TodoItem {
+                            id: "t2".into(),
+                            title: format!("Second step {}", "x".repeat(5_000)),
+                            ..Default::default()
+                        },
+                    ],
+                })),
+            }),
+            history_summary("the summary"),
+            message::Message::UpdateTodos(UpdateTodos {
+                operation: Some(Operation::MarkTodosCompleted(MarkTodosCompleted {
+                    todo_ids: vec!["t1".into()],
+                })),
+            }),
+        ],
+    );
+    let turn = read(&request);
+    let summary = &turn.history[0].content;
+    assert!(summary.starts_with(SUMMARY_NOTE), "{summary}");
+    // The list as it stands now, after the summary too, with its ids.
+    assert!(summary.contains(CURRENT_TODOS), "{summary}");
+    assert!(summary.contains("- t1 [completed] First step"), "{summary}");
+    assert!(summary.contains("- t2 [in_progress] Second step"), "{summary}");
+    // Bounded, the cut marked.
+    assert!(summary.contains(crate::agent::attachments::TRUNCATED), "{summary}");
+    assert!(summary.chars().count() < 3_000, "{}", summary.chars().count());
+
+    // No list, no note.
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![history_query("q"), history_text("a"), history_summary("the summary")],
+    );
+    let turn = read(&request);
+    assert!(!turn.history[0].content.contains(CURRENT_TODOS));
+}

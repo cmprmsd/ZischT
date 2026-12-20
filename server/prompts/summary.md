@@ -9,6 +9,9 @@ Keep, in this order, as short markdown sections with bullet points:
 - **Files**: every file read, created or changed, with what changed.
 - **Commands**: the commands run and their outcomes (exit status, the key
   lines of output, errors).
+- **Todo list**: the current todo list, each item with its id and status.
+- **Plans**: plan document ids and titles (the ids `edit_plan` and
+  `read_plan` take), with what each plan covers.
 - **Open problems**: what is unfinished, failing or still to decide, and the
   next step if one was planned.
 

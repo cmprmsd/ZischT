@@ -24,7 +24,7 @@ use warp_multi_agent_api::message::update_todos::Operation;
 use warp_multi_agent_api::{CreateTodoList, MarkTodosCompleted, TodoItem, UpdatePendingTodos};
 
 use super::{object, read_arguments};
-use crate::agent::attachments::line;
+use crate::agent::attachments::{cut, line};
 use crate::provider::ToolSpec;
 
 pub const UPDATE_TODOS: &str = "update_todos";
@@ -36,6 +36,8 @@ pub const TODO_TITLE_CHARS: usize = 200;
 pub const TODO_DESCRIPTION_CHARS: usize = 1_000;
 /// Longest id the model may give an item.
 const TODO_ID_CHARS: usize = 64;
+/// Most characters of [`TodoLists::listing`]: a line per item at most.
+pub const LISTING_CHARS: usize = MAX_TODOS * (TODO_ID_CHARS + TODO_TITLE_CHARS + 120);
 
 pub fn spec() -> ToolSpec {
     ToolSpec {
@@ -310,6 +312,35 @@ impl TodoLists {
                 )
             })
             .collect()
+    }
+
+    /// The current list for the model, an item a line with its id and
+    /// status, within the limits of a list the model makes (items, id and
+    /// title lengths, each cut marked); None when there is none.
+    pub fn listing(&self) -> Option<String> {
+        let items = self.items_with_status();
+        if items.is_empty() {
+            return None;
+        }
+        let mut lines: Vec<String> = items
+            .iter()
+            .take(MAX_TODOS)
+            .map(|(item, status)| {
+                format!(
+                    "- {} [{status}] {}",
+                    line(&cut(&item.id, TODO_ID_CHARS)),
+                    line(&cut(&item.title, TODO_TITLE_CHARS))
+                )
+            })
+            .collect();
+        if items.len() > MAX_TODOS {
+            lines.push(format!(
+                "{} {} more items left out",
+                crate::agent::attachments::TRUNCATED,
+                items.len() - MAX_TODOS
+            ));
+        }
+        Some(cut(&lines.join("\n"), LISTING_CHARS))
     }
 
     /// The current list in the form the model sends it, for the history's

@@ -21,16 +21,20 @@ fn the_fraction_is_of_the_window_and_bounded() {
 }
 
 #[test]
-fn a_call_without_reported_usage_is_estimated_at_four_characters_per_token() {
+fn a_call_without_reported_usage_is_estimated_as_the_budget_estimates() {
+    let message = ChatMessage::text(Role::User, "x".repeat(300));
     let request = ChatRequest {
         model: "m".into(),
-        messages: vec![ChatMessage::text(Role::User, "x".repeat(400))],
+        messages: vec![message.clone()],
         tools: Vec::new(),
         max_tokens: None,
     };
-    let call = estimate_call(&request, &"y".repeat(40), &[]);
+    let call = estimate_call(&request, &"y".repeat(30), &[]);
+    // Three characters per token, the budget's constant.
+    assert_eq!(budget::CHARS_PER_TOKEN, 3);
     assert_eq!(call.prompt_tokens, 100);
     assert_eq!(call.completion_tokens, 10);
+    assert_eq!(estimate_message(&message), budget::estimate(&message));
 }
 
 #[test]

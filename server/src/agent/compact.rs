@@ -13,7 +13,8 @@ use std::path::Path;
 
 use futures::StreamExt;
 
-use super::history::keep_end;
+use super::history::{self, keep_end};
+use super::tools::todos;
 use super::usage::{self, CallUsage};
 use super::{attachments, budget, context};
 use crate::provider::{ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, Role};
@@ -25,6 +26,9 @@ pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/summary.md");
 const PROMPT_FILE: &str = "summary.md";
 /// Longest summary, in characters; a longer one is cut, keeping the start.
 pub const SUMMARY_CHARS: usize = 8_000;
+/// Most characters of an earlier summary's chat form in the transcript:
+/// the summary, its note and the todo list after it.
+const SUMMARY_MESSAGE_CHARS: usize = SUMMARY_CHARS + todos::LISTING_CHARS + 1_000;
 /// Longest single message in the conversation given to the summariser.
 pub const MESSAGE_CHARS: usize = 4_000;
 /// Longest `/compact` instructions, in characters.
@@ -164,6 +168,11 @@ pub fn transcript(messages: &[ChatMessage]) -> String {
             format!("\n[{} image(s) attached]", message.images.len())
         };
         match message.role {
+            // An earlier summary is not cut like a message: summarised
+            // again, it would lose its middle.
+            Role::User if message.content.starts_with(history::SUMMARY_NOTE) => parts.push(
+                format!("User:\n{}", attachments::cut(&message.content, SUMMARY_MESSAGE_CHARS)),
+            ),
             Role::User => parts.push(format!(
                 "User:\n{}{images}",
                 attachments::cut(&message.content, MESSAGE_CHARS)

@@ -97,3 +97,16 @@ fn a_summary_is_bounded_keeping_its_start() {
     assert!(cut.starts_with("START"));
     assert!(cut.ends_with(attachments::TRUNCATED));
 }
+
+#[test]
+fn an_earlier_summary_is_not_cut_in_the_transcript() {
+    // A summary of SUMMARY_CHARS keeps its middle when summarised again.
+    let summary = format!("{}MIDDLE-TOKEN{}", "s".repeat(4_000), "t".repeat(3_980));
+    assert_eq!(bounded(&summary), summary);
+    let text = transcript(&[crate::agent::history::summary_message(&summary)]);
+    assert!(text.contains("MIDDLE-TOKEN"), "{text}");
+    assert!(!text.contains(attachments::TRUNCATED));
+    // A user message of the same length is still cut.
+    let text = transcript(&[ChatMessage::text(Role::User, summary)]);
+    assert!(!text.contains("MIDDLE-TOKEN"));
+}

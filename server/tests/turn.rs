@@ -4027,11 +4027,12 @@ async fn missing_usage_is_estimated() {
     let usage = usage_of(&events);
     let request = seen.lock().unwrap()[0].clone();
     let prompt_chars: usize = request.messages.iter().map(|m| m.content.chars().count()).sum();
-    // At four characters per token: at least the messages, and the answer.
-    assert!(usage.total_input_tokens as usize >= prompt_chars / 4, "{usage:?}");
+    // At three characters per token (the budget's): at least the
+    // messages, and the answer.
+    assert!(usage.total_input_tokens as usize >= prompt_chars / 3, "{usage:?}");
     #[allow(deprecated)]
     let total = usage.byok_token_usage["local/m"].total_tokens;
-    assert_eq!(total, u64::from(usage.total_input_tokens) + 100);
+    assert_eq!(total, u64::from(usage.total_input_tokens) + 134);
     assert!(usage.context_window_usage > 0.0);
 }
 
@@ -4410,4 +4411,219 @@ async fn a_summarize_request_without_history_is_not_sent() {
     assert!(internal_error(&events).contains("nothing"));
     assert!(summarizations(&events).is_empty());
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn plan_ids_are_in_the_material_given_to_the_summariser() {
+    use warp_multi_agent_api::message::tool_call::create_documents::NewDocument;
+    use warp_multi_agent_api::message::tool_call::CreateDocuments;
+    use warp_multi_agent_api::message::tool_call_result::Result as HistoryResult;
+    use warp_multi_agent_api::{create_documents_result, CreateDocumentsResult, DocumentContent};
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("SUMMARY".to_owned())]);
+    let messages = vec![
+        history_user("T", "u1", "plan the release"),
+        in_task(
+            "T",
+            "c1",
+            message::Message::ToolCall(ToolCall {
+                tool_call_id: "P".to_owned(),
+                tool: Some(Tool::CreateDocuments(CreateDocuments {
+                    new_documents: vec![NewDocument {
+                        title: "Release plan".to_owned(),
+                        content: "# Steps".to_owned(),
+                    }],
+                })),
+            }),
+        ),
+        in_task(
+            "T",
+            "r1",
+            message::Message::ToolCallResult(message::ToolCallResult {
+                tool_call_id: "P".to_owned(),
+                context: None,
+                result: Some(HistoryResult::CreateDocuments(CreateDocumentsResult {
+                    result: Some(create_documents_result::Result::Success(
+                        create_documents_result::Success {
+                            created_documents: vec![DocumentContent {
+                                document_id: PLAN_ID.to_owned(),
+                                content: "# Steps".to_owned(),
+                                line_range: None,
+                            }],
+                        },
+                    )),
+                })),
+            }),
+        ),
+        history_text("T", "a1", "Plan made."),
+    ];
+    let events = post_agent(&app, compact_request("", vec![task_of(messages)])).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].messages[0].content.contains("plan document ids and titles"));
+    let data = &seen[0].messages[1].content;
+    assert!(data.contains("Release plan"), "{data}");
+    assert!(data.contains(&format!("document_id {PLAN_ID}")), "{data}");
+}
+
+#[tokio::test]
+async fn the_current_todo_list_reaches_the_summariser_and_the_model_after_compact() {
+    use warp_multi_agent_api::message::update_todos::Operation;
+    use warp_multi_agent_api::message::UpdateTodos;
+    use warp_multi_agent_api::{CreateTodoList, TodoItem};
+    let (app, seen) = scripted(vec![
+        answer(vec![ProviderEvent::TextDelta("SUMMARY-TOKEN".to_owned())]),
+        answer(vec![ProviderEvent::TextDelta("next answer".to_owned())]),
+    ]);
+    let mut before = first_exchange();
+    before.push(in_task(
+        "T",
+        "td",
+        message::Message::UpdateTodos(UpdateTodos {
+            operation: Some(Operation::CreateTodoList(CreateTodoList {
+                initial_todos: vec![TodoItem {
+                    id: "t1".into(),
+                    title: "TODO-TOKEN".into(),
+                    ..Default::default()
+                }],
+            })),
+        }),
+    ));
+    let events = post_agent(&app, compact_request("", vec![task_of(before.clone())])).await;
+    assert_eq!(summarizations(&events).len(), 1);
+    assert!(all_text(&seen, 0).contains("the current todo list"));
+    let task = task_after(before, &events);
+    post_agent(&app, request_with(vec![user_query("next")], vec![task], "C")).await;
+    let seen = seen.lock().unwrap();
+    let summary = &seen[1].messages[1].content;
+    assert!(summary.contains("SUMMARY-TOKEN"), "{summary}");
+    assert!(summary.contains("- t1 [in_progress] TODO-TOKEN"), "{summary}");
+}
+
+#[tokio::test]
+async fn a_summary_stream_that_fails_after_some_text_writes_nothing() {
+    let (app, seen) = scripted(vec![Ok(vec![
+        Ok(ProviderEvent::TextDelta("PARTIAL-SUMMARY".to_owned())),
+        Err(status_error(503, "503 Service Unavailable: busy")),
+    ])]);
+    let events = post_agent(&app, compact_request("", vec![task_of(first_exchange())])).await;
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::LlmUnavailable(_)
+    ));
+    assert!(summarizations(&events).is_empty());
+    // Reported in-band; nothing of the partial summary is shown or kept.
+    assert!(!streamed_text(&events).contains("PARTIAL"));
+    assert!(added_messages(&events).iter().all(|m| !format!("{m:?}").contains("PARTIAL")));
+    assert!(!format!("{events:?}").contains("PARTIAL"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_request_limit_lowers_the_rules_allowance_and_the_mcp_share() {
+    let limited = |mut request: Request| {
+        request
+            .settings
+            .as_mut()
+            .unwrap()
+            .model_config
+            .as_mut()
+            .unwrap()
+            .base_model_context_window_limit = 4000;
+        request
+    };
+    // A rule of 3 000 characters is within model m's allowance, not a
+    // 4 000-token limit's (about 2 400 characters).
+    let rule_request = || {
+        with_rules_enabled(
+            with_model(request_with(vec![user_query("hi")], vec![], ""), "local/m", &[]),
+            true,
+        )
+    };
+    let (app, seen) =
+        recording_with_drive(drive_with_rules(&[("Big", &"r".repeat(3_000))]).await);
+    post_agent(&app, rule_request()).await;
+    assert!(system_of(&seen).contains(&"r".repeat(3_000)));
+    let (app, seen) =
+        recording_with_drive(drive_with_rules(&[("Big", &"r".repeat(3_000))]).await);
+    let events = post_agent(&app, limited(rule_request())).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    // The one rule is kept, cut to the limit's allowance.
+    let system = system_of(&seen);
+    assert!(!system.contains(&"r".repeat(2_500)), "{system}");
+    assert!(system.contains("[truncated]"), "{system}");
+
+    // 64 MCP tools fit model m's share, not the limit's.
+    let many: Vec<_> = (0..64)
+        .map(|index| {
+            mcp_tool(
+                &format!("tool_{index:03}"),
+                serde_json::json!({"type": "object", "properties": {
+                    "value": {"type": "string", "description": "v".repeat(100)}}}),
+            )
+        })
+        .collect();
+    let mcp_request = || {
+        with_mcp(
+            with_model(request_with(vec![user_query("hi")], vec![], ""), "local/m", &[]),
+            vec![mcp_server(MCP_SERVER_ID, "big", many.clone())],
+        )
+    };
+    let count = |seen: &Arc<Mutex<Vec<ChatRequest>>>| {
+        offered(seen, 0).iter().filter(|name| name.starts_with("mcp__")).count()
+    };
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    post_agent(&app, mcp_request()).await;
+    assert_eq!(count(&seen), 64);
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(&app, limited(mcp_request())).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(count(&seen) < 64, "{}", count(&seen));
+}
+
+#[tokio::test]
+async fn auto_compact_summarises_enough_for_the_largest_summary_to_fit() {
+    let extra = "[[providers.models]]\nid = \"mid\"\ncontext_window = 12000";
+    let mid = |request: Request| with_model(request, "local/mid", &[]);
+    // The system message's size, from a plain turn.
+    let (app, seen) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned())])], extra);
+    post_agent(&app, mid(request_with(vec![user_query("q")], vec![], ""))).await;
+    let system = seen.lock().unwrap()[0].messages[0].content.chars().count();
+    // The budget is 9 600 tokens (28 800 characters); turns of about 4 000
+    // characters, one more than fit: `fit` alone would drop the first only.
+    let turns = (28_800 - system) / 4_000 + 1;
+    let history: Vec<Message> = (0..turns)
+        .flat_map(|i| {
+            [
+                history_user("T", &format!("u{i}"), &format!("TURN-{i}-TOKEN {}", "a".repeat(1_980))),
+                history_text("T", &format!("a{i}"), &"b".repeat(2_000)),
+            ]
+        })
+        .collect();
+    let (app, seen) = small_app(
+        vec![
+            answer(vec![ProviderEvent::TextDelta("AUTO-SUMMARY".to_owned())]),
+            answer(vec![ProviderEvent::TextDelta("done".to_owned())]),
+        ],
+        extra,
+    );
+    let events = post_agent(
+        &app,
+        mid(request_with(vec![user_query("NEW-TOKEN")], vec![task_of(history)], "C")),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    // The summariser got more than the first turn: room for a summary of
+    // up to 8 000 characters is kept free.
+    let material = &seen[0].messages[1].content;
+    assert!(material.contains("TURN-0-TOKEN") && material.contains("TURN-1-TOKEN"));
+    let last = format!("TURN-{}-TOKEN", turns - 1);
+    assert!(!material.contains(&last));
+    // Even the largest summary fits beside the kept part.
+    let chat = &seen[1].messages;
+    let mut largest = chat.clone();
+    largest[1] = agent_history::summary_message(&"s".repeat(8_000));
+    assert_eq!(budget::fit(&mut largest, 12_000), Ok(()));
+    assert_eq!(largest.len(), chat.len(), "no kept turn dropped");
+    assert!(chat.iter().any(|m| m.content.contains(&last)));
 }

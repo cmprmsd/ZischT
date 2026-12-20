@@ -9,13 +9,13 @@ use crate::provider::{ChatMessage, Role};
 /// What replaces a tool output removed to save space.
 pub const OUTPUT_REMOVED: &str = "[output removed to save space]";
 
-/// Characters per estimated token.
-const CHARS_PER_TOKEN: usize = 3;
+/// Characters per estimated token; `usage` estimates with it too.
+pub const CHARS_PER_TOKEN: usize = 3;
 /// Share of the context window, in percent, a request may fill.
 const BUDGET_PERCENT: u64 = 80;
 /// Estimated tokens of one image. Providers count images by their size in
 /// pixels, not their bytes; this is about a high-detail 1024x1024 image.
-const IMAGE_TOKENS: u64 = 1_000;
+pub const IMAGE_TOKENS: u64 = 1_000;
 /// Tool outputs among this many last messages are always kept.
 const KEPT_RECENT: usize = 4;
 
@@ -103,7 +103,7 @@ fn oldest_removable_output(messages: &[ChatMessage]) -> Option<usize> {
 }
 
 /// Estimated tokens of one message: its text, its tool calls and its images.
-fn estimate(message: &ChatMessage) -> u64 {
+pub fn estimate(message: &ChatMessage) -> u64 {
     let chars = message.content.chars().count()
         + message
             .tool_calls

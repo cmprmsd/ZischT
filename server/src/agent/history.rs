@@ -220,6 +220,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .or_else(|| messages.iter().rev().find_map(|message| message_context(message)));
     // The model gets the newest summary in place of what it summarised.
     let (summarised, messages) = from_last_summary(messages);
+    let summarised_any = messages.first().is_some_and(|message| is_summary(message));
     let mut todos = TodoLists::default();
     for message in summarised {
         if let Some(message::Message::UpdateTodos(update)) = &message.message {
@@ -248,6 +249,11 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         if history.len() > before && history[before].role == Role::User {
             user_sources.push(Some(message.id.clone()));
         }
+    }
+    // The summary comes first, and the list is the one the whole history
+    // leaves.
+    if let (true, Some(summary)) = (summarised_any, history.first_mut()) {
+        add_current_todos(summary, &todos);
     }
     // The dangling calls' answers are tool messages; only the "continue"
     // the server may add is a user message.
@@ -592,7 +598,9 @@ fn is_summary(message: &Message) -> bool {
 /// found before it, summarised everything before it. Across tasks this is
 /// the linearized order: a CLI sub-task's messages count where its call
 /// stands (the sub-tasks are closed before a summary is made, so their
-/// transcripts sit before it).
+/// transcripts sit before it). An older summary inside the kept span is
+/// left out: the newest summary was made from a conversation starting with
+/// it, so it summarised it.
 fn from_last_summary(messages: Vec<&Message>) -> (Vec<&Message>, Vec<&Message>) {
     let Some(summary) = messages.iter().rposition(|message| is_summary(message)) else {
         return (Vec::new(), messages);
@@ -606,7 +614,12 @@ fn from_last_summary(messages: Vec<&Message>) -> (Vec<&Message>, Vec<&Message>) 
         .unwrap_or(summary);
     let summarised = messages[..keep_from].to_vec();
     let kept = std::iter::once(messages[summary])
-        .chain(messages[keep_from..summary].iter().copied())
+        .chain(
+            messages[keep_from..summary]
+                .iter()
+                .copied()
+                .filter(|message| !is_summary(message)),
+        )
         .chain(messages[summary + 1..].iter().copied())
         .collect();
     (summarised, kept)
@@ -616,6 +629,11 @@ fn from_last_summary(messages: Vec<&Message>) -> (Vec<&Message>, Vec<&Message>) 
 pub const SUMMARY_NOTE: &str = "The earlier part of this conversation was summarised to save \
      space; the messages it covers are no longer available. The summary, given as a record:";
 
+/// What the model is told before the server's current todo list, which
+/// follows a summary.
+pub const CURRENT_TODOS: &str =
+    "The current todo list, kept by the server (use these ids with update_todos):";
+
 /// The chat form of a summary: one user message, the summary fenced.
 pub fn summary_message(summary: &str) -> ChatMessage {
     ChatMessage {
@@ -624,6 +642,16 @@ pub fn summary_message(summary: &str) -> ChatMessage {
         tool_calls: Vec::new(),
         tool_call_id: None,
         images: Vec::new(),
+    }
+}
+
+/// Adds the server's current todo list `todos`, when there is one, to the
+/// chat form of a summary: the model then knows the list and its ids after
+/// a cut, whatever the summary says. Computed from the replayed history
+/// each time, never stored in the summary.
+pub fn add_current_todos(summary: &mut ChatMessage, todos: &TodoLists) {
+    if let Some(listing) = todos.listing() {
+        summary.content.push_str(&format!("\n\n{CURRENT_TODOS}\n{listing}"));
     }
 }
 

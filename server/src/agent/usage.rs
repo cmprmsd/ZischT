@@ -7,12 +7,8 @@
 
 use warp_multi_agent_api::Request;
 
+use super::budget::{self, CHARS_PER_TOKEN};
 use crate::provider::{ChatMessage, ChatRequest, ToolCallRequest};
-
-/// Characters per token when the provider reports no usage.
-pub const CHARS_PER_TOKEN: usize = 4;
-/// Estimated tokens of one image (as `budget` counts it).
-const IMAGE_TOKENS: u64 = 1_000;
 /// Prefix of the root task's `server_data` holding the conversation's token
 /// total so far; the number follows.
 pub const TOKENS_DATA: &str = "warp-local-server:tokens=";
@@ -66,10 +62,10 @@ pub fn estimate_tokens(chars: usize) -> u64 {
     chars.div_ceil(CHARS_PER_TOKEN) as u64
 }
 
-/// Estimated tokens of one chat message: its text, its calls, its images.
+/// Estimated tokens of one chat message: its text, its calls, its images
+/// (the budget's estimate).
 pub fn estimate_message(message: &ChatMessage) -> u64 {
-    estimate_tokens(message.content.chars().count() + calls_chars(&message.tool_calls))
-        + message.images.len() as u64 * IMAGE_TOKENS
+    budget::estimate(message)
 }
 
 /// Estimated prompt tokens of `request`: its messages and its tool specs.

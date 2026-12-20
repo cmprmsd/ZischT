@@ -674,7 +674,9 @@ async fn respond(
     }
     specs.extend(mcp.specs());
     let window = window
-        .saturating_sub(u32::try_from(mcp.spec_chars().div_ceil(3)).unwrap_or(u32::MAX));
+        .saturating_sub(
+            u32::try_from(mcp.spec_chars().div_ceil(budget::CHARS_PER_TOKEN)).unwrap_or(u32::MAX),
+        );
     let mut messages = chat_messages(rules.section.as_deref());
     let mut dropped = budget::dropped(&messages, window);
     // The rules are within their allowance, but the rest of the request may
@@ -696,15 +698,22 @@ async fn respond(
             provider_config,
         )));
     };
-    // Whole turns would be left out: summarised first, when allowed.
+    // Whole turns would be left out: summarised first, when allowed. The
+    // summarised part is sized so that the largest summary the summariser
+    // may return, with the todo list after it, fits beside the kept part;
+    // when no such cut exists, the cut `fit` would make.
     if dropped > 0 && config.agent.auto_compact {
+        let reserve = summary_reserve(&turn.todos);
+        let summarised = budget::dropped(&messages, window.saturating_sub(reserve))
+            .unwrap_or(dropped)
+            .max(dropped);
         let compacted = auto_compact(
             providers,
             provider_config,
             &summary_model,
             turn,
             &messages,
-            dropped,
+            summarised,
             output,
         )
         .await?;
@@ -713,7 +722,12 @@ async fn respond(
         }
     }
     // Shortens what is still too long (tool outputs, then whole turns:
-    // without a summary, as before).
+    // without a summary, as before). After a summary this drops kept turns
+    // only when the summary and the kept part still exceed the window (the
+    // summary larger than reserved, or the newest turn alone too large):
+    // they are left out of this request only. The terminal keeps them, and
+    // the next request's summary names the same first kept message, so
+    // they come back when there is room.
     if budget::fit(&mut messages, window).is_err() {
         return Ok(Err(Failure::new(
             FinishError::ContextWindowExceeded,
@@ -890,10 +904,10 @@ async fn compact_conversation(
         messages.len(),
         summary.text.chars().count()
     );
-    output.context_after_summary = Some(
-        usage::estimate_message(system)
-            + usage::estimate_message(&history::summary_message(&summary.text)),
-    );
+    let mut summary_message = history::summary_message(&summary.text);
+    history::add_current_todos(&mut summary_message, &turn.todos);
+    output.context_after_summary =
+        Some(usage::estimate_message(system) + usage::estimate_message(&summary_message));
     output
         .summary(&summary, started.elapsed(), history::SUMMARY_DATA.to_owned())
         .await?;
@@ -956,9 +970,22 @@ async fn auto_compact(
         .await?;
     let mut compacted = Vec::with_capacity(kept.len() + 2);
     compacted.push(system.clone());
-    compacted.push(history::summary_message(&summary.text));
+    let mut summary_message = history::summary_message(&summary.text);
+    history::add_current_todos(&mut summary_message, &turn.todos);
+    compacted.push(summary_message);
     compacted.extend(kept.iter().cloned());
     Ok(Some(compacted))
+}
+
+/// Window tokens to keep free for a summary in place of the summarised
+/// part: the longest summary the summariser returns, with its note and the
+/// current todo list, by the budget's estimate, over the budget's 80 % share
+/// of the window.
+fn summary_reserve(todos: &TodoLists) -> u32 {
+    let mut largest = history::summary_message(&"s".repeat(compact::SUMMARY_CHARS));
+    history::add_current_todos(&mut largest, todos);
+    let tokens = usage::estimate_message(&largest).saturating_mul(5) / 4;
+    u32::try_from(tokens).unwrap_or(u32::MAX)
 }
 
 /// Asks the turn's provider for a summary of `messages`, giving up as soon
@@ -1049,7 +1076,7 @@ fn command_view_section(turn: &Turn) -> String {
 /// Characters of MCP tool specs a model with `context_window` tokens is
 /// offered: a fifth of the window at three characters per token.
 fn mcp_share(context_window: u32) -> usize {
-    (context_window as usize).saturating_mul(3) / 5
+    (context_window as usize).saturating_mul(budget::CHARS_PER_TOKEN) / 5
 }
 
 /// What one provider round produced. Its text has already been streamed.
