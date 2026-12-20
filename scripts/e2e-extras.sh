@@ -56,15 +56,17 @@
 #             tool message telling the model no result came back (either
 #             rejected or sent just before the command ended), and holds no
 #             got-hello.
-#   input-long the same as input with a long raw write: 40 lines (2 042
-#             bytes, last TAIL-TOKEN-40, each ending \x0d) to `sh -c 'while
-#             read x; ...'`. The card shows the whole input (16 wrapped rows,
-#             more than the 200 px it was once capped at) with its tail
-#             visible on input-0-card, and Run is clicked where it sits for
-#             the uncapped card (a capped card puts it ~50 px lower, so the
-#             click misses and the phase fails). Pass: the write ran and the
-#             mock's third request holds got-TAIL-TOKEN-40; server.log has
-#             none of the input.
+#   input-long the same as input with a long raw write within the 1 024-byte
+#             limit: 500 lines (1 013 bytes, 499 of "w\x0d", then
+#             TAIL-TOKEN-500\x0d) to `sh -c 'while read x; ...'`. The card
+#             shows the whole input (32 wrapped rows, about 500 px, far more
+#             than the 200 px it was once capped at) with its tail visible on
+#             input-0-card, and Run is clicked where it sits for the uncapped
+#             card (a capped card puts it elsewhere, so the click misses and
+#             the phase fails); input-1-after-click and the expanded block,
+#             input-2-block-expanded, are taken after Run. Pass: the write
+#             ran and the mock's third request holds got-TAIL-TOKEN-500;
+#             server.log has none of the input.
 #   cli       a prompt typed while a command runs (cli_agent_user_query):
 #             ui-extras-cli.sh runs `sh -c 'read x; echo got-$x; read y; echo
 #             got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'` in terminal mode,
@@ -282,7 +284,7 @@ run() {
                 UI_AGENT_PROMPT="paste lines into a command"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 UI_AGENT_FINAL_WAIT=3 UI_INPUT_CARD=allow
-                UI_INPUT_ALLOW="${UI_INPUT_ALLOW:-1210 470}" UI_INPUT_BLOCK_ROW=none)
+                UI_INPUT_ALLOW="${UI_INPUT_ALLOW:-1205 221}")
             ;;
         cli)
             rm -f /tmp/warp-cli-e2e.out "$base/$phase/cli-approvals.txt"

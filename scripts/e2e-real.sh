@@ -25,8 +25,13 @@
 # environment: it cannot read the environment of the server or of this script,
 # nor attach to them. A self-test checks exactly that as that user, once per
 # invocation before any model is contacted, and refuses to go on otherwise
-# (exit 4). After each conversation the terminal's process tree is checked for
-# the key variable, harness variables and the wrong user. The first key hit or
+# (exit 4); it includes a control that tracing works at all as that user
+# (its own child), so a refused attach is a real refusal. After each
+# conversation the terminal's process tree is checked for the key variable,
+# harness variables and the wrong user; once the server is stopped every
+# process left as that user is killed, and a process that survives, or a
+# server that still answers, fails the scenario. The output directory is
+# handed back to the invoking user on every exit, an aborted run included. The first key hit or
 # failed environment check stops the run (exit 3) before anything the model
 # wrote is printed. Provider "mock" (tools/mockllm, E2E_REAL_MOCK_KEY=<any>)
 # tests the harness itself without a real provider.
@@ -231,6 +236,10 @@ as_terminal_user() { sudo "${drop[@]}" "$@"; }
 base="/out/$model"
 mkdir -p "$base"
 chmod 700 "$base"
+# Scenario files are chowned back after each run; an aborted run (a leak
+# stop, a failed self-test, ctrl-c) would leave root's and $tuser's files
+# behind, so this runs on every exit too.
+trap 'sudo chown -R "$(id -u):$(id -g)" "$base" 2>/dev/null' EXIT
 server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
 
 # netcheck points DNS at loopback; give the server the provider's address.
@@ -434,6 +443,15 @@ selftest() {
             echo "selftest: ok   $tuser cannot read the environment of $what ($pid)"
         fi
     done
+    # Control for the attach check: tracing works at all for $tuser (its own
+    # child), so a refused attach below is a refusal, not a missing strace
+    # or a ptrace that never works.
+    if as_terminal_user strace -qq -e trace=none true >/dev/null 2>&1; then
+        echo "selftest: ok   $tuser can trace its own child"
+    else
+        echo "selftest: FAIL $tuser cannot trace even its own child; the attach check means nothing"
+        bad=1
+    fi
     # A refused attach exits at once with an error; one that works keeps
     # tracing until the timeout stops it (status 124).
     as_terminal_user timeout 3 strace -qq -p "$server_pid" -e trace=none >/dev/null 2>&1
@@ -472,7 +490,7 @@ run() {
     fi
     NO_COLOR=1 strace -f -qq -e trace=connect -o "$out/server-connect.log" \
         "$server_bin" --config "$config" >"$out/server.log" 2>&1 &
-    local strace_pid=$! server_pid="" ok=0
+    local strace_pid=$! server_pid="" ok=0 survived=0
     for _ in $(seq 100); do
         curl -fsS -o /dev/null http://127.0.0.1:8787/healthz 2>/dev/null && { ok=1; break; }
         kill -0 "$strace_pid" 2>/dev/null || break
@@ -482,12 +500,24 @@ run() {
     server_pid="$(pgrep -P "$strace_pid" -f warp-local-server | head -1)"
     # Stopping strace would only detach it and leave the server running, so
     # the server is stopped first and strace exits with it.
+    # Then everything left running as the terminal's user (the model's
+    # detached commands) is killed, so nothing outlives its scenario. A
+    # server that still answers is a failure: the next scenario's
+    # conversation would go to it.
     stop_server() {
         [[ -n "$server_pid" ]] && stop "$server_pid"
         stop "$strace_pid"
+        sudo pkill -KILL -u "$tuser" 2>/dev/null
+        for _ in $(seq 20); do
+            pgrep -u "$tuser" >/dev/null 2>&1 || break
+            sleep 0.1
+        done
         if curl -fsS -o /dev/null http://127.0.0.1:8787/healthz 2>/dev/null; then
             echo "e2e-real: the server still answers after it was stopped" >&2
+            survived=1
+            return 1
         fi
+        return 0
     }
     if [[ $ok != 1 || -z "$server_pid" ]]; then
         echo "e2e-real: the server did not become healthy" >&2
@@ -511,6 +541,9 @@ run() {
     local netcheck=$?
     stop_server
     sudo chown -R "$(id -u):$(id -g)" "$out" "$home"
+    local left
+    left="$(pgrep -u "$tuser" 2>/dev/null | wc -l)"
+    echo "e2e_terminal_processes_left=$left" >"$out/terminal-left"
 
     # Model steps and tools, from the server's kinds-and-counts lines.
     local steps tools ui
@@ -567,7 +600,7 @@ run() {
         echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv); stopping" >&2
         exit 3
     fi
-    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits${why:+ why=$why}"
+    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left${why:+ why=$why}"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
     if [[ $provider == mock ]]; then
         [[ -z "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
@@ -575,6 +608,8 @@ run() {
         [[ -z "$bad_conns" && -n "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
     fi
     [[ "$verdict" == FAIL ]] && failed+=("$scenario")
+    [[ $survived == 0 ]] || failed+=("$scenario(server-survived-stop)")
+    [[ "$left" == 0 ]] || failed+=("$scenario($tuser-processes-left)")
     # The next scenario's model must not find this one's files.
     rm -rf "$home"
     return 0

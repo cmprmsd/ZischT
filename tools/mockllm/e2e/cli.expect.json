@@ -73,7 +73,6 @@
       ],
       "roles": [
         "system",
-        "user",
         "user"
       ],
       "calls": [],
@@ -100,7 +99,6 @@
       ],
       "roles": [
         "system",
-        "user",
         "user",
         "assistant",
         "user"

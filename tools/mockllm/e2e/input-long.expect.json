@@ -7,10 +7,10 @@
     "agent_request .*inputs=tool_call_result:write_to_long_running_shell_command( |$)",
     "agent_finished .*reason=done .*tool_calls=-( |$)"
   ],
-  "server_log_counts": {"got-": 0, "TAIL-TOKEN": 0, "quick brown": 0},
+  "server_log_counts": {"got-": 0, "TAIL-TOKEN": 0},
   "requests": 3,
   "request": [
-    {"n": 3, "last_role": "tool", "contains": ["got-TAIL-TOKEN-40"]}
+    {"n": 3, "last_role": "tool", "contains": ["got-TAIL-TOKEN-500"]}
   ],
   "show": [3]
 }
