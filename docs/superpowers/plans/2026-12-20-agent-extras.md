@@ -267,6 +267,21 @@ Nothing is tuned before it is measured. This task runs what exists against the r
 - [ ] **Step 4: Terminal run** (`e2e-extras.sh ask`): scripted provider asks one question with two options; the UI script picks the second; pass when the next request carries that label. Then the `vague` scenario of Task 1 on `glm-5.3`: record whether the model now asks.
 - [ ] **Step 5:** All tests pass. **Commit.**
 
+### Task 5b: Approval card for input to a running command (client patch 0011)
+
+Added during execution (Task 5 review): a `write_to_long_running_shell_command` waiting for approval on the root task renders nothing in the agent view; the user must know to press Enter. The terminal draws the card only in its CLI-subagent view.
+
+**Files:**
+- Modify (in `upstream/`, branch `local`, one commit): `app/src/ai/blocklist/block/view_impl/output.rs` (the action match ending `_ => ()` near :1133) and whatever it needs from `app/src/ai/blocklist/block/cli.rs` (`render_blocked_action` :1321-1345, `render_write_to_pty_input` :1982)
+- Create: `patches/0011-*.patch` via `scripts/export-patches.sh` (also copied under `packaging/warp-local/` as the earlier patches are)
+- Modify: `scripts/e2e-extras.sh` (`input` phase), this plan (findings)
+
+**Interfaces:**
+- Produces: while a write waits for approval on the root task, the agent view shows a card with the input to be sent (control bytes shown visibly, as the CLI view does), and Allow / Reject controls that dispatch the same actions as Enter / Ctrl-C do today. No change to behaviour when the write is auto-approved by the profile, and none to the CLI-subagent view.
+- [ ] **Step 1:** Read the two renderers; implement the root-task arm by reusing the CLI view's rendering, not copying it where a shared function is possible. The patch must compile with `skip_login` and without it.
+- [ ] **Step 2:** Build the terminal (`scripts/build-warp.sh skip_login`, one heavy process), run `e2e-extras.sh input`: the screenshot taken while the write waits shows the card with `hello`; clicking Allow runs the write (`got-hello`); a second run clicking Reject sends nothing and the model is told the write was rejected. Also try, once, a prompt typed while the command runs (`cli_agent_user_query`, tools U2) and record what the terminal does with the answer.
+- [ ] **Step 3:** Every other `e2e-extras.sh` phase and `e2e-openai.sh core` still pass with the new terminal; idle netcheck 0/0. Export the patch series; **commit** (upstream commit on `local`, then the repo commit with the patch file).
+
 ### Task 8: Usage and compaction
 
 **Files:**
