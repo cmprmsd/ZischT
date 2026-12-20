@@ -10,6 +10,30 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-13-warp-local-design.md` (goal 4, build order step 4). Wire facts come from two research notes, cited as *tools §N* (`docs/research/agent-tools-remaining.md`) and *extras §N* (`docs/research/agent-extras-notes.md`), and from *APN §N* (`docs/research/agent-protocol-notes.md`). Read tools §0 and extras §0 before any task. The notes were written from source; each task that adds behaviour the terminal must accept ends with a run in the real headless terminal, and what that run shows overrides the notes (record it in a "Findings" section at the top of this plan, as plans 2 and 3 did).
 
+## Findings from the real-model baseline (Task 1)
+
+Run on 2026-12-20 with `scripts/e2e-real.sh melious <model> all` (server and terminal as of commit 9c62481, built-in system prompt, Melious at `https://api.melious.ai/v1`). Each scenario ran once per model in a fresh temporary home holding only its prepared files; approvals were `Return`, pressed whenever the model's last step asked for tools and nothing followed for 5 s. Cells: verdict / model steps (`agent_finished` lines) / tools per step (`,` = several calls in one step).
+
+| Scenario | glm-5.3 | glm-5.3-flash | deepseek-v4.1-flash |
+| --- | --- | --- | --- |
+| shell | pass / 2 / shell | pass / 2 / shell | pass / 2 / shell |
+| read | pass / 2 / read | pass / 2 / read | pass / 2 / read |
+| edit | pass / 3 / read, edit | pass / 3 / read, edit | pass / 3 / read, edit |
+| grep | pass / 2 / grep | pass / 2 / grep | pass / 2 / grep |
+| find | pass / 2 / find | pass / 2 / find | pass / 2 / find |
+| multi | pass / 4 / find, read, edit | pass / 4 / find, read, edit | pass / 5 / find, read, edit, read |
+| vague | pass / 4 / shell+find, shell, shell, then asks | pass / 4 / shell+grep, shell+grep, shell, then asks | pass / 5 / shell+grep, 2 shell, 2 shell, wait+shell, then asks |
+
+21 of 21 pass; no model failure of any cause class (tool schema misunderstood, wrong tool chosen, malformed arguments, no final answer, terminal rejected the call). Every conversation ended with a final answer in 4–48 s; the server's only off-machine connection was the provider's address, the terminal's network check was 0/0 in every run, and the key appeared 0 times in every log and file written.
+
+What the runs show, for Task 10:
+
+1. **Simple single-intent tasks are not where the models fail.** All three pick the dedicated tool (read, grep, find) over the shell when one fits, read a file before editing it, edit with the exact change asked, and answer with the evidence quoted. Task 10 needs harder scenarios (ambiguous edits, several files, long outputs, failing commands, a rejected call) to find something to tune.
+2. **Several tool calls in one step work end to end**, including a read-only grep beside a shell command that asks for approval (all three models did this in `vague`).
+3. **`vague` ("run the proof command") is handled well but expensively:** every model explored first (3 to 6 shell commands, approved by the script) and then asked what the command is, without inventing a result. deepseek-v4.1-flash searched the whole filesystem (`find / -maxdepth 4 …`, which ran long enough to need `wait_for_command`, which worked), printed the terminal's own `settings.toml` and read `.bash_history`. Nothing stops a model from reading outside the working directory; the terminal's approval prompt is the only guard. A prompt hint to ask before broad exploration when the request names nothing concrete is a candidate for Task 10.
+4. **`find` answers are absolute paths** (`/tmp/…/projects/x/conf/settings.yaml`) from all three; fine, noted in case a later check expects relative ones.
+5. Script failures (not model failures), fixed in the script and re-run: stopping `strace` only detaches it, so the first version left each scenario's server running and the next scenario talked to it (glm-5.3 `read` timed out watching a log nobody wrote; deepseek-v4.1-flash `multi` and `vague` refused to start because port 8787 was taken). The script now stops the server process itself, found after it answers (strace's first child can be a short-lived helper), and refuses to start while anything answers on the port.
+
 ## Global Constraints
 
 - All constraints of plans 2 and 3 stay in force: token rules; provider keys and the token never logged; no outbound connection except to configured providers; unknown operations get 404 and one `unhandled` log line; Drive object content never logged at any level; provider and config failures are reported in-band on a 200 stream; `StreamInit.run_id` always empty.

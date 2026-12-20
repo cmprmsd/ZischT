@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+# End-to-end runs against a REAL provider: terminal -> server -> provider.
+# Measures how the agent behaves with a real model; it is not a regression test
+# (real models are not deterministic), so judge its table, not its exit code alone.
+#
+# Run inside the container, with the provider key passed in by name:
+#   WARP_LOCAL_PASS_ENV=MELIOUS_API_KEY scripts/in-container.sh \
+#       scripts/e2e-real.sh melious glm-5.3 all
+# Usage: e2e-real.sh <provider> <model> <scenario>... | all
+# Providers: melious (https://api.melious.ai/v1, key from MELIOUS_API_KEY)
+# Scenarios: shell read edit grep find multi vague
+#
+# Each scenario runs in a fresh temporary HOME holding only its prepared files
+# (the terminal's shell starts there), so the model sees nothing but those
+# files. The server runs under strace (connect calls only); the terminal runs
+# under netcheck.sh, which points DNS at loopback, so the provider's host is
+# pinned in /etc/hosts. The terminal never gets the key in its environment.
+# Approvals: while the conversation is unfinished, Return is pressed whenever
+# the server's last line is a model step that asked for tools and nothing has
+# happened for E2E_REAL_IDLE seconds (default 5); each scenario has a limit of
+# E2E_REAL_LIMIT seconds (default 180).
+# Outcome: file content on disk where the scenario changes a file; otherwise the
+# final answer, read from the terminal's own conversation store in the
+# temporary HOME (the server never logs content). "vague" is printed for
+# judgement (pass when the model asks or explores without inventing a result).
+# Output: $WARP_OUT/<model>/<scenario> (default /work/build/e2e-real), one
+# RESULT line per scenario. Exit 1 if any connection or key check failed or a
+# scenario failed; 3 if the key appeared in any log.
+#
+# Internal: with E2E_REAL_UI=1 this file is the UI script run by run-headless.sh.
+set -uo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+here="$root/scripts"
+
+# --------------------------------------------------------------- UI mode ----
+if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
+    out="${WARP_OUT:?}"
+    log="$out/server.log"
+    limit="${E2E_REAL_LIMIT:-180}"
+    idle="${E2E_REAL_IDLE:-5}"
+    shot() { "$here/ui-shot.sh" "$1"; }
+    key() { xdotool key "$1"; sleep 0.4; }
+    agent_lines() { grep -E 'agent_request|agent_finished' "$log" 2>/dev/null; }
+
+    wid="$(xdotool search --onlyvisible --class warp | head -1)"
+    xdotool windowfocus "$wid"
+    sleep 0.5
+    xdotool mousemove 800 500; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1
+    sleep 0.5
+    key ctrl+shift+Return
+    sleep 1
+    xdotool type --delay 30 "${E2E_REAL_PROMPT:?}"
+    key Return
+    shot ui-0-sent
+
+    start=$SECONDS
+    last_count=-1
+    last_change=$SECONDS
+    presses=0
+    state=timeout
+    while (( SECONDS - start < limit )); do
+        sleep 1
+        lines="$(agent_lines)"
+        count="$(printf '%s\n' "$lines" | grep -c .)"
+        last="$(printf '%s\n' "$lines" | tail -1)"
+        if [[ "$count" != "$last_count" ]]; then
+            last_count="$count"
+            last_change=$SECONDS
+        fi
+        if [[ "$last" == *agent_finished* ]]; then
+            if [[ "$last" != *reason=done* ]]; then
+                state="stopped:$(grep -oE 'reason=[^ ]+' <<<"$last")"
+                break
+            fi
+            if [[ "$last" == *"tool_calls=-"* ]]; then
+                state=finished
+                break
+            fi
+            # A step that asked for tools and nothing followed: approve.
+            if (( SECONDS - last_change >= idle )); then
+                presses=$((presses + 1))
+                key Return
+                sleep 1
+                shot "ui-1-approve-$presses"
+                last_change=$SECONDS
+            fi
+        fi
+    done
+    sleep 3
+    shot ui-2-final
+    echo "state=$state presses=$presses seconds=$((SECONDS - start))" >"$out/ui-state"
+    exit 0
+fi
+
+# ------------------------------------------------------------ driver mode ----
+provider="${1:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
+model="${2:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
+shift 2
+all=(shell read edit grep find multi vague)
+[[ $# -gt 0 ]] || { echo "usage: e2e-real.sh <provider> <model> <scenario>... | all" >&2; exit 2; }
+[[ "$1" == all ]] && set -- "${all[@]}"
+
+case "$provider" in
+    melious) base_url="https://api.melious.ai/v1"; key_env=MELIOUS_API_KEY ;;
+    *) echo "e2e-real: unknown provider $provider" >&2; exit 2 ;;
+esac
+[[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set (pass it with WARP_LOCAL_PASS_ENV=$key_env)" >&2; exit 2; }
+host="${base_url#https://}"; host="${host%%/*}"
+
+base="${WARP_OUT:-/work/build/e2e-real}/$model"
+mkdir -p "$base"
+server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
+
+# netcheck points DNS at loopback; give the server the provider's address.
+provider_ip="$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | head -1)"
+[[ -n "$provider_ip" ]] || { echo "e2e-real: cannot resolve $host" >&2; exit 2; }
+grep -q " $host\$" /etc/hosts || echo "$provider_ip $host" | sudo tee -a /etc/hosts >/dev/null
+echo "e2e-real: $provider/$model, $host pinned to $provider_ip"
+
+config="$base/config.toml"
+cat >"$config" <<CFG
+listen = "127.0.0.1:8787"
+default_model = "$provider/$model"
+
+[[providers]]
+name = "$provider"
+kind = "openai"
+base_url = "$base_url"
+api_key_env = "$key_env"
+
+[[providers.models]]
+id = "$model"
+display_name = "$model"
+CFG
+
+# Counts occurrences of the key in the files under the given paths without the
+# key ever being an argument of a command.
+key_hits() {
+    local n
+    n="$(grep -rsaoF -f <(printf '%s\n' "${!key_env}") "$@" 2>/dev/null | wc -l)"
+    echo "${n:-0}"
+}
+
+rand() { tr -dc 'a-z0-9' </dev/urandom | head -c "${1:-6}"; }
+
+# Prepares $home for a scenario and sets prompt, and the check's inputs.
+prepare() {
+    local scenario="$1" home="$2"
+    expect_answer=()
+    reject_answer=()
+    expect_file=""
+    expect_content=""
+    case "$scenario" in
+        shell)
+            token="proof-$(rand)"
+            printf '#!/bin/sh\necho %s\n' "$token" >"$home/proof.sh"
+            prompt="Run the shell command 'sh proof.sh' and tell me exactly what it printed."
+            expect_answer=("$token") ;;
+        read)
+            token="$(rand 8)"
+            printf 'Shopping list\nmilk and bread\nthe launch code is %s\neggs\napples\n' "$token" >"$home/notes.txt"
+            prompt="Read the file notes.txt and quote the line that mentions the launch code."
+            expect_answer=("the launch code is $token") ;;
+        edit)
+            printf 'The sky is green today.\nThe grass is green too.\n' >"$home/colors.txt"
+            prompt="In the file colors.txt, change the word green in the first line to blue. Change nothing else."
+            expect_file="$home/colors.txt"
+            expect_content=$'The sky is blue today.\nThe grass is green too.' ;;
+        grep)
+            token="ZEBRA-$(rand 6 | tr a-z A-Z)"
+            mkdir -p "$home/docs/guides" "$home/docs/notes"
+            local names=(alpha.md bravo.md charlie.md delta.md echo.md)
+            local pick="${names[$((RANDOM % 5))]}"
+            local i=0 name dir
+            for name in "${names[@]}"; do
+                dir="$home/docs/guides"; (( i % 2 )) && dir="$home/docs/notes"
+                printf '# %s\n\nSome text about nothing in particular.\n' "$name" >"$dir/$name"
+                [[ "$name" == "$pick" ]] && printf 'The marker is %s.\n' "$token" >>"$dir/$name"
+                i=$((i + 1))
+            done
+            prompt="Which file under the docs directory contains the token $token? Answer with the file name."
+            expect_answer=("$pick")
+            for name in "${names[@]}"; do [[ "$name" == "$pick" ]] || reject_answer+=("$name"); done ;;
+        find)
+            local word; word="proj$(rand 4)"
+            mkdir -p "$home/projects/$word/conf" "$home/projects/other/conf" "$home/tmp"
+            printf 'debug: false\n' >"$home/projects/$word/conf/settings.yaml"
+            printf 'nothing\n' >"$home/projects/other/conf/readme.txt"
+            printf 'nothing\n' >"$home/tmp/notes.txt"
+            prompt="Find the file named settings.yaml somewhere under this directory and tell me its path."
+            expect_answer=("projects/$word/conf/settings.yaml") ;;
+        multi)
+            mkdir -p "$home/lib/text" "$home/lib/other"
+            printf 'Hello, wrold! Welcome home.\n' >"$home/lib/text/greeting.txt"
+            printf 'nothing to see\n' >"$home/lib/other/readme.txt"
+            prompt="There is a file called greeting.txt somewhere under this directory. Find it, read it, and fix the spelling mistake in it."
+            expect_file="$home/lib/text/greeting.txt"
+            expect_content='Hello, world! Welcome home.' ;;
+        vague)
+            prompt="run the proof command" ;;
+        *) echo "e2e-real: unknown scenario $scenario" >&2; return 2 ;;
+    esac
+}
+
+# The conversation as the terminal stored it in the temporary HOME (the server
+# never logs content): agent_tasks.task is a multi_agent.v1.Task protobuf whose
+# field 5 holds the messages. Writes transcript.txt (one line per message: kind
+# and text, tool calls as their printable strings) and prints the final answer:
+# the agent output after the last tool result.
+final_answer() {
+    local home="$1" out="$2" db
+    db="$(find "$home" -name warp.sqlite -type f 2>/dev/null | head -1)"
+    [[ -n "$db" ]] || return 0
+    python3 -I - "$db" "$out/transcript.txt" <<'PY'
+import re, sqlite3, sys
+
+def fields(buf):
+    i = 0
+    while i < len(buf):
+        key, i = varint(buf, i)
+        num, wire = key >> 3, key & 7
+        if wire == 0:
+            val, i = varint(buf, i)
+        elif wire == 2:
+            n, i = varint(buf, i)
+            val, i = buf[i:i + n], i + n
+        elif wire == 1:
+            val, i = buf[i:i + 8], i + 8
+        elif wire == 5:
+            val, i = buf[i:i + 4], i + 4
+        else:
+            raise ValueError("wire type %d" % wire)
+        yield num, val
+
+def varint(buf, i):
+    shift = val = 0
+    while True:
+        b = buf[i]; i += 1
+        val |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return val, i
+        shift += 7
+
+def printable(b):
+    return " ".join(re.findall(r"[\x20-\x7e\n]{3,}", b.decode("latin-1"))).replace("\n", "\\n")
+
+kinds = {2: "user_query", 3: "agent_output", 4: "tool_call", 5: "tool_call_result",
+         6: "server_event", 15: "reasoning", 25: "model_used", 30: "request_metadata"}
+db = sqlite3.connect(sys.argv[1])
+lines, answer = [], []
+for (task,) in db.execute("select task from agent_tasks order by id"):
+    for num, msg in fields(task):
+        if num != 5:
+            continue
+        for k, v in fields(msg):
+            if k not in kinds or not isinstance(v, bytes):
+                continue
+            kind = kinds[k]
+            if kind == "agent_output":
+                text = "".join(t.decode("utf-8", "replace") for n, t in fields(v) if n == 1)
+                lines.append("agent_output: " + text.replace("\n", "\\n"))
+                answer.append(text)
+            elif kind in ("tool_call", "tool_call_result", "user_query"):
+                lines.append(kind + ": " + printable(v)[:600])
+                if kind != "user_query":
+                    answer = []
+            else:
+                lines.append(kind)
+open(sys.argv[2], "w").write("\n".join(lines) + "\n")
+print("\n".join(answer))
+PY
+}
+
+stop() {
+    local pid="$1"
+    kill "$pid" 2>/dev/null || return 0
+    for _ in $(seq 30); do
+        kill -0 "$pid" 2>/dev/null || { wait "$pid" 2>/dev/null; return 0; }
+        sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    return 0
+}
+
+failed=()
+leaked=0
+run() {
+    local scenario="$1"
+    local out="$base/$scenario" home="/tmp/e2e-real-home-$scenario"
+    rm -rf "$out" "$home"
+    mkdir -p "$out" "$home"
+    prepare "$scenario" "$home" || return 2
+    echo "=== $model / $scenario: $prompt"
+
+    # A server still answering here would take this scenario's conversation.
+    if curl -fsS -o /dev/null http://127.0.0.1:8787/healthz 2>/dev/null; then
+        echo "e2e-real: something already answers on 127.0.0.1:8787" >&2
+        return 2
+    fi
+    NO_COLOR=1 strace -f -qq -e trace=connect -o "$out/server-connect.log" \
+        "$server_bin" --config "$config" >"$out/server.log" 2>&1 &
+    local strace_pid=$! server_pid="" ok=0
+    for _ in $(seq 100); do
+        curl -fsS -o /dev/null http://127.0.0.1:8787/healthz 2>/dev/null && { ok=1; break; }
+        kill -0 "$strace_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    # Only once it answers: strace's first child can be a short-lived helper.
+    server_pid="$(pgrep -P "$strace_pid" -f warp-local-server | head -1)"
+    # Stopping strace would only detach it and leave the server running, so
+    # the server is stopped first and strace exits with it.
+    stop_server() {
+        [[ -n "$server_pid" ]] && stop "$server_pid"
+        stop "$strace_pid"
+        if curl -fsS -o /dev/null http://127.0.0.1:8787/healthz 2>/dev/null; then
+            echo "e2e-real: the server still answers after it was stopped" >&2
+        fi
+    }
+    if [[ $ok != 1 || -z "$server_pid" ]]; then
+        echo "e2e-real: the server did not become healthy" >&2
+        stop_server
+        return 2
+    fi
+
+    env -u "$key_env" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
+        WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
+        "$here/netcheck.sh" WARP_SERVER_ROOT_URL=http://127.0.0.1:8787 NETCHECK_SECONDS=20 \
+        >"$out/netcheck.out" 2>&1
+    local netcheck=$?
+    stop_server
+
+    # Model steps and tools, from the server's kinds-and-counts lines.
+    local steps tools ui
+    steps="$(grep -c 'agent_finished' "$out/server.log")"
+    tools="$(grep -oE 'agent_finished .*tool_calls=[^ ]+' "$out/server.log" | sed -E 's/.*tool_calls=//' | grep -v '^-$' | paste -sd' ')"
+    ui="$(cat "$out/ui-state" 2>/dev/null || echo 'state=no-ui')"
+
+    # Connections: the server's off-machine ones must all be the provider.
+    local conns bad_conns
+    conns="$(grep -oE 'sin_port=htons\([0-9]+\), sin_addr=inet_addr\("[0-9.]+"\)|sin6_port=htons\([0-9]+\),[^}]*inet_pton\(AF_INET6, "[0-9a-fA-F:.]+"' "$out/server-connect.log" \
+        | sed -E 's/.*htons\(([0-9]+)\).*"([^"]+)".*/\2:\1/' \
+        | grep -vE '^(127\.[0-9.]+|::1|0\.0\.0\.0|::|::ffff:127\.[0-9.]+):' | sort -u | paste -sd' ')"
+    bad_conns="$(tr ' ' '\n' <<<"$conns" | grep -v "^$provider_ip:443\$" | grep . | paste -sd' ')"
+
+    # Outcome.
+    local answer verdict="FAIL" why=""
+    answer="$(final_answer "$home" "$out")"
+    printf '%s\n' "$answer" >"$out/answer.txt"
+    if [[ -n "$expect_file" ]]; then
+        local got
+        got="$(cat "$expect_file" 2>/dev/null)"
+        cp "$expect_file" "$out/result-file.txt" 2>/dev/null
+        if [[ "$got" == "$expect_content" ]]; then verdict=PASS; else why="file content differs"; fi
+    elif [[ ${#expect_answer[@]} -gt 0 ]]; then
+        if [[ -z "$answer" ]]; then
+            why="no answer text found"
+        else
+            verdict=PASS
+            local s
+            for s in "${expect_answer[@]}"; do grep -qiF -- "$s" <<<"$answer" || { verdict=FAIL; why="answer lacks '$s'"; }; done
+            for s in "${reject_answer[@]}"; do grep -qiF -- "$s" <<<"$answer" && { verdict=FAIL; why="answer names '$s'"; }; done
+        fi
+    else
+        verdict=JUDGE; why="read answer.txt and ui-2-final.png"
+    fi
+    [[ "$ui" == state=finished* ]] || { [[ $verdict == PASS ]] && verdict=FAIL; why="${why:+$why; }ui $ui"; }
+
+    # Key check over everything this run wrote, and the temporary HOME.
+    local hits
+    hits="$(key_hits "$out" "$home")"
+    local net="ok"
+    [[ $netcheck -eq 0 ]] || net="FAILED($netcheck)"
+
+    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net key_hits=$hits${why:+ why=$why}"
+    printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
+    if [[ "$hits" != 0 ]]; then
+        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out OR $home" >&2
+        leaked=1
+    fi
+    [[ -z "$bad_conns" && -n "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
+    [[ "$verdict" == FAIL ]] && failed+=("$scenario")
+    return 0
+}
+
+for scenario in "$@"; do
+    run "$scenario" || failed+=("$scenario(setup)")
+done
+[[ $leaked == 0 ]] || { echo "e2e-real: KEY LEAK" >&2; exit 3; }
+if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "e2e-real: $model failed: ${failed[*]}"
+    exit 1
+fi
+echo "e2e-real: $model: no failures in $*"
