@@ -1,0 +1,16 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query .*rules=1$",
+    "agent_finished .*reason=done"
+  ],
+  "server_log_counts": {"RULE-TOKEN": 0, "rules_unavailable": 0},
+  "requests": 1,
+  "request": [
+    {"n": 1, "last_role": "user",
+     "contains": ["say hello"],
+     "excludes": ["RULE-TOKEN-7"],
+     "system_contains": ["## Rules from Warp Drive", "### Rule: e2e-rule"],
+     "system_matches": ["### Rule: e2e-rule\\n\\n```\\nAlways end answers with RULE-TOKEN-7\\n```"]}
+  ],
+  "show": [1]
+}

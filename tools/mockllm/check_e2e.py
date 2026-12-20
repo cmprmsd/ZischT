@@ -12,8 +12,11 @@ The expectations file is a JSON object; every key is optional:
   "request":           list of checks on one logged mock request:
                        {"n": 2, "model": "beta", "last_role": "tool",
                         "contains": [text...], "excludes": [text...],
-                        "matches": [regex...], "contains_file": [path...]},
-                       applied to last_content; contains_file means the
+                        "matches": [regex...], "contains_file": [path...],
+                        "system_contains": [text...],
+                        "system_matches": [regex...]},
+                       applied to last_content (system_*: to the request's
+                       system message); contains_file means the
                        file's content (without its final newline) as read
                        here, numbered as read_files renders it
   "files":             list of {"path": ..., "content": ...}: the file exists
@@ -108,6 +111,12 @@ def main():
                 continue
             numbered = "\n".join(f"{i}|{line}" for i, line in enumerate(lines, 1))
             check(numbered in content, f"request {number} last message holds {path} as numbered lines")
+        system = request.get("system_content") or ""
+        for text in spec.get("system_contains", []):
+            check(text in system, f"request {number} system message contains {text!r}")
+        for pattern in spec.get("system_matches", []):
+            check(re.search(pattern, system) is not None,
+                  f"request {number} system message matches {pattern!r}")
         for pattern in spec.get("matches", []):
             check(re.search(pattern, content) is not None,
                   f"request {number} last message matches {pattern!r}")

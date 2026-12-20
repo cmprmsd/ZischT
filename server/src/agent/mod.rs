@@ -6,6 +6,7 @@ pub mod budget;
 pub mod context;
 pub mod events;
 pub mod history;
+pub mod rules;
 pub mod tools;
 
 use std::convert::Infallible;
@@ -22,6 +23,7 @@ use warp_multi_agent_api::message::{self, AgentOutput, ToolCall};
 use warp_multi_agent_api::{Message, Request, ResponseEvent, ToolType};
 
 use crate::config::{Config, ModelConfig, ProviderConfig};
+use crate::drive::DriveStore;
 use crate::http::{log_field, AppState};
 use crate::provider::{
     ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
@@ -47,6 +49,7 @@ pub async fn multi_agent(State(state): State<AppState>, body: Bytes) -> Response
     tokio::spawn(run_turn(
         Arc::clone(&state.config),
         Arc::clone(&state.providers),
+        state.drive.clone(),
         request,
         sender,
     ));
@@ -205,6 +208,7 @@ impl Output {
 async fn run_turn(
     config: Arc<Config>,
     providers: Arc<Providers>,
+    drive: DriveStore,
     request: Request,
     sender: mpsc::Sender<Bytes>,
 ) {
@@ -213,12 +217,18 @@ async fn run_turn(
         .1
         .vision;
     let mut turn = history::read_request(&request, &mut UuidIds, vision);
+    // Read on every request, so a rule edited in Drive applies to the next one.
+    let rules = if rules_enabled(&request) {
+        Some(rules::load(&drive).await)
+    } else {
+        None
+    };
     let tasks = request
         .task_context
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={}",
+        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={} rules={}",
         log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
             "-".to_owned()
@@ -228,8 +238,12 @@ async fn run_turn(
         history::input_summary(&request),
         attached_summary(&turn.echoes),
         tasks.len(),
-        tasks.iter().map(|task| task.messages.len()).sum::<usize>()
+        tasks.iter().map(|task| task.messages.len()).sum::<usize>(),
+        rules
+            .as_ref()
+            .map_or_else(|| "off".to_owned(), |rules| rules.len().to_string())
     );
+    let rules = rules.unwrap_or_default();
     let echoes = std::mem::take(&mut turn.echoes);
     let title = title(&echoes);
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
@@ -265,7 +279,7 @@ async fn run_turn(
                 .send(events::add_messages(&output.task_id, echoes))
                 .await?;
         }
-        let outcome = respond(&config, &providers, &turn, &mut output).await?;
+        let outcome = respond(&config, &providers, &turn, &rules, &mut output).await?;
         if turn.is_first {
             if let Some(title) = title {
                 output
@@ -290,6 +304,17 @@ async fn run_turn(
     }
     .await;
     output.log_finished(result.unwrap_or("cancelled"));
+}
+
+/// Whether the request asks for the user's Drive rules. A request without
+/// settings does not: `rules_enabled` is a proto3 bool, false when absent,
+/// and the terminal always sends settings with it set from its own setting
+/// (default true).
+fn rules_enabled(request: &Request) -> bool {
+    request
+        .settings
+        .as_ref()
+        .is_some_and(|settings| settings.rules_enabled)
 }
 
 /// What the new user queries carry besides their text, for the log: kinds
@@ -361,6 +386,7 @@ async fn respond(
     config: &Config,
     providers: &Providers,
     turn: &Turn,
+    rules: &[rules::Rule],
     output: &mut Output,
 ) -> Result<Result<(), Failure>, Closed> {
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
@@ -386,7 +412,11 @@ async fn respond(
     let mut messages = Vec::with_capacity(turn.history.len() + 1);
     messages.push(ChatMessage {
         role: Role::System,
-        content: context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref()),
+        content: context::system_message(
+            config.prompts_dir.as_deref(),
+            turn.context.as_ref(),
+            rules,
+        ),
         tool_calls: Vec::new(),
         tool_call_id: None,
         images: Vec::new(),

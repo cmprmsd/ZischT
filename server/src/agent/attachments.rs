@@ -414,7 +414,7 @@ fn drive_object(object: &DriveObject) -> String {
 
 /// The name and content of a `JsonAIFact` payload
 /// (`{"memory":{"name":..,"content":..}}`).
-fn rule(payload: &str) -> Option<(String, String)> {
+pub(crate) fn rule(payload: &str) -> Option<(String, String)> {
     let value: serde_json::Value = serde_json::from_str(payload).ok()?;
     let memory = value.get("memory")?;
     let content = memory.get("content")?.as_str()?.to_owned();
@@ -428,7 +428,7 @@ fn rule(payload: &str) -> Option<(String, String)> {
 
 /// `text` between two fence lines of backticks, one longer than the longest
 /// run of backticks in `text` (at least three), so `text` cannot close it.
-fn fenced(text: &str) -> String {
+pub(crate) fn fenced(text: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for c in text.chars() {
@@ -440,7 +440,7 @@ fn fenced(text: &str) -> String {
 }
 
 /// A one-line field: cut to `LINE_CHARS`, line breaks replaced by spaces.
-fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     cut(text, LINE_CHARS).replace(['\r', '\n'], " ")
 }
 

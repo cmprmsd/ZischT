@@ -214,6 +214,30 @@ impl DriveStore {
         .await
     }
 
+    /// The live objects of `format`: neither trashed nor inside a trashed or
+    /// missing folder, oldest revision first.
+    pub async fn live_objects_of_format(&self, format: &str) -> Result<Vec<StoredObject>, DriveError> {
+        let format = format.to_owned();
+        self.run(move |conn, _| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM objects WHERE format = ?1 AND trashed_ts IS NULL ORDER BY revision, uid"
+            ))?;
+            let objects = stmt.query_map([&format], row_to_object)?.collect::<Result<Vec<_>, _>>()?;
+            let mut live = Vec::with_capacity(objects.len());
+            for object in objects {
+                let visible = match &object.parent {
+                    None => true,
+                    Some(folder) => visible_folder(conn, folder)?,
+                };
+                if visible {
+                    live.push(object);
+                }
+            }
+            Ok(live)
+        })
+        .await
+    }
+
     /// Replaces title and data. A set `expected` that differs from the stored revision is
     /// rejected, unless title and data equal the stored ones: then the stored object is
     /// returned as updated, unchanged and with no change to publish.

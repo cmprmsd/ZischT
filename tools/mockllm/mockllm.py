@@ -19,7 +19,8 @@ follows, a tool call left unanswered, two assistant messages in a row, or a
 conversation that ends with an assistant message.
 
 Each request is appended to the log as one JSON line: its number, model,
-message roles, offered tool names, and the last message's role and content;
+message roles, offered tool names, the first message's content when it is a
+system message, and the last message's role and content;
 a rejected request also has "rejected" with the reason.
 """
 import argparse
@@ -121,6 +122,8 @@ def log_entry(number, body):
         "model": body.get("model"),
         "roles": [message.get("role") for message in messages],
         "tools": [tool.get("function", {}).get("name") for tool in body.get("tools") or []],
+        "system_content": messages[0].get("content")
+        if messages and messages[0].get("role") == "system" else None,
         "last_role": last.get("role"),
         "last_content": last.get("content"),
     }

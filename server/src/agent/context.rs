@@ -1,9 +1,12 @@
-//! The system message: the prompt followed by the user's environment.
+//! The system message: the prompt, the user's environment, then the user's
+//! Warp Drive rules.
 
 use std::fmt::Write as _;
 use std::path::Path;
 
 use warp_multi_agent_api::InputContext;
+
+use super::rules::{self, Rule};
 
 /// The built-in prompt, used when the prompts directory has no `system.md`.
 pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/system.md");
@@ -11,13 +14,24 @@ pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/system.md");
 /// The file in the prompts directory that replaces the built-in prompt.
 const PROMPT_FILE: &str = "system.md";
 
-/// The system message: the prompt file followed by an "Environment" section.
-pub fn system_message(prompts_dir: Option<&Path>, context: Option<&InputContext>) -> String {
+/// The system message: the prompt file, an "Environment" section (ending
+/// with the rule files the request carries), then the Drive `rules` (newest
+/// first), bounded by [`rules::RULES_CHARS`].
+pub fn system_message(
+    prompts_dir: Option<&Path>,
+    context: Option<&InputContext>,
+    rules: &[Rule],
+) -> String {
     let mut message = prompt(prompts_dir).trim_end().to_owned();
     message.push('\n');
     if let Some(environment) = context.and_then(environment) {
         message.push_str("\n## Environment\n\n");
         message.push_str(&environment);
+    }
+    if let Some(section) = rules::section(rules) {
+        message.push('\n');
+        message.push_str(&section);
+        message.push('\n');
     }
     message
 }
