@@ -322,6 +322,20 @@ Added during execution (Task 5b finding 4): with `cli_agent_user_query` answered
 - [ ] **Step 5 (gate):** if after two attempts at the event shape the terminal still does not display the sub-task's answer, stop: revert to a server answer that is visible and honest (find by experiment which in-band shape the terminal shows for this input, e.g. `finished` with an error text saying prompts typed while a command runs are not supported yet), record the evidence, and report DONE_WITH_CONCERNS.
 - [ ] **Step 6:** All tests and every other `e2e-extras.sh` phase pass. **Commit.**
 
+### Task 5d: "Always allow" starts unticked (client patch 0012)
+
+Added during execution (Task 5c review): the CLI view's write card pre-ticks "Always allow" (`app/src/ai/blocklist/block/cli.rs:325-331`), and the first decision on it, even a reject (`maybe_update_speedbump`, `:620-645`, called from `:505-515` and `:571-593`), persists `write_to_pty = AlwaysAllow` in the active execution profile (`permissions.rs:1145-1161`) for every conversation; afterwards no write asks, on the root task either.
+
+**Files:**
+- Modify (in `upstream/`, branch `local`, one new commit): `app/src/ai/blocklist/block/cli.rs`
+- Create: `patches/0012-*.patch` (and the copy under `packaging/warp-local/`); modify `scripts/e2e-extras.sh` (`cli` phase), this plan (findings)
+
+**Interfaces:**
+- Produces: the checkbox starts unticked; rejecting or taking over never sets always-allow; allowing with the box unticked leaves the profile at its current setting and the box is offered again next time; ticking it and allowing behaves as upstream. The profile setting itself and the settings UI are untouched.
+- [ ] **Step 1:** Implement; build (`scripts/build-warp.sh skip_login`).
+- [ ] **Step 2:** `e2e-extras.sh cli`: the screenshot of the write card shows the box unticked; after Allow, a second write in the same run asks again (card shown) and the terminal's settings file holds no always-allow for writes; a run that rejects the first write, then gets a second write, is asked again.
+- [ ] **Step 3:** Every `e2e-extras.sh` phase and `e2e-openai.sh core` pass; idle netcheck 0/0; export patches; the 12 patches apply to the pin. **Commit** (upstream, then repo; `pkgrel` 4).
+
 ### Task 8: Usage and compaction
 
 **Files:**
