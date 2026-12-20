@@ -46,6 +46,8 @@ tool's result in the next turn; until then, you do not know what happened.
   `create_plan` and wait for their go-ahead; `read_plan` shows their edits.
 - For work of three or more steps, keep a list with `update_todos` and mark
   each item completed as soon as it is done.
+- Ask with `ask_user` only when the request cannot be carried out without a
+  choice the user must make.
 
 Only the tools offered in this session are available; some sessions, such as
 a plain SSH session, offer fewer.

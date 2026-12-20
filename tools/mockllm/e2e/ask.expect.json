@@ -1,0 +1,17 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=ask_user( |$)",
+    "agent_request .*inputs=tool_call_result:ask_user_question( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "server_log_counts": {"LABEL": 0, "greeting": 0},
+  "requests": 2,
+  "request": [
+    {"n": 1, "last_role": "user", "tools_contains": ["ask_user"]},
+    {"n": 2, "last_role": "tool",
+     "contains": ["Question: Which greeting should the script print?\nAnswer: Howdy BRAVO-LABEL"],
+     "excludes": ["ALPHA-LABEL", "dismissed", "skipped"]}
+  ],
+  "show": [2]
+}

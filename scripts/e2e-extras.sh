@@ -62,13 +62,33 @@
 #             with the plan's ai_document_id in a folder, holding the plan
 #             text (stored as markdown, so its dashes are escaped). The plan
 #             pane and the todo list are checked on the screenshots.
+#   ask       ui-extras-ask.sh asks "help me choose" (nothing asks for
+#             approval): the mock calls ask_user with one question and two
+#             options; the card's number shortcut 2 picks the second option,
+#             which submits the single-select question. Pass: the server logged
+#             the two turns by kind (ask_user, then an ask_user_question result
+#             and the final answer) and no question or label text; the mock
+#             was offered ask_user, and its second request ends with a tool
+#             message naming the question and the second option's label only.
+#   ask-skip  the same, but the card's "Skip all" button is clicked: the
+#             terminal answers at once with every question skipped. Pass: the
+#             second request's tool message tells the model the questions were
+#             skipped without answering and to go on with its best judgement;
+#             no label is in it.
+#   ask-cancel the same, but ctrl+c is pressed: it stops the conversation
+#             (the card reads "Questions skipped") and nothing is sent until
+#             the follow-up "go on without me"; that request carries the
+#             cancelled result (error "Cancelled by user") with the query.
+#             Pass: the server logged both inputs in one request; the mock's
+#             second request ends with the follow-up, after a tool message
+#             telling the model the user dismissed the card without answering.
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras).
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input plan)
+all=(context rules mcp input plan ask ask-skip ask-cancel)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -151,6 +171,14 @@ run() {
                 UI_AGENT_PROMPT="make a plan and track it"
                 UI_AGENT_APPROVALS=none UI_AGENT_SETTLE=8 UI_AGENT_FINAL_WAIT=3)
             config="$(drive_config "$base/$phase")"
+            ;;
+        ask|ask-skip|ask-cancel)
+            local keys=2 follow_up=""
+            [[ "$phase" == ask-skip ]] && keys=click:1108,605
+            [[ "$phase" == ask-cancel ]] && keys=ctrl+c follow_up="go on without me"
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-ask.sh"
+                UI_AGENT_PROMPT="help me choose" UI_AGENT_SETTLE=6
+                UI_ASK_KEYS="${UI_ASK_KEYS:-$keys}" UI_ASK_FOLLOW_UP="$follow_up")
             ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac

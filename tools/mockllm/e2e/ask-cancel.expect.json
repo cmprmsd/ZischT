@@ -1,0 +1,16 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=ask_user( |$)",
+    "agent_request .*inputs=tool_call_result:ask_user_question,user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "server_log_counts": {"LABEL": 0, "greeting": 0, "go on without": 0},
+  "requests": 2,
+  "request": [
+    {"n": 2, "last_role": "user", "contains": ["go on without me"],
+     "roles": ["system", "user", "assistant", "tool", "user"],
+     "tool_contains": ["dismissed the question card without answering", "best judgement"]}
+  ],
+  "show": [2]
+}

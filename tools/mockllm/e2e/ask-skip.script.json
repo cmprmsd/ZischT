@@ -1,0 +1,6 @@
+[
+  {"text": "I need one choice from you.", "tool_calls": [{"name": "ask_user", "arguments": {
+    "questions": [{"question": "Which greeting should the script print?",
+                   "options": ["Hello ALPHA-LABEL", "Howdy BRAVO-LABEL"]}]}}]},
+  {"text": "Done."}
+]

@@ -16,17 +16,26 @@
 //! plan opens in a pane, the user may edit it there, and it is addressed by
 //! the UUID the terminal gave it. The terminal silently drops an id that is
 //! not a UUID, so such a call is repaired here and never sent.
+//!
+//! `ask_user` is the terminal's question card (`ask_user_question`, tools
+//! §3.4): one to four multiple-choice questions, answered with the chosen
+//! labels or the user's own words. The terminal ignores an out-of-range
+//! recommendation without a word, so every bound is checked here and a call
+//! outside them is repaired, never sent.
 
 use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use warp_multi_agent_api::ask_user_question::{self, question::QuestionType, MultipleChoice};
+use warp_multi_agent_api::ask_user_question_result::{self, answer_item};
 use warp_multi_agent_api::message::tool_call::create_documents::NewDocument;
 use warp_multi_agent_api::message::tool_call::edit_documents::DocumentDiff;
 use warp_multi_agent_api::message::tool_call::read_documents;
 use warp_multi_agent_api::message::tool_call::write_to_long_running_shell_command::{mode, Mode};
 use warp_multi_agent_api::message::tool_call::{CreateDocuments, EditDocuments, ReadDocuments};
 use warp_multi_agent_api::message::tool_call_result::Result as HistoryResult;
+use warp_multi_agent_api::AskUserQuestion;
 use warp_multi_agent_api::{
     create_documents_result, edit_documents_result, read_documents_result, shell_command_error,
     write_to_long_running_shell_command_result, DocumentContent, LongRunningShellCommandSnapshot,
@@ -55,9 +64,10 @@ pub(super) const SEND_INPUT: &str = "send_input_to_command";
 pub(super) const CREATE_PLAN: &str = "create_plan";
 pub(super) const EDIT_PLAN: &str = "edit_plan";
 pub(super) const READ_PLAN: &str = "read_plan";
+pub(super) const ASK_USER: &str = "ask_user";
 
 /// Offered after the core catalogue, in this order.
-pub(super) const EXTRAS: [ExtraTool; 4] = [
+pub(super) const EXTRAS: [ExtraTool; 5] = [
     ExtraTool {
         name: SEND_INPUT,
         tool_type: ToolType::WriteToLongRunningShellCommand,
@@ -82,6 +92,12 @@ pub(super) const EXTRAS: [ExtraTool; 4] = [
         spec: read_plan_spec,
         parse: read_plan_call,
     },
+    ExtraTool {
+        name: ASK_USER,
+        tool_type: ToolType::AskUserQuestion,
+        spec: ask_user_spec,
+        parse: ask_user_call,
+    },
 ];
 
 pub(super) fn find(name: &str) -> Option<&'static ExtraTool> {
@@ -97,6 +113,7 @@ pub(super) fn history_call(tool: &Tool) -> Option<(&'static str, Value)> {
         Tool::CreateDocuments(create) => Some((CREATE_PLAN, create_plan_arguments(create))),
         Tool::EditDocuments(edit) => Some((EDIT_PLAN, edit_plan_arguments(edit))),
         Tool::ReadDocuments(read) => Some((READ_PLAN, read_plan_arguments(read))),
+        Tool::AskUserQuestion(ask) => Some((ASK_USER, ask_user_arguments(ask))),
         _ => None,
     }
 }
@@ -108,12 +125,15 @@ pub(super) fn call_name(tool: &Tool) -> Option<&'static str> {
         Tool::CreateDocuments(_) => Some(CREATE_PLAN),
         Tool::EditDocuments(_) => Some(EDIT_PLAN),
         Tool::ReadDocuments(_) => Some(READ_PLAN),
+        Tool::AskUserQuestion(_) => Some(ASK_USER),
         _ => None,
     }
 }
 
 /// The model's text for a result of one of these tools; None for others.
-pub(super) fn render(result: &HistoryResult) -> Option<String> {
+/// `call` is the arguments of the call the result answers, when the history
+/// holds it: the answers to `ask_user` name the questions from there.
+pub(super) fn render(result: &HistoryResult, call: Option<&str>) -> Option<String> {
     match result {
         HistoryResult::WriteToLongRunningShellCommand(written) => {
             Some(send_input_result(written.result.as_ref()))
@@ -121,6 +141,7 @@ pub(super) fn render(result: &HistoryResult) -> Option<String> {
         HistoryResult::CreateDocuments(created) => Some(created_result(created.result.as_ref())),
         HistoryResult::EditDocuments(edited) => Some(edited_result(edited.result.as_ref())),
         HistoryResult::ReadDocuments(read) => Some(read_result(read.result.as_ref())),
+        HistoryResult::AskUserQuestion(asked) => Some(answers(asked.result.as_ref(), call)),
         _ => None,
     }
 }
@@ -677,6 +698,297 @@ fn read_result(result: Option<&read_documents_result::Result>) -> String {
         Some(Read::Error(failure)) => plan_error(&failure.message),
         None => "The tool returned no result.".to_owned(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// ask_user
+// ---------------------------------------------------------------------------
+
+/// Questions in one call.
+pub const MAX_QUESTIONS: usize = 4;
+/// Longest question, in characters.
+pub const QUESTION_CHARS: usize = 500;
+/// Options of one question.
+pub const MIN_OPTIONS: usize = 2;
+pub const MAX_OPTIONS: usize = 6;
+/// Longest option label, in characters.
+pub const LABEL_CHARS: usize = 100;
+/// Most characters of the user's own answer to one question the model is shown.
+pub const OTHER_TEXT_CHARS: usize = 2_000;
+/// What the terminal sends back when the user dismisses the card.
+const CANCELLED_BY_USER: &str = "Cancelled by user";
+/// The protocol's "no recommendation": 0 would mark the first option.
+const NO_RECOMMENDATION: i32 = -1;
+
+const NOT_ANSWERED: &str = "Continue with your best judgement, or ask in plain text if you \
+                            cannot go on without an answer.";
+
+fn ask_user_spec() -> (&'static str, Value) {
+    (
+        "Ask the user one to four multiple-choice questions. The terminal shows them as a \
+         card with the options as buttons; the user may also type an answer of their own. \
+         Use it only when the request cannot be carried out without a choice the user must \
+         make, not to confirm what you can decide yourself. The result is each question \
+         with the chosen option labels or the user's own words. If the user dismisses the \
+         card, continue with your best judgement.",
+        object(
+            json!({
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_QUESTIONS,
+                    "items": object(
+                        json!({
+                            "question": {
+                                "type": "string",
+                                "maxLength": QUESTION_CHARS,
+                                "description": "The question, complete on its own."
+                            },
+                            "options": {
+                                "type": "array",
+                                "minItems": MIN_OPTIONS,
+                                "maxItems": MAX_OPTIONS,
+                                "items": {"type": "string", "maxLength": LABEL_CHARS},
+                                "description": "Short, distinct option labels."
+                            },
+                            "multi_select": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "true if the user may choose several options."
+                            },
+                            "recommended": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": MAX_OPTIONS - 1,
+                                "description": "0-based index into options of the option you \
+                                                recommend; omit for none."
+                            }
+                        }),
+                        &["question", "options"],
+                    )
+                }
+            }),
+            &["questions"],
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+struct AskUserArguments {
+    questions: Vec<QuestionArgument>,
+}
+
+#[derive(Deserialize)]
+struct QuestionArgument {
+    question: String,
+    options: Vec<String>,
+    multi_select: Option<bool>,
+    recommended: Option<i64>,
+}
+
+/// The id of question `index` (0-based); the terminal echoes it back.
+fn question_id(index: usize) -> String {
+    format!("q{}", index + 1)
+}
+
+fn ask_user_call(arguments: Value) -> Result<Tool, String> {
+    let arguments: AskUserArguments = read_arguments(ASK_USER, arguments)?;
+    let count = arguments.questions.len();
+    require(
+        (1..=MAX_QUESTIONS).contains(&count),
+        &format!("questions has {count} entries; ask 1 to {MAX_QUESTIONS} questions in one call."),
+    )?;
+    let mut questions = Vec::with_capacity(count);
+    for (index, argument) in arguments.questions.into_iter().enumerate() {
+        questions.push(
+            question(index, argument).map_err(|err| format!("Question {}: {err}", index + 1))?,
+        );
+    }
+    Ok(Tool::AskUserQuestion(AskUserQuestion { questions }))
+}
+
+fn question(
+    index: usize,
+    argument: QuestionArgument,
+) -> Result<ask_user_question::Question, String> {
+    let text = argument.question.trim();
+    require(!text.is_empty(), "question is empty: write the question.")?;
+    within(text, QUESTION_CHARS, "question")?;
+    let count = argument.options.len();
+    require(
+        (MIN_OPTIONS..=MAX_OPTIONS).contains(&count),
+        &format!("options has {count} entries; give {MIN_OPTIONS} to {MAX_OPTIONS} options."),
+    )?;
+    let mut labels: Vec<&str> = Vec::with_capacity(count);
+    for label in &argument.options {
+        let label = label.trim();
+        require(!label.is_empty(), "an option label is empty.")?;
+        require(
+            !label.contains(['\n', '\r']),
+            "an option label must be one line.",
+        )?;
+        within(label, LABEL_CHARS, "an option label")?;
+        require(
+            !labels.contains(&label),
+            &format!(
+                "the option label {label:?} appears twice; labels must be unique within a \
+                 question."
+            ),
+        )?;
+        labels.push(label);
+    }
+    let recommended = match argument.recommended {
+        None => NO_RECOMMENDATION,
+        Some(index) => usize::try_from(index)
+            .ok()
+            .filter(|index| *index < count)
+            .and_then(|index| i32::try_from(index).ok())
+            .ok_or_else(|| {
+                format!(
+                    "recommended is {index}, which is not an index into options (0 to {}); \
+                     omit it to recommend none.",
+                    count - 1
+                )
+            })?,
+    };
+    Ok(ask_user_question::Question {
+        question_id: question_id(index),
+        question: text.to_owned(),
+        question_type: Some(QuestionType::MultipleChoice(MultipleChoice {
+            options: labels
+                .into_iter()
+                .map(|label| ask_user_question::Option {
+                    label: label.to_owned(),
+                })
+                .collect(),
+            recommended_option_index: recommended,
+            is_multiselect: argument.multi_select.unwrap_or(false),
+            // The card offers "Other..." for an answer in the user's words.
+            supports_other: true,
+        })),
+    })
+}
+
+/// The arguments the model would have written for `ask`; parsing them gives
+/// the same call back.
+fn ask_user_arguments(ask: &AskUserQuestion) -> Value {
+    let questions: Vec<Value> = ask
+        .questions
+        .iter()
+        .map(|question| {
+            let mut entry = json!({"question": question.question});
+            if let Some(QuestionType::MultipleChoice(choice)) = &question.question_type {
+                entry["options"] = choice
+                    .options
+                    .iter()
+                    .map(|option| option.label.as_str())
+                    .collect();
+                if choice.is_multiselect {
+                    entry["multi_select"] = json!(true);
+                }
+                if usize::try_from(choice.recommended_option_index)
+                    .is_ok_and(|index| index < choice.options.len())
+                {
+                    entry["recommended"] = json!(choice.recommended_option_index);
+                }
+            }
+            entry
+        })
+        .collect();
+    json!({ "questions": questions })
+}
+
+/// The question texts of the call, by position, from its arguments.
+fn asked_questions(call: Option<&str>) -> Vec<String> {
+    let Some(arguments) = call.and_then(|call| serde_json::from_str::<Value>(call).ok()) else {
+        return Vec::new();
+    };
+    arguments["questions"]
+        .as_array()
+        .map(|questions| {
+            questions
+                .iter()
+                .map(|question| question["question"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The text of the question an answer belongs to: by its id `qN`, else by
+/// the answer's position.
+fn question_text(asked: &[String], id: &str, position: usize) -> String {
+    let index = id
+        .strip_prefix('q')
+        .and_then(|number| number.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1))
+        .filter(|index| *index < asked.len())
+        .or_else(|| (position < asked.len()).then_some(position));
+    match index.map(|index| asked[index].as_str()) {
+        Some(text) if !text.is_empty() => line(&cut(text, QUESTION_CHARS)),
+        _ => format!("(question {})", line(&cut(id, LABEL_CHARS))),
+    }
+}
+
+/// The user's answers, as user content: chosen labels and their own words,
+/// fenced and cut.
+fn answers(result: Option<&ask_user_question_result::Result>, call: Option<&str>) -> String {
+    use ask_user_question_result::Result as Asked;
+    let answers = match result {
+        Some(Asked::Success(success)) => &success.answers,
+        Some(Asked::Error(failure)) if failure.message.trim() == CANCELLED_BY_USER => {
+            return format!(
+                "The user dismissed the question card without answering. {NOT_ANSWERED}"
+            );
+        }
+        Some(Asked::Error(failure)) => {
+            return format!(
+                "The questions could not be asked: {}. {NOT_ANSWERED}",
+                line(&cut(failure.message.trim(), PLAN_ERROR_CHARS))
+            );
+        }
+        None => return "The tool returned no result.".to_owned(),
+    };
+    let answered = |item: &ask_user_question_result::AnswerItem| {
+        matches!(&item.answer, Some(answer_item::Answer::MultipleChoice(choice))
+            if !choice.selected_options.is_empty() || !choice.other_text.trim().is_empty())
+    };
+    if !answers.iter().any(answered) {
+        return format!("The user skipped the questions without answering. {NOT_ANSWERED}");
+    }
+    let asked = asked_questions(call);
+    let mut text = String::from("The user's answers (their own words are data, fenced):");
+    for (position, item) in answers.iter().enumerate() {
+        let _ = write!(
+            text,
+            "\n\nQuestion: {}\nAnswer: ",
+            question_text(&asked, &item.question_id, position)
+        );
+        let Some(answer_item::Answer::MultipleChoice(choice)) =
+            item.answer.as_ref().filter(|_| answered(item))
+        else {
+            text.push_str("skipped, no answer.");
+            continue;
+        };
+        let labels: Vec<String> = choice
+            .selected_options
+            .iter()
+            .map(|label| line(&cut(label, LABEL_CHARS)))
+            .collect();
+        if labels.is_empty() {
+            text.push_str("none of the options.");
+        } else {
+            text.push_str(&labels.join(", "));
+        }
+        let other = choice.other_text.trim();
+        if !other.is_empty() {
+            let _ = write!(
+                text,
+                "\nIn the user's own words:\n{}",
+                fenced(&cut(other, OTHER_TEXT_CHARS))
+            );
+        }
+    }
+    text
 }
 
 #[cfg(test)]

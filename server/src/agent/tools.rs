@@ -46,9 +46,11 @@ pub fn offers_send_input(supported: &[ToolType]) -> bool {
     is_offered(ToolType::WriteToLongRunningShellCommand, supported)
 }
 
-/// An empty list means the terminal accepts every tool.
+/// An empty list means the terminal accepts every tool, except a question
+/// to the user: the card is offered only to a terminal that lists it (and
+/// the request's reader drops it when no user is there to answer).
 fn is_offered(tool: ToolType, supported: &[ToolType]) -> bool {
-    supported.is_empty() || supported.contains(&tool)
+    supported.contains(&tool) || (supported.is_empty() && tool != ToolType::AskUserQuestion)
 }
 
 /// Every function name with the `supported_tools` entry that enables it: the

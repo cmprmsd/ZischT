@@ -28,12 +28,17 @@ pub(super) const COMMAND_OUTPUT_CHARS: usize = 2 * KEPT_CHARS;
 /// A tool result (history or request side, already re-wrapped) -> text for
 /// the model, in a session that does not offer `send_input_to_command`.
 pub fn render_result(result: &ToolCallResult) -> String {
-    render_result_offering(result, false)
+    render_result_offering(result, None, false)
 }
 
 /// `render_result`; a command still running also points to
 /// `send_input_to_command` when the session offers it (`send_input`).
-pub fn render_result_offering(result: &ToolCallResult, send_input: bool) -> String {
+/// `call` is the arguments of the call the result answers, when known.
+pub fn render_result_offering(
+    result: &ToolCallResult,
+    call: Option<&str>,
+    send_input: bool,
+) -> String {
     let text = match &result.result {
         Some(HistoryResult::RunShellCommand(run)) => shell(run.result.as_ref(), send_input),
         Some(HistoryResult::ReadShellCommandOutput(read)) => wait(read.result.as_ref(), send_input),
@@ -49,7 +54,7 @@ pub fn render_result_offering(result: &ToolCallResult, send_input: bool) -> Stri
         Some(HistoryResult::Server(server)) => server.serialized_result.clone(),
         // Valid for any tool: a hook in the terminal refused the call.
         Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),
-        Some(other) => extra::render(other).unwrap_or_else(|| {
+        Some(other) => extra::render(other, call).unwrap_or_else(|| {
             format!(
                 "The {} tool returned a result this server cannot read yet.",
                 result_name(other)

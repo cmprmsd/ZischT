@@ -2706,3 +2706,257 @@ async fn send_input_is_mentioned_only_where_it_is_offered() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Questions to the user
+// ---------------------------------------------------------------------------
+
+fn ask_request(inputs: Vec<user_input::Input>, tasks: Vec<Task>) -> Request {
+    with_model(
+        request_with(inputs, tasks, "C"),
+        "local/m",
+        &[ToolType::RunShellCommand, ToolType::AskUserQuestion],
+    )
+}
+
+const ASK_ARGUMENTS: &str = r#"{"questions":[
+    {"question":"Which database should the app use?","options":["Postgres","SQLite"]},
+    {"question":"Which checks should run?","options":["lint","unit","e2e"],"multi_select":true}
+]}"#;
+
+/// The model asks; returns the task as the terminal keeps it afterwards and
+/// the question ids the call carried.
+async fn asked(app: &Router) -> (Task, Vec<String>) {
+    let events = post_agent(app, ask_request(vec![user_query("set it up")], vec![])).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let Some(Tool::AskUserQuestion(ask)) = &calls[0].tool else {
+        panic!("{:?}", calls[0])
+    };
+    let ids = ask
+        .questions
+        .iter()
+        .map(|q| q.question_id.clone())
+        .collect();
+    (task_after(Vec::new(), &events), ids)
+}
+
+fn ask_result(result: warp_multi_agent_api::ask_user_question_result::Result) -> user_input::Input {
+    tool_result(
+        "A",
+        tool_call_result::Result::AskUserQuestion(warp_multi_agent_api::AskUserQuestionResult {
+            result: Some(result),
+        }),
+    )
+}
+
+#[tokio::test]
+async fn answers_are_rendered_as_question_and_chosen_labels() {
+    use warp_multi_agent_api::ask_user_question_result::answer_item::{
+        Answer, MultipleChoiceAnswer,
+    };
+    use warp_multi_agent_api::ask_user_question_result::{self as answers, AnswerItem};
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("A", "ask_user", ASK_ARGUMENTS))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("Setting up.".to_owned()))]),
+    ]);
+    let (task, ids) = asked(&app).await;
+    let result = ask_result(answers::Result::Success(answers::Success {
+        answers: vec![
+            AnswerItem {
+                question_id: ids[0].clone(),
+                answer: Some(Answer::MultipleChoice(MultipleChoiceAnswer {
+                    selected_options: vec!["SQLite".to_owned()],
+                    other_text: String::new(),
+                })),
+            },
+            AnswerItem {
+                question_id: ids[1].clone(),
+                answer: Some(Answer::MultipleChoice(MultipleChoiceAnswer {
+                    selected_options: vec!["lint".to_owned(), "e2e".to_owned()],
+                    other_text: "and ``` the docs build".to_owned(),
+                })),
+            },
+        ],
+    }));
+    let events = post_agent(&app, ask_request(vec![result], vec![task])).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let answer = answer_to(&seen, 1, "A");
+    let database = answer
+        .find("Which database should the app use?")
+        .expect(&answer);
+    let sqlite = answer.find("SQLite").expect(&answer);
+    let checks = answer.find("Which checks should run?").expect(&answer);
+    let chosen = answer.find("lint, e2e").expect(&answer);
+    assert!(
+        database < sqlite && sqlite < checks && checks < chosen,
+        "{answer}"
+    );
+    assert!(!answer.contains("Postgres"), "{answer}");
+    // Free text is the user's own words, fenced.
+    assert!(answer.contains("own words"), "{answer}");
+    assert!(
+        answer.contains("````\nand ``` the docs build\n````"),
+        "{answer}"
+    );
+
+    // A huge free-text answer is cut with a marker.
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("A", "ask_user", ASK_ARGUMENTS))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let (task, ids) = asked(&app).await;
+    let result = ask_result(answers::Result::Success(answers::Success {
+        answers: vec![
+            AnswerItem {
+                question_id: ids[0].clone(),
+                answer: Some(Answer::MultipleChoice(MultipleChoiceAnswer {
+                    selected_options: Vec::new(),
+                    other_text: "w".repeat(5_000),
+                })),
+            },
+            AnswerItem {
+                question_id: ids[1].clone(),
+                answer: Some(Answer::Skipped(())),
+            },
+        ],
+    }));
+    post_agent(&app, ask_request(vec![result], vec![task])).await;
+    let answer = answer_to(&seen, 1, "A");
+    assert!(answer.contains("[truncated]"), "{answer}");
+    assert!(answer.chars().count() < 2_600, "{}", answer.chars().count());
+    let checks = answer.find("Which checks should run?").expect(&answer);
+    assert!(answer[checks..].contains("skipped"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_cancelled_question_is_rendered_as_cancelled_and_the_turn_continues() {
+    use warp_multi_agent_api::ask_user_question_result as answers;
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("A", "ask_user", ASK_ARGUMENTS))]),
+        Ok(vec![Ok(call_with_id(
+            "R",
+            "run_shell_command",
+            r#"{"command":"ls"}"#,
+        ))]),
+    ]);
+    let (task, _) = asked(&app).await;
+    // The terminal reports a dismissed card as an error, not as `cancel`.
+    let result = ask_result(answers::Result::Error(answers::Error {
+        message: "Cancelled by user".to_owned(),
+    }));
+    let events = post_agent(&app, ask_request(vec![result], vec![task])).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let answer = answer_to(&seen, 1, "A");
+    assert!(answer.contains("dismissed"), "{answer}");
+    assert!(answer.contains("without answering"), "{answer}");
+    assert!(answer.contains("best judgement"), "{answer}");
+    assert!(!answer.contains("Error"), "{answer}");
+    // The turn goes on: the model's next call reaches the terminal.
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(matches!(calls[0].tool, Some(Tool::RunShellCommand(_))));
+
+    // Every question skipped (the card's "Skip all", or a terminal that may
+    // not ask) reads the same way.
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("A", "ask_user", ASK_ARGUMENTS))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let (task, ids) = asked(&app).await;
+    let result = ask_result(answers::Result::Success(answers::Success {
+        answers: ids
+            .iter()
+            .map(|id| answers::AnswerItem {
+                question_id: id.clone(),
+                answer: Some(answers::answer_item::Answer::Skipped(())),
+            })
+            .collect(),
+    }));
+    post_agent(&app, ask_request(vec![result], vec![task])).await;
+    let answer = answer_to(&seen, 1, "A");
+    assert!(answer.contains("without answering"), "{answer}");
+    assert!(answer.contains("best judgement"), "{answer}");
+}
+
+#[tokio::test]
+async fn ask_user_is_not_offered_when_unsupervised_or_unsupported() {
+    use warp_multi_agent_api::AutonomyLevel;
+    let offered_in = |request: Request| async move {
+        let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+        post_agent(&app, request).await;
+        offered(&seen, 0)
+    };
+    let supervised = ask_request(vec![user_query("q")], vec![]);
+    assert!(offered_in(supervised.clone())
+        .await
+        .contains(&"ask_user".to_owned()));
+
+    let mut unsupervised = supervised.clone();
+    unsupervised.settings.as_mut().unwrap().autonomy_level = AutonomyLevel::Unsupervised as i32;
+    let names = offered_in(unsupervised.clone()).await;
+    assert!(!names.contains(&"ask_user".to_owned()), "{names:?}");
+    assert!(names.contains(&"run_shell_command".to_owned()), "{names:?}");
+
+    let unsupported = with_model(
+        request_with(vec![user_query("q")], vec![], "C"),
+        "local/m",
+        &[ToolType::RunShellCommand],
+    );
+    assert!(!offered_in(unsupported)
+        .await
+        .contains(&"ask_user".to_owned()));
+
+    // A call made anyway is repaired, not sent.
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("A", "ask_user", ASK_ARGUMENTS))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let events = post_agent(&app, unsupervised).await;
+    assert!(tool_calls(&events).is_empty(), "{:?}", tool_calls(&events));
+    let answer = answer_to(&seen, 1, "A");
+    assert!(answer.contains("not available"), "{answer}");
+}
+
+#[tokio::test]
+async fn questions_and_answers_are_not_logged() {
+    use warp_multi_agent_api::ask_user_question_result::answer_item::{
+        Answer, MultipleChoiceAnswer,
+    };
+    use warp_multi_agent_api::ask_user_question_result::{self as answers, AnswerItem};
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, _) = scripted(vec![
+        Ok(vec![Ok(call_with_id(
+            "A",
+            "ask_user",
+            r#"{"questions":[{"question":"SECRET-Q-1","options":["SECRET-O-2","SECRET-O-3"]}]}"#,
+        ))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let events = post_agent(&app, ask_request(vec![user_query("q")], vec![])).await;
+    let Some(Tool::AskUserQuestion(ask)) = &tool_calls(&events)[0].tool else {
+        panic!()
+    };
+    let id = ask.questions[0].question_id.clone();
+    let task = task_after(Vec::new(), &events);
+    let result = ask_result(answers::Result::Success(answers::Success {
+        answers: vec![AnswerItem {
+            question_id: id,
+            answer: Some(Answer::MultipleChoice(MultipleChoiceAnswer {
+                selected_options: vec!["SECRET-O-3".to_owned()],
+                other_text: "SECRET-TEXT-4".to_owned(),
+            })),
+        }],
+    }));
+    post_agent(&app, ask_request(vec![result], vec![task])).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("tool_calls=ask_user"), "{text}");
+    assert!(!text.contains("SECRET-"), "{text}");
+}

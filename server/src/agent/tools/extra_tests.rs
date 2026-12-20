@@ -534,3 +534,132 @@ fn plan_errors_and_edits_are_rendered_bounded() {
     assert!(updated.contains("[truncated]"));
     assert!(updated.chars().count() < 17_000);
 }
+
+// ---------------------------------------------------------------------------
+// Questions to the user
+// ---------------------------------------------------------------------------
+
+fn ask(arguments: Value) -> Result<ToolCall, String> {
+    parse_call(
+        &call("ask_user", &arguments.to_string()),
+        &[ToolType::AskUserQuestion],
+        &McpCatalogue::default(),
+    )
+}
+
+fn questions_of(parsed: &ToolCall) -> &[warp_multi_agent_api::ask_user_question::Question] {
+    match &parsed.tool {
+        Some(Tool::AskUserQuestion(ask)) => &ask.questions,
+        other => panic!("not ask_user_question: {other:?}"),
+    }
+}
+
+fn choice(
+    question: &warp_multi_agent_api::ask_user_question::Question,
+) -> &warp_multi_agent_api::ask_user_question::MultipleChoice {
+    use warp_multi_agent_api::ask_user_question::question::QuestionType;
+    match &question.question_type {
+        Some(QuestionType::MultipleChoice(choice)) => choice,
+        None => panic!("no multiple_choice: {question:?}"),
+    }
+}
+
+#[test]
+fn a_question_without_a_recommendation_sends_minus_one() {
+    let parsed = ask(json!({"questions": [
+        {"question": "Which database?", "options": ["Postgres", "SQLite"]},
+        {"question": "Which tests?", "options": ["unit", "e2e", "both"],
+         "multi_select": true, "recommended": 2}
+    ]}))
+    .unwrap();
+    assert_eq!(call_name(&parsed), Some("ask_user"));
+    let questions = questions_of(&parsed);
+    assert_eq!(questions.len(), 2);
+    // 0 would mark the first option as recommended (tools §3.4).
+    assert_eq!(choice(&questions[0]).recommended_option_index, -1);
+    assert_eq!(choice(&questions[1]).recommended_option_index, 2);
+    assert_eq!(questions[0].question, "Which database?");
+    let labels: Vec<&str> = choice(&questions[0])
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Postgres", "SQLite"]);
+    assert!(!choice(&questions[0]).is_multiselect);
+    assert!(choice(&questions[1]).is_multiselect);
+    // Ids are unique within the call; the terminal echoes them back.
+    assert_ne!(questions[0].question_id, questions[1].question_id);
+    assert!(questions.iter().all(|q| !q.question_id.is_empty()));
+
+    // The call converts back to the same arguments.
+    let (name, back) = call_name_and_arguments(&parsed, &McpCatalogue::default()).unwrap();
+    assert_eq!(name, "ask_user");
+    let reparsed = ask(serde_json::from_str(&back).unwrap()).unwrap();
+    assert_eq!(reparsed.tool, parsed.tool);
+}
+
+#[test]
+fn too_many_options_are_repaired_not_sent() {
+    let options = |count: usize| -> Vec<String> { (1..=count).map(|n| format!("o{n}")).collect() };
+    let one = |question: Value| ask(json!({ "questions": [question] }));
+    let seven = one(json!({"question": "Q?", "options": options(7)})).unwrap_err();
+    assert!(seven.contains("6"), "{seven}");
+    assert!(one(json!({"question": "Q?", "options": options(6)})).is_ok());
+    let single = one(json!({"question": "Q?", "options": options(1)})).unwrap_err();
+    assert!(single.contains("2"), "{single}");
+    assert!(one(json!({"question": "Q?", "options": options(2)})).is_ok());
+
+    // Questions: 1 to 4.
+    let q = json!({"question": "Q?", "options": ["a", "b"]});
+    assert!(ask(json!({"questions": []}))
+        .unwrap_err()
+        .contains("1 to 4"));
+    let five = ask(json!({ "questions": vec![q.clone(); 5] })).unwrap_err();
+    assert!(five.contains("1 to 4"), "{five}");
+    assert!(ask(json!({ "questions": vec![q.clone(); 4] })).is_ok());
+
+    // Question text: 1 to 500 characters, never cut.
+    let empty = one(json!({"question": " ", "options": ["a", "b"]})).unwrap_err();
+    assert!(empty.contains("question"), "{empty}");
+    let long = one(json!({"question": "q".repeat(501), "options": ["a", "b"]})).unwrap_err();
+    assert!(long.contains("500"), "{long}");
+    assert!(one(json!({"question": "q".repeat(500), "options": ["a", "b"]})).is_ok());
+
+    // Labels: 1 to 100 characters, unique within a question.
+    let long_label = one(json!({"question": "Q?", "options": ["a", "b".repeat(101)]})).unwrap_err();
+    assert!(long_label.contains("100"), "{long_label}");
+    assert!(one(json!({"question": "Q?", "options": ["a", "b".repeat(100)]})).is_ok());
+    let empty_label = one(json!({"question": "Q?", "options": ["a", ""]})).unwrap_err();
+    assert!(empty_label.contains("label"), "{empty_label}");
+    let twice = one(json!({"question": "Q?", "options": ["Yes", "Yes"]})).unwrap_err();
+    assert!(twice.contains("Yes"), "{twice}");
+    assert!(twice.contains("unique"), "{twice}");
+
+    // recommended is an index into options.
+    for bad in [json!(2), json!(-1), json!(7)] {
+        let wrong =
+            one(json!({"question": "Q?", "options": ["a", "b"], "recommended": bad})).unwrap_err();
+        assert!(wrong.contains("recommended"), "{wrong}");
+    }
+    assert!(one(json!({"question": "Q?", "options": ["a", "b"], "recommended": 1})).is_ok());
+    assert!(one(json!({"question": "Q?", "options": ["a", "b"], "recommended": null})).is_ok());
+}
+
+#[test]
+fn ask_user_spec_names_its_bounds() {
+    let spec = specs(&[ToolType::AskUserQuestion])
+        .into_iter()
+        .find(|spec| spec.name == "ask_user")
+        .unwrap();
+    assert_eq!(spec.parameters["required"], json!(["questions"]));
+    let questions = &spec.parameters["properties"]["questions"];
+    assert_eq!(questions["minItems"], 1);
+    assert_eq!(questions["maxItems"], 4);
+    let item = &questions["items"];
+    assert_eq!(item["required"], json!(["question", "options"]));
+    assert_eq!(item["properties"]["options"]["minItems"], 2);
+    assert_eq!(item["properties"]["options"]["maxItems"], 6);
+    // An empty supported_tools list does not offer it: the card needs a
+    // terminal that says it can show one.
+    assert!(!specs(&[]).iter().any(|spec| spec.name == "ask_user"));
+}

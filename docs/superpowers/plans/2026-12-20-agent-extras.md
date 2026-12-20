@@ -92,6 +92,17 @@ Run on 2026-12-20 with `scripts/e2e-extras.sh plan` (mock provider, fresh Drive 
 6. **A todo call with a terminal tool in the same step (requirement c).** The second todo call and `read_plan` came in one model step: the server wrote the todo update and its answer, emitted `read_documents`, and ended the turn; the terminal ran it and the next request converted cleanly (item 5).
 7. Not exercised by the terminal run, only by unit and turn tests: `edit_plan` (and its repairs: non-UUID id, empty search), plan errors, bounds, a todo list reopened or replaced (a new `create_todo_list`), `update_pending_todos`, the 8-round limit for a model that only updates todos, and a client without todo UI.
 
+## Findings from Task 7
+
+Run on 2026-12-20 with `scripts/e2e-extras.sh ask ask-skip ask-cancel` (mock provider, terminal as built for plan 3, no client patch). All three pass; one extra run (`UI_ASK_KEYS="3 m y space o w n Return"`, log check off) tried the free-text answer.
+
+1. **Offered.** `ASK_USER_QUESTION` was in `supported_tools` (default profile setting "Always ask"), so the mock was offered `ask_user`. The server drops it when `Settings.autonomy_level` is `UNSUPERVISED` (`request.proto` `AutonomyLevel`, field 19), and does not offer it when `supported_tools` is empty (the only tool with that rule).
+2. **The card.** Inline in the block, headed "Agent questions" with "Skip all (Ctrl C)" and "Next (Enter)" on the right; the question text, then one numbered row per option and a last row "Other..." (because the server sets `supports_other`). No approval is asked. The question ran without a visible delay; after the answer the block shows "Answered question" (collapsed) and the setting "Allow the agent to ask questions: Always ask".
+3. **Keys.** Number keys pick an option (`2` picked the second); a single-select question submits itself once picked, with no Enter. `3` on "Other..." opens a text field in that row; typing and Enter submit it.
+4. **Answers.** Picking the second option sent `success{answers:[{question_id:"q1", multiple_choice{selected_options:["Howdy BRAVO-LABEL"]}}]}`; the ids the server set came back unchanged. The free-text answer came back with no selected option and `other_text` "my own", rendered as the user's own words, fenced.
+5. **Skip and cancel differ (tools §3.4 confirmed).** Clicking "Skip all" answers at once with `success` and every question `skipped`; the turn goes on in the same moment. **Ctrl-C does not reach the card's "Skip all" binding: it stops the conversation.** The card then reads "Questions skipped" and nothing is sent; the cancelled result (`error{"Cancelled by user"}`) arrives only with the user's next query, in the same request (`inputs=tool_call_result:ask_user_question,user_query`). Both are rendered as "not answered, continue with your best judgement or ask in plain text".
+6. Not exercised by the terminal run: multi-select, several questions in one card, a recommendation, the repairs (bounds), and the unsupervised gating (the terminal sends `SUPERVISED`); these are covered by unit and turn tests. The `vague` scenario on a real model (Step 4's last sentence) is left to Task 10.
+
 ## Global Constraints
 
 - All constraints of plans 2 and 3 stay in force: token rules; provider keys and the token never logged; no outbound connection except to configured providers; unknown operations get 404 and one `unhandled` log line; Drive object content never logged at any level; provider and config failures are reported in-band on a 200 stream; `StreamInit.run_id` always empty.

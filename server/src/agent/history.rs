@@ -11,7 +11,7 @@ use warp_multi_agent_api::message;
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
 use warp_multi_agent_api::{
-    attachment, Attachment, InputContext, Message, Request, Task, ToolType,
+    attachment, Attachment, AutonomyLevel, InputContext, Message, Request, Task, ToolType,
 };
 
 use super::mcp::{self, McpCatalogue};
@@ -89,13 +89,17 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
     let task_id = root.map_or_else(|| ids.next(), |task| task.id.clone());
     let settings = request.settings.as_ref();
     let wire_model = wire_model(request);
-    let supported_tools = settings.map_or_else(Vec::new, |settings| {
+    let mut supported_tools: Vec<ToolType> = settings.map_or_else(Vec::new, |settings| {
         settings
             .supported_tools
             .iter()
             .filter_map(|&tool| ToolType::try_from(tool).ok())
             .collect()
     });
+    // No user is there to answer a question (`request.proto` AutonomyLevel).
+    if settings.is_some_and(|settings| settings.autonomy_level() == AutonomyLevel::Unsupervised) {
+        supported_tools.retain(|&tool| tool != ToolType::AskUserQuestion);
+    }
 
     let mcp = mcp::catalogue(request);
 
@@ -398,12 +402,14 @@ fn push_chat_message(
         }
         message::Message::ToolCallResult(result) => {
             if answers_an_open_call(chat, &result.tool_call_id) {
+                let content = tools::render_result_offering(
+                    result,
+                    open_call_arguments(chat, &result.tool_call_id),
+                    send_input,
+                );
                 chat.push(ChatMessage {
                     tool_call_id: Some(result.tool_call_id.clone()),
-                    ..plain(
-                        Role::Tool,
-                        &tools::render_result_offering(result, send_input),
-                    )
+                    ..plain(Role::Tool, &content)
                 });
             } else {
                 tracing::debug!(
@@ -452,6 +458,18 @@ fn answers_an_open_call(chat: &[ChatMessage], id: &str) -> bool {
         && !chat[chat.len() - answers..]
             .iter()
             .any(|answer| answer.tool_call_id.as_deref() == Some(id))
+}
+
+/// The arguments of call `id` in the last assistant message, which
+/// `answers_an_open_call` found open.
+fn open_call_arguments<'a>(chat: &'a [ChatMessage], id: &str) -> Option<&'a str> {
+    chat.iter()
+        .rev()
+        .find(|message| message.role == Role::Assistant)?
+        .tool_calls
+        .iter()
+        .find(|call| call.id == id)
+        .map(|call| call.arguments.as_str())
 }
 
 /// The chat form of a tool call from the history. A call outside the
