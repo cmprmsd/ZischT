@@ -6,6 +6,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use warp_local_server::config::Config;
+use warp_local_server::drive::DriveStore;
 use warp_local_server::http::{router, AppState};
 use warp_local_server::provider::Providers;
 
@@ -16,7 +17,11 @@ fn app(token: Option<&str>) -> Router {
     );
     let config = Config::from_toml(&text).unwrap();
     let providers = Providers::from_config(&config);
-    router(AppState { config: Arc::new(config), providers: Arc::new(providers) })
+    router(AppState {
+        config: Arc::new(config),
+        providers: Arc::new(providers),
+        drive: DriveStore::open_in_memory().unwrap(),
+    })
 }
 
 async fn send(app: &Router, method: &str, uri: &str, auth: Option<&str>, body: &str) -> (StatusCode, Vec<u8>) {
@@ -98,10 +103,10 @@ async fn send_with(app: &Router, method: &str, uri: &str, headers: &[(&str, &str
 const PROTOBUF: (&str, &str) = ("content-type", "application/x-protobuf");
 
 #[tokio::test]
-async fn a_graphql_body_over_one_mebibyte_is_rejected() {
+async fn a_graphql_body_over_sixteen_mebibytes_is_rejected() {
     let app = app(None);
     let mut body = br#"{"operationName":"GetReferralInfo","pad":""#.to_vec();
-    body.extend(std::iter::repeat_n(b'x', 1024 * 1024));
+    body.extend(std::iter::repeat_n(b'x', 16 * 1024 * 1024));
     body.extend(br#""}"#);
     assert_eq!(send_with(&app, "POST", "/graphql/v2", &[], body).await, StatusCode::PAYLOAD_TOO_LARGE);
     let small = br#"{"operationName":"GetReferralInfo"}"#.to_vec();

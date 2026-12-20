@@ -140,3 +140,89 @@ async fn a_newer_schema_version_is_refused_naming_both_numbers() {
     assert!(err.contains('7') && err.contains('1'), "{err}");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+fn preference(client: &str, key: &str) -> NewObject {
+    let mut new = NewObject::new(ObjectKind::GenericStringObject, "{}");
+    new.format = Some("JsonPreference".into());
+    new.client_id = Some(client.into());
+    new.uniqueness_key = Some(key.into());
+    new
+}
+
+#[tokio::test]
+async fn insert_all_creates_every_object_in_request_order() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let created = store.insert_all(vec![preference("Client-1", "a"), preference("Client-2", "b")]).await.unwrap();
+    let clients: Vec<_> = created.iter().map(|o| o.client_id.clone().unwrap()).collect();
+    assert_eq!(clients, ["Client-1", "Client-2"]);
+    assert!(created[0].revision < created[1].revision);
+    assert_eq!(store.all().await.unwrap(), created);
+}
+
+#[tokio::test]
+async fn insert_all_creates_nothing_when_one_object_conflicts() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap();
+    let result = store
+        .insert_all(vec![preference("Client-2", "b"), preference("Client-3", "a"), preference("Client-4", "c")])
+        .await;
+    assert!(matches!(result, Err(DriveError::UniqueKeyConflict)), "{result:?}");
+    assert_eq!(store.all().await.unwrap(), first);
+    let mut orphan = preference("Client-5", "d");
+    orphan.parent = Some(new_uid());
+    let result = store.insert_all(vec![preference("Client-6", "e"), orphan]).await;
+    assert!(matches!(result, Err(DriveError::InvalidParent)), "{result:?}");
+    assert_eq!(store.all().await.unwrap(), first);
+}
+
+#[tokio::test]
+async fn insert_all_returns_the_stored_object_for_a_known_client_id() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let first = store.insert_all(vec![preference("Client-1", "a")]).await.unwrap();
+    let again = store.insert_all(vec![preference("Client-1", "a"), preference("Client-2", "b")]).await.unwrap();
+    assert_eq!(again[0], first[0]);
+    assert_eq!(again[1].client_id.as_deref(), Some("Client-2"));
+    assert_eq!(store.all().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn tombstones_are_found_by_uid_and_advance_the_clock() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let object = store.insert(note("a")).await.unwrap();
+    let gone = new_uid();
+    let deleted = store.insert_tombstone(&gone, ObjectKind::Workflow).await.unwrap();
+    assert!(deleted > object.revision);
+    let found = store.tombstoned(vec![gone.clone(), object.uid.clone(), new_uid()]).await.unwrap();
+    assert_eq!(found, std::collections::HashSet::from([gone]));
+}
+
+#[tokio::test]
+async fn action_histories_group_processed_actions_per_object() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let object = store.insert(note("a")).await.unwrap();
+    let other = store.insert(note("b")).await.unwrap();
+    let uid = object.uid.clone();
+    store
+        .run(move |conn, _| {
+            conn.execute(
+                "INSERT INTO actions (object_uid, action_type, ts, processed_ts) VALUES \
+                 (?1, 'EXECUTED', 10, 20), (?1, 'EXECUTED', 30, 40), (?1, 'EXECUTED', 50, NULL)",
+                params![uid],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let histories = store.action_histories(vec![object.uid.clone(), other.uid.clone()]).await.unwrap();
+    assert_eq!(
+        histories,
+        vec![ActionHistory {
+            uid: object.uid.clone(),
+            kind: ObjectKind::Notebook,
+            actions: vec![
+                ActionRecord { action_type: "EXECUTED".into(), ts: Timestamp(10), processed_ts: Timestamp(20) },
+                ActionRecord { action_type: "EXECUTED".into(), ts: Timestamp(30), processed_ts: Timestamp(40) },
+            ],
+        }]
+    );
+}

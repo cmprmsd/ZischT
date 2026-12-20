@@ -91,6 +91,22 @@ impl NewObject {
     }
 }
 
+/// One processed action of an object's history (`SingleAction` on the wire).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRecord {
+    pub action_type: String,
+    pub ts: Timestamp,
+    pub processed_ts: Timestamp,
+}
+
+/// The processed actions of one object, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionHistory {
+    pub uid: String,
+    pub kind: ObjectKind,
+    pub actions: Vec<ActionRecord>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
     Updated(StoredObject),

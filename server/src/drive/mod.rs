@@ -3,8 +3,11 @@
 mod clock;
 mod ids;
 mod model;
+pub mod ops;
 mod schema;
+pub mod wire;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub use clock::{Clock, Timestamp};
 pub use ids::{is_valid_uid, new_uid};
-pub use model::{DriveError, NewObject, ObjectKind, StoredObject, UpdateOutcome};
+pub use model::{ActionHistory, ActionRecord, DriveError, NewObject, ObjectKind, StoredObject, UpdateOutcome};
 
 const COLUMNS: &str = "uid, kind, format, title, data, ai_document_id, uniqueness_key, client_id, \
                        parent, revision, metadata_ts, trashed_ts, current_editor, actions_ts";
@@ -67,44 +70,97 @@ impl DriveStore {
     pub async fn insert(&self, new: NewObject) -> Result<StoredObject, DriveError> {
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
-            if let Some(parent) = &new.parent {
-                let kind: Option<String> = tx
-                    .query_row("SELECT kind FROM objects WHERE uid = ?1", [parent], |r| r.get(0))
-                    .optional()?;
-                if kind.as_deref() != Some(ObjectKind::Folder.as_str()) {
-                    return Err(DriveError::InvalidParent);
-                }
-            }
-            let ts = clock.next();
-            let uid = new_uid();
-            let inserted = tx.execute(
-                "INSERT INTO objects (uid, kind, format, title, data, ai_document_id, uniqueness_key, \
-                 client_id, parent, revision, metadata_ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-                params![
-                    uid,
-                    new.kind.as_str(),
-                    new.format,
-                    new.title,
-                    new.data,
-                    new.ai_document_id,
-                    new.uniqueness_key,
-                    new.client_id,
-                    new.parent,
-                    ts.0
-                ],
-            );
-            match inserted {
-                Ok(_) => {}
-                Err(rusqlite::Error::SqliteFailure(err, _))
-                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-                {
-                    return Err(DriveError::UniqueKeyConflict);
-                }
-                Err(err) => return Err(err.into()),
-            }
-            let stored = fetch(&tx, &uid)?.ok_or(DriveError::NotFound)?;
+            let stored = insert_row(&tx, clock, &new)?;
             tx.commit()?;
             Ok(stored)
+        })
+        .await
+    }
+
+    /// Creates the objects in one transaction, in order: one failure creates none of them.
+    /// An object whose client id is already stored is not created again; the stored object
+    /// is returned in its place, so a create repeated after a lost answer has no effect.
+    pub async fn insert_all(&self, objects: Vec<NewObject>) -> Result<Vec<StoredObject>, DriveError> {
+        self.run(move |conn, clock| {
+            let tx = conn.transaction()?;
+            let mut stored = Vec::with_capacity(objects.len());
+            for new in &objects {
+                let existing = match &new.client_id {
+                    Some(client_id) => tx
+                        .query_row(
+                            &format!("SELECT {COLUMNS} FROM objects WHERE client_id = ?1"),
+                            [client_id],
+                            row_to_object,
+                        )
+                        .optional()?,
+                    None => None,
+                };
+                stored.push(match existing {
+                    Some(object) => object,
+                    None => insert_row(&tx, clock, new)?,
+                });
+            }
+            tx.commit()?;
+            Ok(stored)
+        })
+        .await
+    }
+
+    /// Records that `uid` was deleted; returns the deletion time.
+    pub async fn insert_tombstone(&self, uid: &str, kind: ObjectKind) -> Result<Timestamp, DriveError> {
+        let uid = uid.to_owned();
+        self.run(move |conn, clock| {
+            let ts = clock.next();
+            conn.execute(
+                "INSERT OR REPLACE INTO tombstones (uid, kind, deleted_ts) VALUES (?1, ?2, ?3)",
+                params![uid, kind.as_str(), ts.0],
+            )?;
+            Ok(ts)
+        })
+        .await
+    }
+
+    /// The uids among `uids` that have a tombstone.
+    pub async fn tombstoned(&self, uids: Vec<String>) -> Result<HashSet<String>, DriveError> {
+        self.run(move |conn, _| {
+            let mut stmt = conn.prepare("SELECT 1 FROM tombstones WHERE uid = ?1")?;
+            let mut found = HashSet::new();
+            for uid in uids {
+                if stmt.exists([&uid])? {
+                    found.insert(uid);
+                }
+            }
+            Ok(found)
+        })
+        .await
+    }
+
+    /// The processed actions of each stored object among `uids` that has any, oldest first.
+    pub async fn action_histories(&self, uids: Vec<String>) -> Result<Vec<ActionHistory>, DriveError> {
+        self.run(move |conn, _| {
+            let mut stmt = conn.prepare(
+                "SELECT o.kind, a.action_type, a.ts, a.processed_ts FROM actions a \
+                 JOIN objects o ON o.uid = a.object_uid \
+                 WHERE a.object_uid = ?1 AND a.processed_ts IS NOT NULL ORDER BY a.ts, a.processed_ts",
+            )?;
+            let mut histories = Vec::new();
+            for uid in uids {
+                let mut kind = None;
+                let mut actions = Vec::new();
+                let mut rows = stmt.query([&uid])?;
+                while let Some(row) = rows.next()? {
+                    kind = ObjectKind::parse(&row.get::<_, String>(0)?);
+                    actions.push(ActionRecord {
+                        action_type: row.get(1)?,
+                        ts: Timestamp(row.get(2)?),
+                        processed_ts: Timestamp(row.get(3)?),
+                    });
+                }
+                if let (Some(kind), false) = (kind, actions.is_empty()) {
+                    histories.push(ActionHistory { uid, kind, actions });
+                }
+            }
+            Ok(histories)
         })
         .await
     }
@@ -151,6 +207,44 @@ impl DriveStore {
         })
         .await
     }
+}
+
+/// Inserts one object inside an open transaction; the caller commits.
+fn insert_row(tx: &Connection, clock: &Clock, new: &NewObject) -> Result<StoredObject, DriveError> {
+    if let Some(parent) = &new.parent {
+        let kind: Option<String> = tx
+            .query_row("SELECT kind FROM objects WHERE uid = ?1", [parent], |r| r.get(0))
+            .optional()?;
+        if kind.as_deref() != Some(ObjectKind::Folder.as_str()) {
+            return Err(DriveError::InvalidParent);
+        }
+    }
+    let ts = clock.next();
+    let uid = new_uid();
+    let inserted = tx.execute(
+        "INSERT INTO objects (uid, kind, format, title, data, ai_document_id, uniqueness_key, \
+         client_id, parent, revision, metadata_ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        params![
+            uid,
+            new.kind.as_str(),
+            new.format,
+            new.title,
+            new.data,
+            new.ai_document_id,
+            new.uniqueness_key,
+            new.client_id,
+            new.parent,
+            ts.0
+        ],
+    );
+    match inserted {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(err, _)) if err.code == rusqlite::ErrorCode::ConstraintViolation => {
+            return Err(DriveError::UniqueKeyConflict);
+        }
+        Err(err) => return Err(err.into()),
+    }
+    fetch(tx, &uid)?.ok_or(DriveError::NotFound)
 }
 
 fn fetch(conn: &Connection, uid: &str) -> Result<Option<StoredObject>, DriveError> {

@@ -63,7 +63,7 @@ async fn main() -> ExitCode {
         .init();
     tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
     let database = config.drive.resolved_database();
-    let _drive = match DriveStore::open(&database) {
+    let drive = match DriveStore::open(&database) {
         Ok(store) => store,
         Err(err) => {
             eprintln!("cannot open the drive database {}: {err}", database.display());
@@ -81,6 +81,7 @@ async fn main() -> ExitCode {
     let app = router(AppState {
         config: Arc::new(config),
         providers: Arc::new(providers),
+        drive,
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),

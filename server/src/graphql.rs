@@ -9,8 +9,8 @@ const MODEL_CATEGORIES: [&str; 5] = ["agentMode", "planning", "coding", "cliAgen
 
 /// The response body for `operation`, or `None` when the server does not answer it.
 ///
-/// `GetUpdatedCloudObjects` and `GetWorkspacesMetadataForUser` are deliberately
-/// unanswered: a 200 would start the terminal's Drive sync, which this server does not serve.
+/// Drive operations, `GetWorkspacesMetadataForUser` among them, are answered by
+/// `drive::ops` before this is asked.
 pub fn graphql_answer(config: &Config, operation: &str) -> Option<Value> {
     match operation {
         "GetConversationUsage" => Some(user_output(json!({"conversationUsage": []}))),

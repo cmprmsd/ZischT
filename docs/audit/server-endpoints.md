@@ -44,13 +44,21 @@ token:
 
 | Count | Request | Belongs to |
 |---|---|---|
-| 4 | `POST /graphql/v2` `GetUpdatedCloudObjects` | Drive catch-up poll (about every 30 s) |
-| 4 | `POST /graphql/v2` `GetWorkspacesMetadataForUser` | Workspace, team and model metadata poll |
+| 4 | `POST /graphql/v2` `GetUpdatedCloudObjects` | Drive catch-up poll: one attempt and three retries (after about 2, 4 and 8 s) because each failed; then nothing for 10-12 minutes |
+| 4 | `POST /graphql/v2` `GetWorkspacesMetadataForUser` | Workspace, team and model metadata poll (same retry pattern) |
 | 2 | `POST /graphql/v2` `GetRequestLimitInfo` | now refreshed once more at start |
 
 `GetChatGPTConnection` is gone (the feature is switched off). With every
-answer a 404 the client keeps polling at that pace and logged 123 lines in
-two minutes; there is no retry storm.
+answer a 404 the client logged 123 lines in two minutes; there is no retry
+storm. The four poll requests are not a 30 s interval: they are one cycle of
+the periodic poll, which retries a failure three times and then waits
+600-720 s for the next cycle (`docs/research/drive-sync-notes.md` §2.7).
+
+Since the Drive store (plan 3, Task 2) the server answers both polls:
+`GetUpdatedCloudObjects` from the store, `GetWorkspacesMetadataForUser` with
+the teamless body (no workspace, no team). A successful poll is followed by
+`GetCloudEnvironmentsQuery` (answered with an empty list) and starts the
+terminal's Drive upload queue; the poll then repeats every 10-12 minutes.
 
 ## Observed with patch 0008 against the companion server
 

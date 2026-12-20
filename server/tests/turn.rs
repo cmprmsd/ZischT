@@ -11,6 +11,7 @@ use futures::StreamExt;
 use prost::Message as _;
 use tower::ServiceExt;
 use warp_local_server::config::Config;
+use warp_local_server::drive::DriveStore;
 use warp_local_server::http::{router, AppState};
 use warp_local_server::provider::{
     ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
@@ -52,6 +53,7 @@ context_window = 2000
     router(AppState {
         config: Arc::new(config),
         providers: Arc::new(providers),
+        drive: DriveStore::open_in_memory().unwrap(),
     })
 }
 

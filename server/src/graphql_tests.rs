@@ -109,7 +109,7 @@ fn model_choices_list_every_configured_model() {
 }
 
 #[test]
-fn drive_and_workspace_polls_are_not_answered() {
+fn drive_and_workspace_polls_are_left_to_the_drive_module() {
     let config = config();
     assert!(graphql_answer(&config, "GetUpdatedCloudObjects").is_none());
     assert!(graphql_answer(&config, "GetWorkspacesMetadataForUser").is_none());

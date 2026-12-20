@@ -16,13 +16,16 @@ use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
 use crate::config::Config;
+use crate::drive::ops::OpError;
+use crate::drive::DriveStore;
 use crate::provider::Providers;
-use crate::{agent, graphql, helpers};
+use crate::{agent, drive, graphql, helpers};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
     pub providers: Arc<Providers>,
+    pub drive: DriveStore,
 }
 
 /// Builds the application router. Repeated slashes in the request path are
@@ -42,6 +45,9 @@ pub fn router(state: AppState) -> Router {
 /// Largest agent request body. Every request carries the whole conversation,
 /// tool results included, so a long session grows well past a few MiB.
 const AGENT_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Largest GraphQL request body. A Drive create or update carries the whole
+/// object, and a notebook can be several MiB.
+const GRAPHQL_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Largest body of every other endpoint.
 const OTHER_BODY_BYTES: usize = 1024 * 1024;
 /// The body type of the agent endpoints.
@@ -53,7 +59,7 @@ fn routes(state: AppState) -> Router {
     let agent_limit = DefaultBodyLimit::max(AGENT_BODY_BYTES);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/graphql/v2", post(graphql_handler))
+        .route("/graphql/v2", post(graphql_handler).layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES)))
         .route("/ai/generate_input_suggestions", post(helpers::generate_input_suggestions))
         .route("/ai/generate_am_query_suggestions", post(helpers::generate_am_query_suggestions))
         .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
@@ -213,15 +219,37 @@ pub(crate) fn log_field(text: &str) -> String {
     shown
 }
 
+/// Drive operations first, then the canned answers, else 404. The variables are
+/// handed to the Drive module unread; they are never logged.
 async fn graphql_handler(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
-    let from_body = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
+    let mut parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    drop(body);
+    let from_body = parsed
+        .as_ref()
         .and_then(|value| value.get("operationName")?.as_str().map(str::to_owned));
     let operation = from_body.or_else(|| query.get("op").cloned()).unwrap_or_default();
+    let variables = parsed
+        .as_mut()
+        .and_then(|value| value.get_mut("variables"))
+        .map(serde_json::Value::take)
+        .unwrap_or(serde_json::Value::Null);
+    if let Some(result) = drive::ops::handle(&state.drive, &operation, &variables).await {
+        return match result {
+            Ok(answer) => Json(answer).into_response(),
+            Err(OpError::BadVariables(reason)) => {
+                tracing::warn!("drive_bad_request op={} reason={}", log_field(&operation), log_field(&reason));
+                StatusCode::BAD_REQUEST.into_response()
+            }
+            Err(OpError::Storage(_)) => {
+                tracing::warn!("drive_failed op={}", log_field(&operation));
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        };
+    }
     match graphql::graphql_answer(&state.config, &operation) {
         Some(answer) => Json(answer).into_response(),
         None => {
