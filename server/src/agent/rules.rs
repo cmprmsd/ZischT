@@ -11,7 +11,7 @@
 
 use std::fmt::Write as _;
 
-use crate::agent::attachments::{cut, fenced, line, rule};
+use crate::agent::attachments::{cut, fenced, line, rule, TRUNCATED};
 use crate::agent::budget::budget_chars;
 use crate::drive::DriveStore;
 
@@ -85,6 +85,20 @@ pub async fn load(store: &DriveStore) -> Vec<Rule> {
 
 /// Most left-out rules named in the line that reports them.
 const NAMED_LEFT_OUT: usize = 10;
+/// Longest name of a left-out rule in that line, in characters.
+const LEFT_OUT_NAME_CHARS: usize = 80;
+
+/// `name` (already one line) cut to [`LEFT_OUT_NAME_CHARS`] characters,
+/// the cut marked.
+fn short_name(name: &str) -> String {
+    if name.chars().count() <= LEFT_OUT_NAME_CHARS {
+        return name.to_owned();
+    }
+    let marker = format!(" {TRUNCATED}");
+    let keep = LEFT_OUT_NAME_CHARS - marker.chars().count();
+    let start: String = name.chars().take(keep).collect();
+    format!("{start}{marker}")
+}
 
 /// What replaces the rules section when even the rules within the
 /// allowance make the request too large for the model.
@@ -116,7 +130,8 @@ pub fn allowance(context_window: u32) -> usize {
 /// left of the allowance is kept and one that does not is left out, so one
 /// large rule does not silence older small ones. Only when no rule fits is
 /// the newest one kept, its content cut with a `[truncated]` marker. A line
-/// at the end names the rules left out.
+/// at the end counts the rules left out and names those whose names (cut to
+/// 80 characters) still fit in the allowance.
 pub fn select(rules: &[Rule], allowance: usize) -> Selection {
     if rules.is_empty() {
         return Selection::default();
@@ -151,6 +166,7 @@ pub fn select(rules: &[Rule], allowance: usize) -> Selection {
             cut(content, allowance.saturating_sub(name.chars().count())),
         ));
         left_out.remove(0);
+        used = allowance;
     }
 
     let mut text = format!("## Rules from Warp Drive\n\n{RULES_NOTE}\n");
@@ -163,23 +179,34 @@ pub fn select(rules: &[Rule], allowance: usize) -> Selection {
         );
     }
     if !left_out.is_empty() {
+        // The names count against the allowance too: each is cut to
+        // `LEFT_OUT_NAME_CHARS`, and named while it fits in what the kept
+        // rules left; the rest are counted.
         let count = left_out.len();
-        let names: Vec<String> = left_out
-            .iter()
-            .take(NAMED_LEFT_OUT)
-            .map(|index| format!("\"{}\"", named[*index].0))
-            .collect();
-        let more = count.saturating_sub(NAMED_LEFT_OUT);
-        let mut listed = names.join(", ");
-        if more > 0 {
-            let _ = write!(listed, " and {more} more");
+        let mut names: Vec<String> = Vec::new();
+        for index in left_out.iter().take(NAMED_LEFT_OUT) {
+            let name = format!("\"{}\"", short_name(&named[*index].0));
+            let cost = name.chars().count();
+            if used + cost > allowance {
+                break;
+            }
+            used += cost;
+            names.push(name);
         }
+        let more = count - names.len();
         let rules_word = if count == 1 { "rule was" } else { "rules were" };
         let _ = write!(
             text,
             "\n{count} {rules_word} left out, because the rules above use the {allowance} \
-             characters allowed for rules: {listed}.\n"
+             characters allowed for rules"
         );
+        if !names.is_empty() {
+            let _ = write!(text, ": {}", names.join(", "));
+            if more > 0 {
+                let _ = write!(text, " and {more} more");
+            }
+        }
+        text.push_str(".\n");
     }
     Selection {
         section: Some(text.trim_end().to_owned()),

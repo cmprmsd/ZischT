@@ -129,3 +129,55 @@ fn replay_matches_the_terminal() {
     assert_eq!(current.completed.len(), 1);
     assert!(current.pending.is_empty());
 }
+
+#[test]
+fn an_empty_list_with_no_list_yet_creates_no_card() {
+    let mut lists = TodoLists::default();
+    let operations = lists.update(Vec::new());
+    // The no-op operation the terminal neither shows nor applies, so the
+    // call still round-trips through the history.
+    assert_eq!(
+        operations,
+        vec![Operation::MarkTodosCompleted(MarkTodosCompleted {
+            todo_ids: Vec::new()
+        })]
+    );
+    assert_eq!(lists.current(), None);
+    assert_eq!(lists.result_text(), "The todo list is empty.");
+    assert_eq!(lists.arguments(), json!({"todos": []}));
+}
+
+#[test]
+fn the_listing_is_at_most_4000_characters() {
+    let mut lists = TodoLists::default();
+    let many: Vec<Value> = (0..50)
+        .map(|n| json!({"id": format!("{n:02}-{}", "i".repeat(60)), "title": format!("{n:02} {}", "t".repeat(196)), "status": "pending"}))
+        .collect();
+    lists.update(todos(json!({ "todos": many })));
+    let listing = lists.listing().unwrap();
+    assert!(listing.chars().count() <= 4_000 + 60, "{}", listing.chars().count());
+    assert!(listing.contains(crate::agent::attachments::TRUNCATED), "{listing}");
+    // The start and the end are kept.
+    assert!(listing.starts_with("- 00-"), "{listing}");
+    assert!(listing.contains("49 tttt"), "{listing}");
+    // A small list is whole.
+    let mut small = TodoLists::default();
+    small.update(todos(json!({"todos": [{"title": "One", "status": "pending"}]})));
+    assert_eq!(small.listing().unwrap(), "- t1 [in_progress] One");
+}
+
+#[test]
+fn the_result_text_can_be_rebuilt_from_the_arguments() {
+    let mut lists = TodoLists::default();
+    lists.update(todos(json!({"todos": [
+        {"title": "First", "status": "completed"},
+        {"title": "Second\u{2028}line", "status": "in_progress"},
+        {"title": "Third", "status": "pending"}
+    ]})));
+    let arguments = lists.arguments().to_string();
+    assert_eq!(result_text_of_arguments(&arguments), lists.result_text());
+    assert_eq!(
+        result_text_of_arguments(r#"{"todos":[]}"#),
+        "The todo list is empty."
+    );
+}

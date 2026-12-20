@@ -1807,6 +1807,7 @@ async fn history_with_calls_to_a_vanished_server_still_converts() {
         .collect();
     assert_eq!(results.len(), 3);
     assert!(results[0].contains("old result"), "{}", results[0]);
+    assert!(results[1].contains("older result"), "{}", results[1]);
     assert!(results[2].contains("token result"), "{}", results[2]);
     drop(seen_requests);
     let names = offered(&seen, 0);
@@ -1841,7 +1842,9 @@ async fn tool_list_is_capped_and_the_cap_is_reported() {
         .into_iter()
         .filter(|name| name.starts_with("mcp__"))
         .collect();
-    assert_eq!(mcp_names.len(), 64);
+    // The first 64 in name order.
+    let expected: Vec<String> = (0..64).map(|index| format!("mcp__big__tool_{index:03}")).collect();
+    assert_eq!(mcp_names, expected);
     let system = system_of(&seen);
     assert!(system.contains("236"), "{system}");
     assert!(system.contains("left out"), "{system}");
@@ -1858,11 +1861,14 @@ async fn tool_list_is_capped_and_the_cap_is_reported() {
     );
     let events = post_agent(&app, request).await;
     assert!(is_done(events.last().unwrap()), "{:?}", events.last());
-    let mcp_count = offered(&seen, 0)
-        .iter()
+    let mcp_names: Vec<String> = offered(&seen, 0)
+        .into_iter()
         .filter(|name| name.starts_with("mcp__"))
-        .count();
-    assert!(mcp_count < 64, "{mcp_count}");
+        .collect();
+    let mcp_count = mcp_names.len();
+    assert!(mcp_count > 0 && mcp_count < 64, "{mcp_count}");
+    let expected: Vec<String> = (0..mcp_count).map(|index| format!("mcp__big__tool_{index:03}")).collect();
+    assert_eq!(mcp_names, expected);
     let system = system_of(&seen);
     assert!(system.contains(&format!("{}", 300 - mcp_count)), "{system}");
 }
@@ -3709,10 +3715,10 @@ async fn answers_are_rendered_as_question_and_chosen_labels() {
         "{answer}"
     );
     assert!(!answer.contains("Postgres"), "{answer}");
-    // Free text is the user's own words, fenced.
-    assert!(answer.contains("own words"), "{answer}");
+    // Free text is the user's own words, fenced, after its own label (the
+    // heading's "own words" does not count).
     assert!(
-        answer.contains("````\nand ``` the docs build\n````"),
+        answer.contains("lint, e2e\nIn the user's own words:\n````\nand ``` the docs build\n````"),
         "{answer}"
     );
 
@@ -4662,4 +4668,283 @@ async fn auto_compact_summarises_enough_for_the_largest_summary_to_fit() {
     assert_eq!(budget::fit(&mut largest, 12_000), Ok(()));
     assert_eq!(largest.len(), chat.len(), "no kept turn dropped");
     assert!(chat.iter().any(|m| m.content.contains(&last)));
+}
+
+// ---------------------------------------------------------------------------
+// Task 10a
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_cli_query_after_its_subtask_was_closed_opens_a_new_subtask() {
+    use warp_multi_agent_api::AgentType;
+    // The sub-task S was closed (its call answered with its transcript), so
+    // the terminal lists the root only; a query from the command's view
+    // still comes marked for the CLI agent.
+    let root = Task {
+        id: "R".to_owned(),
+        messages: vec![
+            history_user("R", "r0", "first question"),
+            history_text("R", "r1", "first answer"),
+            history_subagent_call("SUB", "S", "blk-9"),
+            history_subagent_result("SUB", "User:\nanswer its prompt"),
+        ],
+        ..Default::default()
+    };
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("Still waiting.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("is it done?", AgentType::Cli)], vec![root]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    // A new sub-task under the root, on the closed one's command.
+    let created = created_tasks(&events);
+    assert_eq!(created.len(), 1, "{created:?}");
+    let sub = created[0].id.clone();
+    assert_eq!(parent_of(created[0]), "R");
+    assert_ne!(sub, "S");
+    let call = tool_calls(&events)
+        .into_iter()
+        .find_map(|call| match &call.tool {
+            Some(Tool::Subagent(subagent)) => Some(subagent.clone()),
+            _ => None,
+        })
+        .expect("the new subagent call");
+    assert_eq!(call.task_id, sub);
+    assert!(matches!(
+        &call.metadata,
+        Some(warp_multi_agent_api::message::tool_call::subagent::Metadata::Cli(cli))
+            if cli.command_id == "blk-9"
+    ));
+    // The answer is the sub-task's; nothing is closed again.
+    assert!(subagent_results(&events, "R").is_empty());
+    for message in added_messages(&events) {
+        if !matches!(&message.message, Some(message::Message::ToolCall(ToolCall { tool: Some(Tool::Subagent(_)), .. }))) {
+            assert_eq!(message.task_id, sub, "{message:?}");
+        }
+    }
+    {
+        let seen = seen.lock().unwrap();
+        assert_valid_chat(&seen[0].messages);
+        assert_eq!(seen[0].messages.last().unwrap().content, "is it done?");
+        assert!(!seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
+    }
+
+    // With no CLI sub-task ever, such a query stays on the root.
+    let root = Task {
+        id: "R".to_owned(),
+        messages: vec![
+            history_user("R", "r0", "first question"),
+            history_text("R", "r1", "first answer"),
+        ],
+        ..Default::default()
+    };
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("hello", AgentType::Cli)], vec![root]),
+    )
+    .await;
+    assert!(created_tasks(&events).is_empty());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "R", "{message:?}");
+    }
+}
+
+/// A todo list the server wrote in root task "R" (no call: a list replayed
+/// from history), then a summary.
+fn root_with_todos_and_summary(tail: Vec<Message>) -> Task {
+    use warp_multi_agent_api::message::update_todos::Operation;
+    use warp_multi_agent_api::{CreateTodoList, TodoItem};
+    let mut summary = in_task(
+        "R",
+        "r3",
+        message::Message::Summarization(message::Summarization {
+            finished_duration: Some(Default::default()),
+            summary_type: Some(message::summarization::SummaryType::ConversationSummary(
+                message::summarization::ConversationSummary {
+                    summary: "THE-SUMMARY".to_owned(),
+                    token_count: 3,
+                },
+            )),
+        }),
+    );
+    summary.server_message_data = warp_local_server::agent::history::SUMMARY_DATA.to_owned();
+    let mut messages = vec![
+        history_user("R", "r0", "plan it"),
+        in_task(
+            "R",
+            "r1",
+            message::Message::UpdateTodos(message::UpdateTodos {
+                operation: Some(Operation::CreateTodoList(CreateTodoList {
+                    initial_todos: vec![TodoItem {
+                        id: "t1".to_owned(),
+                        title: "TODO-ITEM-ONE".to_owned(),
+                        ..Default::default()
+                    }],
+                })),
+            }),
+        ),
+        history_text("R", "r2", "planned"),
+        summary,
+    ];
+    messages.extend(tail);
+    Task {
+        id: "R".to_owned(),
+        messages,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn the_todo_listing_after_a_summary_is_left_out_in_a_cli_subtask() {
+    use warp_multi_agent_api::AgentType;
+    // On the root the summary carries the list.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    post_agent(
+        &app,
+        cli_request(
+            vec![query_for("go on", AgentType::Primary)],
+            vec![root_with_todos_and_summary(vec![])],
+        ),
+    )
+    .await;
+    let first = seen.lock().unwrap()[0].messages[1].content.clone();
+    assert!(first.contains("THE-SUMMARY") && first.contains("TODO-ITEM-ONE"), "{first}");
+
+    // In a CLI sub-task (which may not use todos) it does not.
+    let mut root = root_with_todos_and_summary(vec![history_subagent_call("SUB", "S", "blk-9")]);
+    root.messages.iter_mut().for_each(|m| m.task_id = "R".to_owned());
+    let subtask = Task {
+        id: "S".to_owned(),
+        dependencies: Some(warp_multi_agent_api::task::Dependencies {
+            parent_task_id: "R".to_owned(),
+        }),
+        messages: vec![history_user("S", "s0", "answer its prompt"), history_text("S", "s1", "Typing.")],
+        ..Default::default()
+    };
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![query_for("is it done?", AgentType::Cli)], vec![subtask, root]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "S", "{message:?}");
+    }
+    let messages = seen.lock().unwrap()[0].messages.clone();
+    assert!(messages[1].content.contains("THE-SUMMARY"), "{:?}", messages[1]);
+    assert!(
+        messages.iter().all(|m| !m.content.contains("TODO-ITEM-ONE")),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_shell_call_then_a_todo_call_go_out_in_that_order() {
+    let (app, seen) = scripted(vec![Ok(vec![
+        Ok(call_with_id("S", "run_shell_command", r#"{"command":"make test"}"#)),
+        Ok(call_with_id("U", "update_todos", TWO_TODOS)),
+    ])]);
+    let events = post_agent(&app, todo_request(vec![user_query("do it")], vec![], true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    // One provider round: the shell command's result comes with the next request.
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let kinds: Vec<&str> = added_messages(&events)
+        .into_iter()
+        .filter_map(|m| match &m.message {
+            Some(message::Message::ToolCall(_)) => Some("call"),
+            Some(message::Message::UpdateTodos(_)) => Some("todos"),
+            Some(message::Message::ToolCallResult(_)) => Some("todo_result"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["call", "todos", "todo_result"]);
+
+    // The next request converts to one assistant message with both calls,
+    // each answered.
+    let task = task_after(Vec::new(), &events);
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let result = tool_result(
+        "S",
+        tool_call_result::Result::RunShellCommand(RunShellCommandResult {
+            command: "make test".to_owned(),
+            result: Some(run_shell_command_result::Result::CommandFinished(
+                ShellCommandFinished {
+                    output: "ok".to_owned(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        }),
+    );
+    let events = post_agent(&app, todo_request(vec![result], vec![task], true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    assert_valid_chat(&seen[0].messages);
+    let calls: Vec<&str> = seen[0]
+        .messages
+        .iter()
+        .flat_map(|m| m.tool_calls.iter().map(|c| c.id.as_str()))
+        .collect();
+    assert_eq!(calls, ["S", "U"]);
+    assert!(!answer_to_in(&seen[0], "U").contains("rejected"));
+    assert!(answer_to_in(&seen[0], "S").contains("ok"));
+}
+
+fn answer_to_in(request: &ChatRequest, id: &str) -> String {
+    request
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(id))
+        .unwrap_or_else(|| panic!("no answer to {id}"))
+        .content
+        .clone()
+}
+
+#[tokio::test]
+async fn a_todo_call_beside_an_invalid_call_is_repaired_not_written() {
+    let (app, seen) = scripted(vec![
+        Ok(vec![
+            Ok(call_with_id("U", "update_todos", TWO_TODOS)),
+            Ok(call_with_id("G", "run_shell_command", "{not json")),
+        ]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("Retrying later.".to_owned()))]),
+    ]);
+    let events = post_agent(&app, todo_request(vec![user_query("do it")], vec![], true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    // Nothing of the failed round reaches the terminal: no todo list either.
+    assert!(todo_updates(&events).is_empty());
+    assert!(tool_calls(&events).is_empty());
+    assert_eq!(streamed_text(&events), "Retrying later.");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_valid_chat(&seen[1].messages);
+    assert!(answer_to_in(&seen[1], "U").starts_with("Not run"), "{}", answer_to_in(&seen[1], "U"));
+    assert!(answer_to_in(&seen[1], "G").contains("not valid JSON"));
+}
+
+#[tokio::test]
+async fn an_empty_first_todo_list_writes_no_card() {
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(call_with_id("U", "update_todos", r#"{"todos":[]}"#))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("Nothing to do.".to_owned()))]),
+    ]);
+    let events = post_agent(&app, todo_request(vec![user_query("q")], vec![], true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let updates = todo_updates(&events);
+    assert_eq!(updates.len(), 1);
+    assert!(matches!(
+        operation(updates[0]),
+        message::update_todos::Operation::MarkTodosCompleted(marked) if marked.todo_ids.is_empty()
+    ));
+    assert_eq!(answer_to(&seen, 1, "U"), "The todo list is empty.");
+    // And the call is still there in the next request.
+    let task = task_after(Vec::new(), &events);
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    post_agent(&app, todo_request(vec![user_query("next")], vec![task], true)).await;
+    let seen = seen.lock().unwrap();
+    assert_valid_chat(&seen[0].messages);
+    assert_eq!(answer_to_in(&seen[0], "U"), "The todo list is empty.");
 }

@@ -548,3 +548,133 @@ fn resources_are_read_by_uri_through_one_function() {
     let names = names(&super::catalogue(&not_supported));
     assert_eq!(names, vec!["mcp__mock__proof_token"]);
 }
+
+// ---------------------------------------------------------------------------
+// Task 10a
+// ---------------------------------------------------------------------------
+
+/// The tools of a crafted listing: "a.b" and "a_b" collide on
+/// `mcp__files__a_b`, and a third tool is literally named like the suffixed
+/// name "a.b" gets, so its plain name would equal it.
+fn crafted_tools() -> Vec<McpTool> {
+    let suffix = fnv1a(&[ID_A, "a.b"]);
+    vec![
+        tool("a.b", "", object_schema()),
+        tool("a_b", "", object_schema()),
+        tool(&format!("a_b_{suffix:08x}"), "", object_schema()),
+    ]
+}
+
+fn targets(catalogue: &McpCatalogue) -> Vec<(String, String)> {
+    names(catalogue)
+        .into_iter()
+        .map(|name| {
+            let target = catalogue.resolve(&name).expect(&name);
+            (name, target.tool)
+        })
+        .collect()
+}
+
+#[test]
+fn final_names_are_unique_even_when_a_suffixed_name_equals_a_plain_one() {
+    let catalogue = catalogue(&request(vec![server(ID_A, "files", crafted_tools())], &[]));
+    let names = names(&catalogue);
+    assert_eq!(names.len(), 3, "{names:?}");
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 3, "{names:?}");
+    for name in &names {
+        assert!(valid_name(name), "{name}");
+    }
+    // Every tool is reached through its own name.
+    let mut tools: Vec<String> = targets(&catalogue).into_iter().map(|(_, tool)| tool).collect();
+    tools.sort();
+    let mut expected: Vec<String> = crafted_tools().into_iter().map(|tool| tool.name).collect();
+    expected.sort();
+    assert_eq!(tools, expected);
+
+    // The same names whatever the order, and when another tool is added.
+    let mut reversed = crafted_tools();
+    reversed.reverse();
+    let again = catalogue_of(vec![server(ID_A, "files", reversed)]);
+    assert_eq!(targets(&again), targets(&catalogue));
+    let mut more = crafted_tools();
+    more.push(tool("other", "", object_schema()));
+    let with_more = catalogue_of(vec![server(ID_A, "files", more)]);
+    let kept: Vec<(String, String)> = targets(&with_more)
+        .into_iter()
+        .filter(|(_, tool)| tool != "other")
+        .collect();
+    assert_eq!(kept, targets(&catalogue));
+}
+
+fn catalogue_of(servers: Vec<McpServer>) -> McpCatalogue {
+    catalogue(&request(servers, &[]))
+}
+
+#[test]
+fn a_colliding_pair_keeps_its_names_when_reordered_or_joined() {
+    let pair = |first: &str, second: &str| {
+        vec![
+            server(ID_A, "files", vec![tool(first, "", object_schema())]),
+            server(ID_B, "files", vec![tool(second, "", object_schema())]),
+        ]
+    };
+    let one = catalogue_of(pair("read", "read"));
+    let mut swapped = pair("read", "read");
+    swapped.reverse();
+    let two = catalogue_of(swapped);
+    assert_eq!(names(&one), names(&two));
+    for name in names(&one) {
+        assert_eq!(one.resolve(&name), two.resolve(&name), "{name}");
+    }
+    let mut joined = pair("read", "read");
+    joined[0].tools.push(tool("write", "", object_schema()));
+    let three = catalogue_of(joined);
+    for name in names(&one) {
+        assert_eq!(three.resolve(&name), one.resolve(&name), "{name}");
+    }
+}
+
+#[test]
+fn the_resource_function_counts_against_the_mcp_share() {
+    let mut docs = server(
+        ID_B,
+        "docs",
+        (0..20)
+            .map(|n| tool(&format!("tool_{n:02}"), &"d".repeat(200), object_schema()))
+            .collect(),
+    );
+    docs.resources = (0..32)
+        .map(|n| McpResource {
+            uri: format!("docs://page-{n:02}"),
+            name: format!("Page {n}"),
+            description: "p".repeat(200),
+            mime_type: "text/markdown".into(),
+        })
+        .collect();
+    let full = catalogue_of(vec![docs]);
+    for share in [1_500, 3_000, 6_000] {
+        let narrowed = full.within(share);
+        assert!(
+            narrowed.spec_chars() <= share,
+            "{share}: {} characters",
+            narrowed.spec_chars()
+        );
+        let specs = narrowed.specs();
+        let read = specs
+            .iter()
+            .find(|spec| spec.name == READ_RESOURCE)
+            .expect("read_mcp_resource is still offered");
+        assert!(read.description.contains("docs://page-00"), "{}", read.description);
+        assert!(!read.description.contains("docs://page-31"), "{}", read.description);
+        assert!(read.description.contains("… and "), "{}", read.description);
+        assert!(read.description.contains(" more resources"), "{}", read.description);
+    }
+    // A share too small for even one listed resource offers no function
+    // for them, and fewer tools.
+    let tiny = full.within(300);
+    assert!(tiny.spec_chars() <= 300, "{}", tiny.spec_chars());
+    assert!(!tiny.names().contains(&READ_RESOURCE));
+}

@@ -96,7 +96,9 @@ pub fn render_user_query(
 }
 
 /// The query text followed by a section for each kind of context it carries.
-/// Nothing attached gives the query text unchanged.
+/// Nothing attached gives the query text unchanged. For a session that does
+/// not offer `send_input_to_command`: a running command's section names
+/// only `wait_for_command` (`render_query_offering` otherwise).
 // `executed_shell_commands` is deprecated in the protocol, but it is where
 // the terminal sends attached blocks.
 pub fn render_query(
@@ -305,9 +307,14 @@ fn pick_images(images: &[Image], mode: Images) -> (Vec<ImagePart>, Option<String
     match mode {
         Images::Earlier => {
             let note = if total == 1 {
-                "(1 image was attached earlier)".to_owned()
+                "(1 image was attached earlier and is no longer shown; ask the user to attach \
+                 it again if it is needed.)"
+                    .to_owned()
             } else {
-                format!("({total} images were attached earlier)")
+                format!(
+                    "({total} images were attached earlier and are no longer shown; ask the user \
+                     to attach them again if they are needed.)"
+                )
             };
             (Vec::new(), Some(note))
         }

@@ -163,7 +163,8 @@ async fn rules_beyond_the_limit_are_dropped_newest_kept() {
             content: "y".repeat(1_000),
         });
     }
-    let text = select(&many, 1_000).section.unwrap();
+    // Room for "fits" and ten names of 15 characters, not for another rule.
+    let text = select(&many, 1_100).section.unwrap();
     assert!(text.contains("12 rules were left out"), "{text}");
     assert!(text.contains("\"big-9 ## Forged\""), "{text}");
     assert!(!text.contains("big-10"), "{text}");
@@ -290,4 +291,42 @@ async fn rule_text_is_not_logged() {
     assert_eq!(warnings.len(), 1, "{text}");
     assert!(warnings[0].contains("rules_unavailable"), "{text}");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn left_out_rule_names_are_cut_and_counted_against_the_allowance() {
+    let rule = |name: String, content: &str| Rule {
+        uid: name.clone(),
+        name,
+        content: content.into(),
+    };
+    // A long name is cut to 80 characters.
+    let rules = vec![
+        rule("kept".into(), &"k".repeat(100)),
+        rule(format!("N{}", "n".repeat(500)), &"x".repeat(5_000)),
+    ];
+    let selection = select(&rules, 400);
+    assert_eq!((selection.kept, selection.left_out), (1, 1));
+    let text = selection.section.unwrap();
+    assert!(!text.contains(&"n".repeat(100)), "{text}");
+    let named = text.rsplit("for rules: ").next().unwrap();
+    assert!(named.starts_with("\"N"), "{text}");
+    let quoted = named.split('"').nth(1).unwrap();
+    assert!(quoted.chars().count() <= 80, "{quoted}");
+    assert!(quoted.contains("[truncated]"), "{quoted}");
+
+    // Names take from the allowance: with the kept rules using all of it,
+    // the left-out ones are counted, not named.
+    let rules = vec![
+        rule("full".into(), &"f".repeat(396)),
+        rule("gone-a".into(), &"x".repeat(1_000)),
+        rule("gone-b".into(), &"x".repeat(1_000)),
+    ];
+    let text = select(&rules, 400).section.unwrap();
+    assert!(text.contains("2 rules were left out"), "{text}");
+    assert!(!text.contains("gone-a") && !text.contains("gone-b"), "{text}");
+    // With room for one name, one is named and the other counted.
+    let text = select(&rules, 408).section.unwrap();
+    assert!(text.contains("\"gone-a\" and 1 more"), "{text}");
+    assert!(!text.contains("gone-b"), "{text}");
 }

@@ -36,8 +36,8 @@ pub const TODO_TITLE_CHARS: usize = 200;
 pub const TODO_DESCRIPTION_CHARS: usize = 1_000;
 /// Longest id the model may give an item.
 const TODO_ID_CHARS: usize = 64;
-/// Most characters of [`TodoLists::listing`]: a line per item at most.
-pub const LISTING_CHARS: usize = MAX_TODOS * (TODO_ID_CHARS + TODO_TITLE_CHARS + 120);
+/// Most characters of [`TodoLists::listing`], the cut marked.
+pub const LISTING_CHARS: usize = 4_000;
 
 pub fn spec() -> ToolSpec {
     ToolSpec {
@@ -255,6 +255,10 @@ impl TodoLists {
             {
                 update_operations(current, &items)
             }
+            // An empty list with none to update: no list is created (the
+            // terminal would show an empty card); the no-op below keeps the
+            // call in the history.
+            None if items.is_empty() => Vec::new(),
             _ => create_operations(&items),
         };
         let operations = if operations.is_empty() {
@@ -370,19 +374,51 @@ impl TodoLists {
 
     /// What the model is told after an update: the list with ids.
     pub fn result_text(&self) -> String {
-        let items = self.items_with_status();
-        if items.is_empty() {
-            return "The todo list is empty.".to_owned();
-        }
-        let lines: Vec<String> = items
-            .iter()
-            .map(|(item, status)| format!("- {} [{status}] {}", item.id, line(&item.title)))
-            .collect();
-        format!(
-            "The todo list is updated and shown to the user. Items by id:\n{}",
-            lines.join("\n")
+        result_text_of(
+            self.items_with_status()
+                .into_iter()
+                .map(|(item, status)| (item.id.as_str(), status, item.title.as_str())),
         )
     }
+}
+
+/// The result text for a list of (id, status, title).
+fn result_text_of<'a>(items: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> String {
+    let lines: Vec<String> = items
+        .map(|(id, status, title)| format!("- {id} [{status}] {}", line(title)))
+        .collect();
+    if lines.is_empty() {
+        return "The todo list is empty.".to_owned();
+    }
+    format!(
+        "The todo list is updated and shown to the user. Items by id:\n{}",
+        lines.join("\n")
+    )
+}
+
+/// The result the server wrote for an `update_todos` call, from the call's
+/// arguments as the history rebuilds them ([`TodoLists::arguments`] of the
+/// list the call left): for a call whose result the terminal did not send
+/// back. Arguments that do not read as such a list give the empty list's
+/// text.
+pub fn result_text_of_arguments(arguments: &str) -> String {
+    let value: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let items: Vec<(&str, &str, &str)> = value["todos"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    (
+                        item["id"].as_str().unwrap_or_default(),
+                        item["status"].as_str().unwrap_or_default(),
+                        item["title"].as_str().unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    result_text_of(items.into_iter())
 }
 
 /// True when the model sets an item the current list has completed back to

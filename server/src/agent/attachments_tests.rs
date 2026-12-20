@@ -559,7 +559,10 @@ fn images_of_an_earlier_query_are_named_not_sent() {
     let earlier = render_query(&query("q"), Some(&context), Images::Earlier);
     assert!(earlier.images.is_empty());
     assert!(
-        earlier.text.contains("(2 images were attached earlier)"),
+        earlier.text.contains(
+            "(2 images were attached earlier and are no longer shown; ask the user to attach \
+             them again if they are needed.)"
+        ),
         "{}",
         earlier.text
     );
