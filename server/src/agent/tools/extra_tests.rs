@@ -645,6 +645,42 @@ fn too_many_options_are_repaired_not_sent() {
     assert!(one(json!({"question": "Q?", "options": ["a", "b"], "recommended": null})).is_ok());
 }
 
+/// Real models (glm-5.3 in Task 10) send options as objects with a label and
+/// a description, as other agents' question tools take them; the label is
+/// the option, the rest is dropped. Anything else is repaired with a hint.
+#[test]
+fn option_objects_are_taken_by_their_label() {
+    let parsed = ask(json!({"questions": [{
+        "question": "Which file should I delete?",
+        "options": [
+            {"label": "report-old.txt", "description": "Old draft", "recommended": true},
+            "report-2023.txt",
+            {"label": "Both", "description": "Delete both files"}
+        ],
+        "recommended": 0
+    }]}))
+    .unwrap();
+    let labels: Vec<&str> = choice(&questions_of(&parsed)[0])
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["report-old.txt", "report-2023.txt", "Both"]);
+    // The label's own checks still apply.
+    let one = |options: Value| ask(json!({"questions": [{"question": "Q?", "options": options}]}));
+    let twice = one(json!([{"label": "Yes"}, "Yes"])).unwrap_err();
+    assert!(twice.contains("unique"), "{twice}");
+    for bad in [
+        json!([{"labeled": "a"}, "b"]),
+        json!([{"label": 1}, "b"]),
+        json!([["a"], "b"]),
+        json!([null, "b"]),
+    ] {
+        let wrong = one(bad.clone()).unwrap_err();
+        assert!(wrong.contains("plain string"), "{bad}: {wrong}");
+    }
+}
+
 #[test]
 fn ask_user_spec_names_its_bounds() {
     let spec = specs(&[ToolType::AskUserQuestion])

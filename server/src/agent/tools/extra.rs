@@ -806,10 +806,30 @@ struct AskUserArguments {
 #[derive(Deserialize)]
 struct QuestionArgument {
     question: String,
-    options: Vec<String>,
+    /// Plain strings, as the schema says, or objects with a string `label`
+    /// (other agents' question tools take `{label, description}`, and real
+    /// models send that shape here too): see `option_label`.
+    options: Vec<Value>,
     multi_select: Option<bool>,
     recommended: Option<i64>,
 }
+
+/// An option's label: the option itself when it is a string, else the
+/// string `label` of an object (its other fields, such as a description,
+/// are dropped: the card shows labels only).
+fn option_label(option: &Value) -> Result<&str, String> {
+    match option {
+        Value::String(label) => Ok(label),
+        Value::Object(fields) => match fields.get("label") {
+            Some(Value::String(label)) => Ok(label),
+            _ => Err(OPTION_SHAPE.to_owned()),
+        },
+        _ => Err(OPTION_SHAPE.to_owned()),
+    }
+}
+
+const OPTION_SHAPE: &str = "each option must be a plain string label, as in \
+                            \"options\": [\"Yes\", \"No\"].";
 
 /// The id of question `index` (0-based); the terminal echoes it back.
 fn question_id(index: usize) -> String {
@@ -845,8 +865,8 @@ fn question(
         &format!("options has {count} entries; give {MIN_OPTIONS} to {MAX_OPTIONS} options."),
     )?;
     let mut labels: Vec<&str> = Vec::with_capacity(count);
-    for label in &argument.options {
-        let label = label.trim();
+    for option in &argument.options {
+        let label = option_label(option)?.trim();
         require(!label.is_empty(), "an option label is empty.")?;
         require(
             !label.contains(['\n', '\r']),
