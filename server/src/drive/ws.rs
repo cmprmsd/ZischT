@@ -5,7 +5,9 @@
 //! 1. [`await_init`]: unauthenticated. The server sends nothing and delivers no change
 //!    until a `connection_init` with the right token arrives (the upgrade itself
 //!    carries no `Authorization` header, sync §4.2); a wrong or missing token closes
-//!    with 4403, no `connection_init` within 10 s with 4408.
+//!    with 4403, no `connection_init` within 3 s with 4408 (the terminal sends it at
+//!    once). At most `MAX_WAITING` sockets wait in this phase; they do not count as
+//!    connections, neither for `MAX_CONNECTIONS` nor for clearing the edit holds.
 //! 2. [`serve`]: acknowledged. Each `subscribe` is followed by a `TeamMembershipsChanged`
 //!    nudge that makes the terminal re-poll (sync §4.9); then every change published to
 //!    the hub goes to every subscription as a `next` message (sync §4.5). The server
@@ -30,7 +32,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::{interval_at, sleep, timeout, Instant, MissedTickBehavior};
 
-use super::hub::Slot;
+use super::hub::{Slot, Waiting};
 use super::wire::{action_history_json, metadata_json, typed_object_json, typename};
 use super::{Change, Timestamp};
 use crate::http::{log_field, token_matches, AppState, Throttle, TOKEN_REJECTIONS};
@@ -40,7 +42,7 @@ pub const PROTOCOL: &str = "graphql-transport-ws";
 /// The one subscription the terminal opens (sync §4.4).
 const OPERATION: &str = "GetWarpDriveUpdates";
 /// How long an upgraded socket may stay without `connection_init`.
-const INIT_TIMEOUT: Duration = Duration::from_secs(10);
+const INIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often the server sends a protocol `ping`.
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 /// Pings that may go unanswered; the connection is dropped when one more is due.
@@ -54,8 +56,12 @@ const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 /// Subscriptions one connection may hold; the terminal opens one.
 const MAX_SUBSCRIPTIONS: usize = 8;
 
-/// Refusals of upgrades over the connection limit.
+/// Refusals of connections over the connection limit.
 static FULL_REJECTIONS: Throttle = Throttle::new(Duration::from_secs(60));
+/// Refusals of upgrades: malformed, without the subprotocol, or over the waiting limit.
+static UPGRADE_REFUSALS: Throttle = Throttle::new(Duration::from_secs(60));
+/// Sockets that ended before they were acknowledged.
+static ENDED_BEFORE_ACK: Throttle = Throttle::new(Duration::from_secs(60));
 
 /// `GET /graphql/v2`. Admission (Origin, `Sec-Fetch-Site`, Host) was checked by the
 /// `authenticate` middleware, which lets the upgrade through without a bearer header.
@@ -72,7 +78,12 @@ pub async fn upgrade(
             return StatusCode::NOT_FOUND.into_response();
         }
         Err(rejection) => {
-            tracing::warn!("drive_ws refused: {}", log_field(&rejection.body_text()));
+            if UPGRADE_REFUSALS.due(std::time::Instant::now()) {
+                tracing::warn!(
+                    "drive_ws refused: {} (reported at most once a minute)",
+                    log_field(&rejection.body_text())
+                );
+            }
             return rejection.into_response();
         }
     };
@@ -81,20 +92,26 @@ pub async fn upgrade(
         .max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES);
     if upgrade.selected_protocol().is_none() {
-        tracing::warn!("drive_ws refused: the {PROTOCOL} subprotocol was not offered");
+        if UPGRADE_REFUSALS.due(std::time::Instant::now()) {
+            tracing::warn!(
+                "drive_ws refused: the {PROTOCOL} subprotocol was not offered (reported at most once a minute)"
+            );
+        }
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Some(slot) = state.hub.try_connect() else {
+    let Some(waiting) = state.hub.try_connect() else {
         if state.hub.is_shutting_down() {
             tracing::info!("drive_ws refused: shutting down");
-        } else if FULL_REJECTIONS.due(std::time::Instant::now()) {
-            tracing::warn!("drive_ws refused: too many connections (reported at most once a minute)");
+        } else if UPGRADE_REFUSALS.due(std::time::Instant::now()) {
+            tracing::warn!(
+                "drive_ws refused: too many sockets waiting for connection_init (reported at most once a minute)"
+            );
         }
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     upgrade
         .on_failed_upgrade(|err| tracing::debug!("drive_ws upgrade failed: {err}"))
-        .on_upgrade(move |socket| connection(socket, state, slot))
+        .on_upgrade(move |socket| connection(socket, state, waiting))
 }
 
 /// The `next` message carrying `change` to subscription `subscription_id` (sync §4.5).
@@ -164,7 +181,7 @@ struct Incoming {
 }
 
 /// How the server ends a connection.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Closing {
     code: u16,
     reason: &'static str,
@@ -177,13 +194,58 @@ const INIT_TIMED_OUT: Closing = Closing { code: 4408, reason: "Connection initia
 const FORBIDDEN: Closing = Closing { code: 4403, reason: "Forbidden" };
 const INVALID: Closing = Closing { code: 4400, reason: "Invalid message received" };
 const TOO_MANY_INITS: Closing = Closing { code: 4429, reason: "Too many initialisation requests" };
+/// The connection limit was reached when this socket's `connection_init` arrived:
+/// 1013 "Try Again Later", the websocket counterpart of the upgrade's 503. The
+/// terminal counts both as a failed attempt and retries after 25-40 s (sync §4.8).
+const TOO_MANY_CONNECTIONS: Closing = Closing { code: 1013, reason: "Too many connections" };
 const DUPLICATE_ID: Closing = Closing { code: 4409, reason: "Subscriber already exists" };
 const TOO_MANY_SUBSCRIPTIONS: Closing = Closing { code: 4400, reason: "Too many subscriptions" };
 
-/// One upgraded socket, from upgrade to close. `slot` holds its place among the
-/// connections until this returns.
-async fn connection(mut socket: WebSocket, state: AppState, slot: Slot) {
-    serve_connection(&mut socket, &state).await;
+/// One upgraded socket, from upgrade to close. `waiting` holds its place among the
+/// sockets waiting for `connection_init` until it is acknowledged or ends.
+async fn connection(mut socket: WebSocket, state: AppState, waiting: Waiting) {
+    tracing::debug!("drive_ws connected");
+    let slot = match await_init(&mut socket, &state).await {
+        Ok(slot) => slot,
+        Err(ending) => {
+            if let Some(closing) = ending {
+                close(&mut socket, closing).await;
+            }
+            drop(waiting);
+            log_end_before_ack(ending);
+            return;
+        }
+    };
+    drop(waiting);
+    match serve(&mut socket, &state).await {
+        Some(closing) => {
+            close(&mut socket, closing).await;
+            tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
+        }
+        None => tracing::info!("drive_ws closed by the client"),
+    }
+    release(slot, &state).await;
+}
+
+/// A peer without the token can end sockets as fast as it opens them, so these
+/// lines are throttled; the shutdown's are not.
+fn log_end_before_ack(ending: Option<Closing>) {
+    match ending {
+        Some(closing) if closing == SHUTTING_DOWN => {
+            tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
+        }
+        _ if !ENDED_BEFORE_ACK.due(std::time::Instant::now()) => {}
+        Some(closing) => tracing::info!(
+            "drive_ws closed code={} reason={} (reported at most once a minute)",
+            closing.code,
+            closing.reason
+        ),
+        None => tracing::info!("drive_ws closed by the client before connection_init (reported at most once a minute)"),
+    }
+}
+
+/// Gives an acknowledged connection's slot back.
+async fn release(slot: Slot, state: &AppState) {
     drop(slot);
     // Nobody left to receive a push: forget the edit holds, including those of
     // terminals that were killed while editing (plan, Task 6 finding 22).
@@ -199,24 +261,10 @@ async fn connection(mut socket: WebSocket, state: AppState, slot: Slot) {
     }
 }
 
-async fn serve_connection(socket: &mut WebSocket, state: &AppState) {
-    tracing::debug!("drive_ws connected");
-    let ending = match await_init(socket, state).await {
-        Ok(()) => serve(socket, state).await,
-        Err(ending) => ending,
-    };
-    match ending {
-        Some(closing) => {
-            close(socket, closing).await;
-            tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
-        }
-        None => tracing::info!("drive_ws closed by the client"),
-    }
-}
-
-/// Phase 1: wait for a valid `connection_init`, answer it with `connection_ack`.
-/// Nothing is sent before that. `Err(None)` means the peer went away.
-async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<(), Option<Closing>> {
+/// Phase 1: wait for a valid `connection_init`, take a connection slot and answer
+/// with `connection_ack`. Nothing is sent before that. `Err(None)` means the peer
+/// went away.
+async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<Slot, Option<Closing>> {
     let deadline = sleep(INIT_TIMEOUT);
     tokio::pin!(deadline);
     let shutdown = state.hub.shutting_down();
@@ -246,9 +294,21 @@ async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<(), Opti
             }
             return Err(Some(FORBIDDEN));
         }
-        send_json(socket, &json!({"type": "connection_ack"})).await.map_err(|()| None)?;
+        let Some(slot) = state.hub.try_acknowledge() else {
+            if state.hub.is_shutting_down() {
+                return Err(Some(SHUTTING_DOWN));
+            }
+            if FULL_REJECTIONS.due(std::time::Instant::now()) {
+                tracing::warn!("drive_ws refused: too many connections (reported at most once a minute)");
+            }
+            return Err(Some(TOO_MANY_CONNECTIONS));
+        };
+        if send_json(socket, &json!({"type": "connection_ack"})).await.is_err() {
+            release(slot, state).await;
+            return Err(None);
+        }
         tracing::debug!("drive_ws acknowledged");
-        return Ok(());
+        return Ok(slot);
     }
 }
 

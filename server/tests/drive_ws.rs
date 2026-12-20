@@ -280,7 +280,9 @@ async fn nothing_is_sent_before_connection_init() {
     send_json(&mut ws, subscribe_frame("0")).await;
     let (object, _) = created_notebook(&server).await;
     server.hub.publish(Change::Content(object));
-    assert!(timeout(Duration::from_secs(9), ws.next()).await.is_err(), "the server spoke first");
+    assert!(timeout(Duration::from_millis(2_900), ws.next()).await.is_err(), "the server spoke first");
+    // The next frame is the timeout's Close.
+    assert_eq!(next_frame(&mut ws).await, Frame::Close(Some(4408)));
 }
 
 #[tokio::test]
@@ -324,13 +326,13 @@ async fn tokenless_server_acks_an_empty_payload() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn no_connection_init_within_10_seconds_closes_with_4408() {
+async fn no_connection_init_within_3_seconds_closes_with_4408() {
     let server = start_in_memory(None);
     let mut ws = connect(&server).await;
     let started = Instant::now();
     assert_eq!(next_frame(&mut ws).await, Frame::Close(Some(4408)));
     let waited = started.elapsed();
-    assert!(waited >= Duration::from_millis(9_900) && waited <= Duration::from_secs(11), "{waited:?}");
+    assert!(waited >= Duration::from_millis(2_900) && waited <= Duration::from_millis(3_500), "{waited:?}");
 }
 
 async fn created_notebook(server: &Server) -> (warp_local_server::drive::StoredObject, Change) {
@@ -537,30 +539,68 @@ async fn a_slow_client_that_lags_the_hub_is_closed_with_complete() {
     assert_eq!(next_frame(&mut ws).await, Frame::Close(Some(1000)));
 }
 
+/// Connects and sends a valid `connection_init`; the first frame that follows.
+async fn try_init(server: &Server) -> (Ws, Frame) {
+    let mut ws = connect(server).await;
+    send_json(&mut ws, init_frame(None)).await;
+    let frame = next_frame(&mut ws).await;
+    (ws, frame)
+}
+
 #[tokio::test]
-async fn at_most_32_connections() {
+async fn at_most_32_acknowledged_connections() {
     let server = start(None).await;
     let mut open = Vec::new();
     for _ in 0..32 {
-        open.push(connect(&server).await);
+        let (ws, frame) = try_init(&server).await;
+        assert_eq!(frame, Frame::Json(json!({"type": "connection_ack"})));
+        open.push(ws);
     }
-    assert_eq!(refused_status(&server, upgrade_request(&server)).await, 503);
+    // The 33rd is upgraded, then closed instead of acknowledged: 1013, "try again later".
+    let (mut refused, frame) = try_init(&server).await;
+    assert_eq!(frame, Frame::Close(Some(1013)));
+    assert_eq!(next_frame(&mut refused).await, Frame::End);
     // A dropped socket frees its slot.
     drop(open.pop());
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match connect_with(&server, upgrade_request(&server)).await {
-            Ok((ws, _)) => {
+        match try_init(&server).await {
+            (ws, Frame::Json(ack)) => {
+                assert_eq!(ack, json!({"type": "connection_ack"}));
                 open.push(ws);
                 break;
             }
-            Err(WsError::Http(response)) if response.status().as_u16() == 503 && Instant::now() < deadline => {
+            (_, Frame::Close(Some(1013))) if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            Err(other) => panic!("{other}"),
+            (_, other) => panic!("{other:?}"),
         }
     }
+    assert_eq!(try_init(&server).await.1, Frame::Close(Some(1013)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_8_sockets_wait_for_connection_init_and_they_do_not_hold_up_the_others() {
+    let server = start_in_memory(Some(TOKEN));
+    let mut client = subscribed(&server, Some(TOKEN)).await;
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(connect(&server).await);
+    }
+    // The pre-init pool is full: one more upgrade is refused.
     assert_eq!(refused_status(&server, upgrade_request(&server)).await, 503);
+    // The acknowledged client still gets pushes.
+    let (_, change) = created_notebook(&server).await;
+    server.hub.publish(change.clone());
+    assert_eq!(next_json(&mut client).await, message_json("0", &change));
+    // Once the silent sockets time out, a new client is accepted.
+    for ws in &mut silent {
+        assert_eq!(next_frame(ws).await, Frame::Close(Some(4408)));
+        assert_eq!(next_frame(ws).await, Frame::End);
+    }
+    let mut ws = connect(&server).await;
+    init(&mut ws, Some(TOKEN)).await;
+    subscribe(&mut ws, "0").await;
 }
 
 #[derive(Clone, Default)]
@@ -1272,6 +1312,32 @@ async fn holds_are_cleared_when_the_last_socket_closes() {
     call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
     assert_eq!(next_update(&mut ws).await["__typename"], json!("ObjectContentUpdated"));
     expect_metadata(&mut ws, &uid).await;
+}
+
+#[tokio::test]
+async fn sockets_without_connection_init_do_not_count_for_the_holds() {
+    let server = start(None).await;
+    let mut first = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    // A silent socket opening and closing beside an acknowledged one keeps the hold.
+    let mut passing = connect(&server).await;
+    passing.close(None).await.unwrap();
+    while next_frame(&mut passing).await != Frame::End {}
+    settle(&server, &mut [&mut first]).await;
+    assert!(server.drive.get(&uid).await.unwrap().unwrap().current_editor);
+
+    // The last acknowledged one leaving clears the holds although a silent socket is open.
+    let mut silent = connect(&server).await;
+    first.close(None).await.unwrap();
+    while next_frame(&mut first).await != Frame::End {}
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while server.drive.get(&uid).await.unwrap().unwrap().current_editor {
+        assert!(Instant::now() < deadline, "the hold was not cleared");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(timeout(Duration::from_millis(10), silent.next()).await.is_err(), "the silent socket was closed already");
 }
 
 #[tokio::test]

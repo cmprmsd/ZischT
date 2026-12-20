@@ -1,7 +1,8 @@
 //! The live-update hub: committed Drive changes fanned out to the websocket
 //! connections (sync §4.5), plus the bookkeeping those connections share: the
-//! connection limit and the shutdown signal.
+//! connection limits and the shutdown signal.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,12 +16,50 @@ use super::Change;
 /// closed (it re-polls when it reconnects) rather than silently missing changes.
 pub const CAPACITY: usize = 1024;
 
-/// Most websocket connections open at once; one more upgrade gets 503.
+/// Most acknowledged websocket connections open at once; one more is closed
+/// instead of acknowledged.
 pub const MAX_CONNECTIONS: usize = 32;
+
+/// Most upgraded sockets still waiting for their `connection_init` at once; one
+/// more upgrade gets 503. Kept apart from `MAX_CONNECTIONS`, so that peers that
+/// never authenticate cannot take the acknowledged connections' places.
+pub const MAX_WAITING: usize = 8;
+
+/// How long a uid published as deleted is remembered, to drop changes of it that
+/// are published later. Such a stale change comes from a request that committed
+/// before the delete but handed its changes over after it; both publications
+/// wait the same push delay (200 ms) and keep the order of the calls, so the
+/// stale one follows the delete by about the time between those two requests'
+/// answers. A minute covers that many times over.
+const REMEMBER_DELETED: Duration = Duration::from_secs(60);
+
+/// Uids published as deleted within `REMEMBER_DELETED`, oldest first.
+#[derive(Default)]
+struct Deleted {
+    uids: HashSet<String>,
+    order: VecDeque<(std::time::Instant, String)>,
+}
+
+impl Deleted {
+    fn forget_old(&mut self, now: std::time::Instant) {
+        while let Some((at, _)) = self.order.front() {
+            if now.duration_since(*at) < REMEMBER_DELETED {
+                break;
+            }
+            if let Some((_, uid)) = self.order.pop_front() {
+                self.uids.remove(&uid);
+            }
+        }
+    }
+}
 
 struct Inner {
     changes: broadcast::Sender<Change>,
+    /// Server uids are never reused, so a change published after its object's
+    /// delete is always stale.
+    deleted: Mutex<Deleted>,
     slots: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     /// The newest delayed publication; the next one waits for it, so changes
     /// reach the subscribers in the order they were handed over.
@@ -32,8 +71,15 @@ pub struct Hub {
     inner: Arc<Inner>,
 }
 
-/// A connection's place among the `MAX_CONNECTIONS`; dropping it frees the place.
+/// An acknowledged connection's place among the `MAX_CONNECTIONS`; dropping it
+/// frees the place.
 pub struct Slot {
+    _permit: OwnedSemaphorePermit,
+}
+
+/// A socket's place among the `MAX_WAITING`, held from the upgrade until it has
+/// been acknowledged or has ended; dropping it frees the place.
+pub struct Waiting {
     _permit: OwnedSemaphorePermit,
 }
 
@@ -50,7 +96,9 @@ impl Hub {
         Hub {
             inner: Arc::new(Inner {
                 changes,
+                deleted: Mutex::new(Deleted::default()),
                 slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+                waiting: Arc::new(Semaphore::new(MAX_WAITING)),
                 shutdown,
                 last_delayed: Mutex::new(None),
             }),
@@ -58,8 +106,30 @@ impl Hub {
     }
 
     /// Sends a committed change to every subscriber. Call it only after the
-    /// change's transaction has committed.
+    /// change's transaction has committed. A change of an object published as
+    /// deleted shortly before is dropped: it would make terminals list the
+    /// object again until their next poll.
     pub fn publish(&self, change: Change) {
+        let now = std::time::Instant::now();
+        let mut deleted = self.inner.deleted.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        deleted.forget_old(now);
+        match &change {
+            Change::Deleted(uid) => {
+                if deleted.uids.insert(uid.clone()) {
+                    deleted.order.push_back((now, uid.clone()));
+                }
+            }
+            Change::Content(object) | Change::Metadata(object) => {
+                if deleted.uids.contains(&object.uid) {
+                    return;
+                }
+            }
+            Change::Action { uid, .. } => {
+                if deleted.uids.contains(uid) {
+                    return;
+                }
+            }
+        }
         // An error only means that nobody is subscribed.
         let _ = self.inner.changes.send(change);
     }
@@ -97,9 +167,19 @@ impl Hub {
         self.inner.changes.subscribe()
     }
 
-    /// A place for one more connection; `None` when all are taken or the hub is
-    /// shutting down.
-    pub fn try_connect(&self) -> Option<Slot> {
+    /// A place for one more socket waiting for its `connection_init`; `None` when
+    /// all are taken or the hub is shutting down.
+    pub fn try_connect(&self) -> Option<Waiting> {
+        if self.is_shutting_down() {
+            return None;
+        }
+        let permit = Arc::clone(&self.inner.waiting).try_acquire_owned().ok()?;
+        Some(Waiting { _permit: permit })
+    }
+
+    /// A place for one more acknowledged connection, taken while the socket still
+    /// holds its `Waiting`; `None` when all are taken or the hub is shutting down.
+    pub fn try_acknowledge(&self) -> Option<Slot> {
         if self.is_shutting_down() {
             return None;
         }
@@ -107,7 +187,7 @@ impl Hub {
         Some(Slot { _permit: permit })
     }
 
-    /// Websocket connections open now (each holds a slot).
+    /// Acknowledged websocket connections open now (each holds a slot).
     pub fn open_connections(&self) -> usize {
         MAX_CONNECTIONS - self.inner.slots.available_permits()
     }
@@ -128,9 +208,18 @@ impl Hub {
     /// ended. New upgrades are refused from now on.
     pub async fn shutdown(&self) {
         self.inner.shutdown.send_replace(true);
-        // Every slot back means every connection task has finished.
+        // Every place back means every connection task has finished. A socket
+        // takes its slot before it gives its waiting place back, so once every
+        // waiting place is back, every connection left holds a slot.
+        if let Ok(all) = self.inner.waiting.acquire_many(MAX_WAITING as u32).await {
+            drop(all);
+        }
         if let Ok(all) = self.inner.slots.acquire_many(MAX_CONNECTIONS as u32).await {
             drop(all);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hub_tests.rs"]
+mod tests;
