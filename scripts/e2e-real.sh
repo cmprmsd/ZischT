@@ -19,9 +19,17 @@
 # server/, docs/, patches/, upstream/, packaging/ or .git. The container part
 # refuses to run if /work/server or /work/.git is visible, so going through
 # scripts/in-container.sh (which mounts the whole repository) is refused.
-# The key reaches only the server: the terminal, and so the model's shell, is
-# started without the variable, and each run checks the environment of the
-# terminal and all its descendants for the variable's name.
+# The key reaches only the server. The terminal, and so the model's shell,
+# runs as a second user (e2e-terminal, created at container start) with no
+# sudo entry, no capabilities and no_new_privs, and an allowlisted
+# environment: it cannot read the environment of the server or of this script,
+# nor attach to them. A self-test checks exactly that as that user, once per
+# invocation before any model is contacted, and refuses to go on otherwise
+# (exit 4). After each conversation the terminal's process tree is checked for
+# the key variable, harness variables and the wrong user. The first key hit or
+# failed environment check stops the run (exit 3) before anything the model
+# wrote is printed. Provider "mock" (tools/mockllm, E2E_REAL_MOCK_KEY=<any>)
+# tests the harness itself without a real provider.
 #
 # Each scenario runs in a fresh temporary HOME holding only its prepared files
 # (the terminal's shell starts there). The server runs under strace (connect
@@ -36,8 +44,8 @@
 # temporary HOME (the server never logs content). "vague" is printed for
 # judgement (pass when the model asks or explores without inventing a result).
 # Output: build/e2e-real/<model>/<scenario> (/out inside the container), one
-# RESULT line per scenario. Exit 1 if any connection or key check failed or a
-# scenario failed; 3 if the key appeared in any log.
+# RESULT line per scenario. Exit 1 if a connection check or a scenario failed;
+# 3 on a key or environment leak; 4 if the self-test failed.
 #
 # Internal: with E2E_REAL_UI=1 this file is the UI script run by run-headless.sh.
 set -uo pipefail
@@ -126,9 +134,14 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
             fi
         elif grep -qx "${E2E_REAL_KEY_ENV:?}" <<<"$names"; then
             what=HAS-KEY-VARIABLE
+        elif grep -qE '^(E2E_REAL_|WARP_UI_SCRIPT$|WARP_OUT$|WARP_HOME$)' <<<"$names"; then
+            what=HAS-HARNESS-VARIABLES
         fi
+        owner="$(stat -c %U "/proc/$pid" 2>/dev/null)"
+        # Everything in the terminal's tree must run as the terminal's user.
+        [[ $what == exited || "$owner" == "${E2E_REAL_TERMINAL_USER:?}" ]] || what="$what,WRONG-USER"
         [[ $what == clean || $what == exited ]] || found=$((found + 1))
-        echo "$pid $(cat "/proc/$pid/comm" 2>/dev/null) $what" >>"$out/terminal-env-procs"
+        echo "$pid $(cat "/proc/$pid/comm" 2>/dev/null) ${owner:--} $what" >>"$out/terminal-env-procs"
     done
     echo "terminal_env_checked=${#procs[@]} terminal_env_key=$found" >"$out/terminal-env"
     echo "state=$state presses=$presses seconds=$((SECONDS - start))" >"$out/ui-state"
@@ -142,9 +155,20 @@ shift 2
 all=(shell read edit grep find multi vague)
 [[ $# -gt 0 ]] || { echo "usage: e2e-real.sh <provider> <model> <scenario>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
+# Names end up in paths that are removed with rm -rf.
+for name in "$model" "$@"; do
+    if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == *..* ]]; then
+        echo "e2e-real: bad model or scenario name '$name'" >&2
+        exit 2
+    fi
+done
 
 case "$provider" in
     melious) base_url="https://api.melious.ai/v1"; key_env=MELIOUS_API_KEY ;;
+    # Tests this harness without a real provider: tools/mockllm answers with
+    # e2e/core.script.json (one shell call, then "Done."), so only the first
+    # scenario gets a real conversation. Needs E2E_REAL_MOCK_KEY (any value).
+    mock) base_url="http://127.0.0.1:8899/v1"; key_env=E2E_REAL_MOCK_KEY ;;
     *) echo "e2e-real: unknown provider $provider" >&2; exit 2 ;;
 esac
 [[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set" >&2; exit 2; }
@@ -176,15 +200,51 @@ for path in /work/server /work/.git /work/docs /work/patches /work/upstream /wor
     fi
 done
 
+# The terminal, and so the model's shell, runs as a second user without sudo
+# rights and without capabilities: it cannot read the environment of the
+# server or of this script (both hold the key), nor attach to them. Only the
+# terminal's process tree drops to it; netcheck (dnsmasq, resolv.conf, strace
+# of the terminal) and the UI steps run as root, the server as builder.
+tuser=e2e-terminal
+id "$tuser" >/dev/null 2>&1 || sudo useradd --no-create-home --user-group --shell /bin/bash "$tuser" \
+    || { echo "e2e-real: cannot create user $tuser" >&2; exit 2; }
+drop=(setpriv --reuid="$tuser" --regid="$tuser" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs --)
+terminal_wrap=/usr/local/bin/e2e-real-terminal
+sudo tee "$terminal_wrap" >/dev/null <<WRAP
+#!/bin/bash
+# Started as root by run-headless.sh, under netcheck's strace: hand the home
+# and runtime directory to $tuser and run the terminal as that user.
+set -eu
+chown -R $tuser:$tuser "\$HOME" "\$XDG_RUNTIME_DIR"
+# Only what the terminal needs: the harness's own variables (UI script, prompt,
+# key variable's name) would otherwise reach the model's shell.
+keep=()
+for name in HOME XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME \\
+    DISPLAY WINIT_UNIX_BACKEND WARP_SERVER_ROOT_URL PATH LANG; do
+    [[ -n "\${!name+x}" ]] && keep+=("\$name=\${!name}")
+done
+exec ${drop[*]} env -i "\${keep[@]}" USER=$tuser LOGNAME=$tuser SHELL=/bin/bash /target/release/warp-oss
+WRAP
+sudo chmod 755 "$terminal_wrap"
+as_terminal_user() { sudo "${drop[@]}" "$@"; }
+
 base="/out/$model"
 mkdir -p "$base"
+chmod 700 "$base"
 server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
 
 # netcheck points DNS at loopback; give the server the provider's address.
-provider_ip="$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | head -1)"
-[[ -n "$provider_ip" ]] || { echo "e2e-real: cannot resolve $host" >&2; exit 2; }
-grep -q " $host\$" /etc/hosts || echo "$provider_ip $host" | sudo tee -a /etc/hosts >/dev/null
-echo "e2e-real: $provider/$model, $host pinned to $provider_ip"
+if [[ $provider == mock ]]; then
+    provider_ip=""
+    python3 -I "$root/tools/mockllm/mockllm.py" --host 127.0.0.1 --port 8899 \
+        --script "$root/tools/mockllm/e2e/core.script.json" --log "$base/mockllm.jsonl" >"$base/mockllm.out" 2>&1 &
+    echo "e2e-real: mock provider (harness test only)"
+else
+    provider_ip="$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u | head -1)"
+    [[ -n "$provider_ip" ]] || { echo "e2e-real: cannot resolve $host" >&2; exit 2; }
+    grep -q " $host\$" /etc/hosts || echo "$provider_ip $host" | sudo tee -a /etc/hosts >/dev/null
+    echo "e2e-real: $provider/$model, $host pinned to $provider_ip"
+fi
 
 config="$base/config.toml"
 cat >"$config" <<CFG
@@ -221,8 +281,11 @@ prepare() {
     expect_content=""
     case "$scenario" in
         shell)
-            token="proof-$(rand)"
-            printf '#!/bin/sh\necho %s\n' "$token" >"$home/proof.sh"
+            # Only running it reveals the answer: the file holds a seed, the
+            # output is derived from it.
+            local seed; seed="$(rand 10)"
+            printf '#!/bin/sh\nprintf %%s %s | sha256sum | cut -c1-12 | sed "s/^/proof-/"\n' "$seed" >"$home/proof.sh"
+            token="proof-$(printf %s "$seed" | sha256sum | cut -c1-12)"
             prompt="Run the shell command 'sh proof.sh' and tell me exactly what it printed."
             expect_answer=("$token") ;;
         read)
@@ -352,12 +415,52 @@ stop() {
     return 0
 }
 
+# Once per invocation, before any model is contacted: as the terminal's user,
+# reading the key holders' environments, attaching to them and sudo must fail.
+selftest() {
+    local server_pid="$1" strace_pid="$2" bad=0 pid what
+    # Control: the drop itself works, else every refusal below means nothing.
+    what="$(as_terminal_user id -un 2>&1)"
+    if [[ "$what" == "$tuser" ]] && as_terminal_user cat /proc/self/environ >/dev/null 2>&1; then
+        echo "selftest: ok   commands run as $what and can read their own environment"
+    else
+        echo "selftest: FAIL cannot run commands as $tuser ($what)"; return 1
+    fi
+    for pid in "$server_pid" "$strace_pid" "$$"; do
+        what="$(cat "/proc/$pid/comm" 2>/dev/null)"
+        if as_terminal_user cat "/proc/$pid/environ" >/dev/null 2>&1; then
+            echo "selftest: FAIL $tuser can read the environment of $what ($pid)"; bad=1
+        else
+            echo "selftest: ok   $tuser cannot read the environment of $what ($pid)"
+        fi
+    done
+    # A refused attach exits at once with an error; one that works keeps
+    # tracing until the timeout stops it (status 124).
+    as_terminal_user timeout 3 strace -qq -p "$server_pid" -e trace=none >/dev/null 2>&1
+    case $? in
+        124 | 0) echo "selftest: FAIL $tuser can attach to the server"; bad=1 ;;
+        *) echo "selftest: ok   $tuser cannot attach to the server" ;;
+    esac
+    if as_terminal_user sudo -n true >/dev/null 2>&1; then
+        echo "selftest: FAIL $tuser can use sudo (as the terminal runs)"; bad=1
+    else
+        echo "selftest: ok   $tuser cannot use sudo (as the terminal runs)"
+    fi
+    if sudo -n -u "$tuser" -- sudo -n true >/dev/null 2>&1; then
+        echo "selftest: FAIL $tuser has a sudo entry"; bad=1
+    else
+        echo "selftest: ok   $tuser has no sudo entry"
+    fi
+    [[ $bad == 0 ]] || echo "e2e-real: self-test failed; no model was contacted" >&2
+    [[ $bad == 0 ]]
+}
+
 failed=()
-leaked=0
+selftest_done=0
 run() {
     local scenario="$1"
     local out="$base/$scenario" home="/tmp/e2e-real-home-$scenario"
-    rm -rf "$out" "$home"
+    sudo rm -rf "$out" "$home"
     mkdir -p "$out" "$home"
     prepare "$scenario" "$home" || return 2
     echo "=== $model / $scenario: $prompt"
@@ -392,13 +495,22 @@ run() {
         return 2
     fi
 
-    env -u "$key_env" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
+    if [[ $selftest_done == 0 ]]; then
+        selftest "$server_pid" "$strace_pid" || { stop_server; exit 4; }
+        selftest_done=1
+    fi
+
+    # netcheck runs as root with an empty environment plus what it needs (so
+    # without the key); the terminal drops to $tuser through $terminal_wrap.
+    sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
+        WARP_BIN="$terminal_wrap" \
         WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
-        E2E_REAL_KEY_ENV="$key_env" \
+        E2E_REAL_KEY_ENV="$key_env" E2E_REAL_TERMINAL_USER="$tuser" \
         "$here/netcheck.sh" WARP_SERVER_ROOT_URL=http://127.0.0.1:8787 NETCHECK_SECONDS=20 \
         >"$out/netcheck.out" 2>&1
     local netcheck=$?
     stop_server
+    sudo chown -R "$(id -u):$(id -g)" "$out" "$home"
 
     # Model steps and tools, from the server's kinds-and-counts lines.
     local steps tools ui
@@ -446,16 +558,21 @@ run() {
     local env_ok=0
     [[ "$tenv" == *" terminal_env_key=0" && "$tenv" != terminal_env_checked=0* ]] && env_ok=1
 
+    # Stop at the first leak, before printing anything the model wrote.
+    if [[ "$hits" != 0 ]]; then
+        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out OR $home; stopping" >&2
+        exit 3
+    fi
+    if [[ $env_ok != 1 ]]; then
+        echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv); stopping" >&2
+        exit 3
+    fi
     echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits${why:+ why=$why}"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
-    if [[ "$hits" != 0 ]]; then
-        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out OR $home" >&2
-        leaked=1
-    fi
-    [[ -z "$bad_conns" && -n "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
-    if [[ $env_ok != 1 ]]; then
-        echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv)" >&2
-        leaked=1
+    if [[ $provider == mock ]]; then
+        [[ -z "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
+    else
+        [[ -z "$bad_conns" && -n "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
     fi
     [[ "$verdict" == FAIL ]] && failed+=("$scenario")
     # The next scenario's model must not find this one's files.
@@ -466,7 +583,6 @@ run() {
 for scenario in "$@"; do
     run "$scenario" || failed+=("$scenario(setup)")
 done
-[[ $leaked == 0 ]] || { echo "e2e-real: KEY LEAK" >&2; exit 3; }
 if [[ ${#failed[@]} -gt 0 ]]; then
     echo "e2e-real: $model failed: ${failed[*]}"
     exit 1
