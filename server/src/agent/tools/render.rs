@@ -11,6 +11,7 @@ use warp_multi_agent_api::{
 };
 
 use super::results::result_name;
+use crate::agent::mcp;
 
 /// What the model is told for a tool call the user cancelled or rejected.
 pub const CANCELLED: &str = "The user cancelled this tool call.";
@@ -29,6 +30,8 @@ pub fn render_result(result: &ToolCallResult) -> String {
         Some(HistoryResult::ApplyFileDiffs(apply)) => edit_files(apply.result.as_ref()),
         Some(HistoryResult::Grep(found)) => grep(found.result.as_ref()),
         Some(HistoryResult::FileGlobV2(glob)) => find_files(glob.result.as_ref()),
+        Some(HistoryResult::CallMcpTool(call)) => mcp::render_call(call),
+        Some(HistoryResult::ReadMcpResource(read)) => mcp::render_read(read),
         Some(HistoryResult::Cancel(())) => CANCELLED.to_owned(),
         // Valid for any tool: a hook in the terminal refused the call.
         Some(HistoryResult::DeniedByHook(denied)) => denied_by_hook(&denied.reason),

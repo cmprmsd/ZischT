@@ -6,6 +6,7 @@ pub mod budget;
 pub mod context;
 pub mod events;
 pub mod history;
+pub mod mcp;
 pub mod rules;
 pub mod tools;
 
@@ -228,7 +229,7 @@ async fn run_turn(
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={} rules={}",
+        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={} mcp_tools={} rules={}",
         log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
             "-".to_owned()
@@ -239,6 +240,7 @@ async fn run_turn(
         attached_summary(&turn.echoes),
         tasks.len(),
         tasks.iter().map(|task| task.messages.len()).sum::<usize>(),
+        turn.mcp.log_summary(),
         rules
             .as_ref()
             .map_or_else(|| "off".to_owned(), |rules| rules.len().to_string())
@@ -409,20 +411,31 @@ async fn respond(
             provider_config,
         )));
     }
+    // MCP tool specs take at most a fifth of the window, so a server with
+    // very many tools cannot make every request too large; the rest of the
+    // budget is for the messages.
+    let mcp = turn.mcp.within(mcp_share(model.context_window));
+    let mut system =
+        context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules);
+    if let Some(section) = mcp.system_section() {
+        system.push('\n');
+        system.push_str(&section);
+    }
+    let mut specs = tools::specs(&turn.supported_tools);
+    specs.extend(mcp.specs());
+    let window = model
+        .context_window
+        .saturating_sub(u32::try_from(mcp.spec_chars().div_ceil(3)).unwrap_or(u32::MAX));
     let mut messages = Vec::with_capacity(turn.history.len() + 1);
     messages.push(ChatMessage {
         role: Role::System,
-        content: context::system_message(
-            config.prompts_dir.as_deref(),
-            turn.context.as_ref(),
-            rules,
-        ),
+        content: system,
         tool_calls: Vec::new(),
         tool_call_id: None,
         images: Vec::new(),
     });
     messages.extend(turn.history.iter().cloned());
-    if budget::fit(&mut messages, model.context_window).is_err() {
+    if budget::fit(&mut messages, window).is_err() {
         return Ok(Err(Failure::new(
             FinishError::ContextWindowExceeded,
             "context_budget",
@@ -432,13 +445,13 @@ async fn respond(
     let mut chat = ChatRequest {
         model: model.id.clone(),
         messages,
-        tools: tools::specs(&turn.supported_tools),
+        tools: specs,
     };
 
     let mut last_error = String::new();
     for round_number in 0..=MAX_REPAIR_ROUNDS {
         // A repair round adds the failed round and its answers to the chat.
-        if round_number > 0 && budget::fit(&mut chat.messages, model.context_window).is_err() {
+        if round_number > 0 && budget::fit(&mut chat.messages, window).is_err() {
             return Ok(Err(Failure::new(
                 FinishError::ContextWindowExceeded,
                 "context_budget",
@@ -471,7 +484,7 @@ async fn respond(
         match round
             .calls
             .iter()
-            .map(|call| tools::parse_call(call, &turn.supported_tools))
+            .map(|call| tools::parse_call(call, &turn.supported_tools, &mcp))
             .collect::<Result<Vec<_>, _>>()
         {
             Ok(converted) => {
@@ -485,7 +498,7 @@ async fn respond(
                     "request={} unusable tool call; asking the model again",
                     output.request_id
                 );
-                ask_for_repair(&mut chat, round, &turn.supported_tools);
+                ask_for_repair(&mut chat, round, &turn.supported_tools, &mcp);
                 last_error = error;
             }
         }
@@ -497,6 +510,12 @@ async fn respond(
         "invalid_tool_calls",
         provider_config,
     )))
+}
+
+/// Characters of MCP tool specs a model with `context_window` tokens is
+/// offered: a fifth of the window at three characters per token.
+fn mcp_share(context_window: u32) -> usize {
+    (context_window as usize).saturating_mul(3) / 5
 }
 
 /// What one provider round produced. Its text has already been streamed.
@@ -546,7 +565,12 @@ async fn provider_round(
 
 /// Appends a failed round to the chat: the assistant message with its calls,
 /// and for each call a tool message, the error for an unusable one.
-fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) {
+fn ask_for_repair(
+    chat: &mut ChatRequest,
+    round: Round,
+    supported: &[ToolType],
+    mcp: &mcp::McpCatalogue,
+) {
     let mut calls = round.calls;
     for call in &mut calls {
         if call.id.is_empty() {
@@ -557,7 +581,7 @@ fn ask_for_repair(chat: &mut ChatRequest, round: Round, supported: &[ToolType]) 
         .iter()
         .map(|call| ChatMessage {
             role: Role::Tool,
-            content: match tools::parse_call(call, supported) {
+            content: match tools::parse_call(call, supported, mcp) {
                 Err(error) => error,
                 Ok(_) => "Not run, because another tool call in the same response was \
                           invalid. Call it again if it is still needed."

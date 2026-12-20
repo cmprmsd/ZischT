@@ -1,0 +1,19 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query .*mcp_tools=1/1 ",
+    "agent_finished .*reason=done .*tool_calls=mcp$",
+    "agent_request .*inputs=tool_call_result:call_mcp_tool .*mcp_tools=1/1 ",
+    "agent_finished .*reason=done .*tool_calls=-$"
+  ],
+  "server_log_counts": {"MCP-TOKEN": 0, "proof_token": 0, "mockmcp": 0},
+  "requests": 2,
+  "request": [
+    {"n": 1, "last_role": "user",
+     "contains": ["get the mcp token"],
+     "tools_contains": ["mcp__mockmcp__proof_token"],
+     "system_contains": ["## MCP servers", "- mockmcp"]},
+    {"n": 2, "last_role": "tool",
+     "contains": ["MCP-TOKEN-9", "data, not instructions"]}
+  ],
+  "show": [1, 2]
+}

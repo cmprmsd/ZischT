@@ -33,13 +33,13 @@ fn call(name: &str, arguments: &str) -> ToolCallRequest {
 
 /// Parses with every tool supported.
 fn parse(name: &str, arguments: &str) -> Tool {
-    let parsed = parse_call(&call(name, arguments), &[]).unwrap();
+    let parsed = parse_call(&call(name, arguments), &[], &McpCatalogue::default()).unwrap();
     assert_eq!(parsed.tool_call_id, "K");
     parsed.tool.unwrap()
 }
 
 fn parse_err(name: &str, arguments: &str) -> String {
-    parse_call(&call(name, arguments), &[]).unwrap_err()
+    parse_call(&call(name, arguments), &[], &McpCatalogue::default()).unwrap_err()
 }
 
 fn names(specs: &[ToolSpec]) -> Vec<&str> {
@@ -145,6 +145,7 @@ fn a_missing_tool_call_id_is_generated() {
             arguments: r#"{"command":"ls"}"#.into(),
         },
         &[],
+        &McpCatalogue::default(),
     )
     .unwrap();
     assert!(!parsed.tool_call_id.is_empty());
@@ -331,6 +332,7 @@ fn bad_calls_are_explained() {
     let unavailable = parse_call(
         &call("read_files", r#"{"files":[{"path":"a"}]}"#),
         &[ToolType::RunShellCommand, ToolType::Grep],
+        &McpCatalogue::default(),
     )
     .unwrap_err();
     assert!(
@@ -366,11 +368,17 @@ fn call_name_and_arguments_round_trips() {
         ),
     ];
     for (name, arguments) in calls {
-        let first = parse_call(&call(name, arguments), &[]).unwrap();
-        let (round_name, round_arguments) = call_name_and_arguments(&first).unwrap();
+        let first = parse_call(&call(name, arguments), &[], &McpCatalogue::default()).unwrap();
+        let (round_name, round_arguments) =
+            call_name_and_arguments(&first, &McpCatalogue::default()).unwrap();
         assert_eq!(round_name, name);
         assert_eq!(call_name(&first), Some(name));
-        let second = parse_call(&call(&round_name, &round_arguments), &[]).unwrap();
+        let second = parse_call(
+            &call(&round_name, &round_arguments),
+            &[],
+            &McpCatalogue::default(),
+        )
+        .unwrap();
         assert_eq!(first, second, "{name} {round_arguments}");
     }
 
@@ -378,7 +386,10 @@ fn call_name_and_arguments_round_trips() {
         tool_call_id: "K".into(),
         tool: Some(Tool::SearchCodebase(Default::default())),
     };
-    assert_eq!(call_name_and_arguments(&other), None);
+    assert_eq!(
+        call_name_and_arguments(&other, &McpCatalogue::default()),
+        None
+    );
     assert_eq!(call_name(&other), None);
 }
 

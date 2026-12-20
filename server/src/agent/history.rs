@@ -12,6 +12,7 @@ use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
 use warp_multi_agent_api::{InputContext, Message, Request, Task, ToolType};
 
+use super::mcp::{self, McpCatalogue};
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
 use super::{attachments, events};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
@@ -46,6 +47,8 @@ pub struct Turn {
     pub is_first: bool,
     pub wire_model: String,
     pub supported_tools: Vec<ToolType>,
+    /// The MCP tools and resources the request lists.
+    pub mcp: McpCatalogue,
     /// Root task messages, then the new inputs.
     pub history: Vec<ChatMessage>,
     /// The new inputs as task messages, to send back before any model output.
@@ -82,6 +85,8 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
             .collect()
     });
 
+    let mcp = mcp::catalogue(request);
+
     let (kind, inputs) = new_inputs(request);
     let echoes: Vec<Message> = inputs
         .into_iter()
@@ -111,7 +116,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
             (true, false) => attachments::Images::Unsupported,
             (false, _) => attachments::Images::Earlier,
         };
-        push_chat_message(&mut history, message, images);
+        push_chat_message(&mut history, message, images, &mcp);
     }
 
     Turn {
@@ -121,6 +126,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         is_first: root.is_none(),
         wire_model,
         supported_tools,
+        mcp,
         history: ask_to_continue(answer_dangling_calls(history)),
         echoes,
         kind,
@@ -261,7 +267,12 @@ fn user_query_payload(
 /// the tool messages directly after the assistant message holding its call,
 /// once. The server's own notices, reasoning and bookkeeping messages are
 /// skipped.
-fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, images: attachments::Images) {
+fn push_chat_message(
+    chat: &mut Vec<ChatMessage>,
+    message: &Message,
+    images: attachments::Images,
+    mcp: &McpCatalogue,
+) {
     let Some(payload) = message.message.as_ref() else {
         return;
     };
@@ -293,7 +304,7 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, images: att
             }
         }
         message::Message::ToolCall(call) => {
-            let call = call_request(call);
+            let call = call_request(call, mcp);
             match chat.last_mut() {
                 Some(last) if last.role == Role::Assistant => last.tool_calls.push(call),
                 _ => chat.push(ChatMessage {
@@ -360,8 +371,8 @@ fn answers_an_open_call(chat: &[ChatMessage], id: &str) -> bool {
 /// The chat form of a tool call from the history. A call outside the
 /// catalogue keeps a function name and its protocol name, so the
 /// conversation stays valid and the model can tell what it was.
-fn call_request(call: &message::ToolCall) -> ToolCallRequest {
-    let (name, arguments) = tools::call_name_and_arguments(call).unwrap_or_else(|| {
+fn call_request(call: &message::ToolCall, mcp: &McpCatalogue) -> ToolCallRequest {
+    let (name, arguments) = tools::call_name_and_arguments(call, mcp).unwrap_or_else(|| {
         (
             UNAVAILABLE_TOOL.to_owned(),
             serde_json::json!({ "tool": tools::protocol_name(call) }).to_string(),

@@ -14,11 +14,13 @@ The expectations file is a JSON object; every key is optional:
                         "contains": [text...], "excludes": [text...],
                         "matches": [regex...], "contains_file": [path...],
                         "system_contains": [text...],
-                        "system_matches": [regex...]},
+                        "system_matches": [regex...],
+                        "tools_contains": [name...]},
                        applied to last_content (system_*: to the request's
                        system message); contains_file means the
                        file's content (without its final newline) as read
-                       here, numbered as read_files renders it
+                       here, numbered as read_files renders it; tools_contains:
+                       function names the request offered
   "files":             list of {"path": ..., "content": ...}: the file exists
                        with exactly this content
   "show":              mock request numbers whose last message is printed,
@@ -117,6 +119,8 @@ def main():
         for pattern in spec.get("system_matches", []):
             check(re.search(pattern, system) is not None,
                   f"request {number} system message matches {pattern!r}")
+        for name in spec.get("tools_contains", []):
+            check(name in (request.get("tools") or []), f"request {number} offers the function {name!r}")
         for pattern in spec.get("matches", []):
             check(re.search(pattern, content) is not None,
                   f"request {number} last message matches {pattern!r}")

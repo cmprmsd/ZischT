@@ -1,0 +1,4 @@
+[
+  {"text": "Asking the MCP server.", "tool_calls": [{"name": "mcp__mockmcp__proof_token", "arguments": {}}]},
+  {"text": "The MCP server answered MCP-TOKEN-9."}
+]

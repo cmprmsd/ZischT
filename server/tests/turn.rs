@@ -1521,3 +1521,336 @@ async fn rule_text_is_not_logged_by_the_turn() {
     assert!(!text.contains("secret"), "{text}");
     assert!(text.contains(" rules=1"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// MCP tools
+// ---------------------------------------------------------------------------
+
+const MCP_SERVER_ID: &str = "6f1c2d3e-4b5a-4c6d-8e7f-000000000042";
+
+fn mcp_tool(
+    name: &str,
+    schema: serde_json::Value,
+) -> warp_multi_agent_api::request::mcp_context::McpTool {
+    warp_multi_agent_api::request::mcp_context::McpTool {
+        name: name.to_owned(),
+        description: format!("The {name} tool."),
+        input_schema: Some(warp_local_server::agent::mcp::args_to_struct(&schema)),
+    }
+}
+
+fn mcp_server(
+    id: &str,
+    name: &str,
+    tools: Vec<warp_multi_agent_api::request::mcp_context::McpTool>,
+) -> warp_multi_agent_api::request::mcp_context::McpServer {
+    warp_multi_agent_api::request::mcp_context::McpServer {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        tools,
+        ..Default::default()
+    }
+}
+
+fn with_mcp(
+    mut request: Request,
+    servers: Vec<warp_multi_agent_api::request::mcp_context::McpServer>,
+) -> Request {
+    request.mcp_context = Some(warp_multi_agent_api::request::McpContext {
+        servers,
+        ..Default::default()
+    });
+    request
+}
+
+fn proof_server() -> warp_multi_agent_api::request::mcp_context::McpServer {
+    mcp_server(
+        MCP_SERVER_ID,
+        "mock",
+        vec![mcp_tool(
+            "proof_token",
+            serde_json::json!({"type": "object", "properties": {}}),
+        )],
+    )
+}
+
+fn offered(seen: &Arc<Mutex<Vec<ChatRequest>>>, index: usize) -> Vec<String> {
+    seen.lock().unwrap()[index]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_model_call_is_emitted_as_call_mcp_tool_with_server_id() {
+    let (app, seen) = recording(vec![provider_call("mcp__mock__proof_token", "{}")]);
+    let request = with_mcp(
+        request_with(vec![user_query("get the token")], vec![], ""),
+        vec![proof_server()],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(offered(&seen, 0).contains(&"mcp__mock__proof_token".to_owned()));
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 1, "{events:?}");
+    let Some(Tool::CallMcpTool(call)) = &calls[0].tool else {
+        panic!("{:?}", calls[0])
+    };
+    assert_eq!(call.name, "proof_token");
+    assert_eq!(call.server_id, MCP_SERVER_ID);
+    assert_eq!(call.args, Some(prost_types::Struct::default()));
+    assert_eq!(
+        call.server_identity
+            .as_ref()
+            .map(|identity| identity.display_name.as_str()),
+        Some("mock")
+    );
+    assert!(is_done(events.last().unwrap()));
+}
+
+#[tokio::test]
+async fn an_mcp_call_is_logged_by_kind_only() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, _) = recording(vec![provider_call(
+        "mcp__mock__proof_token",
+        r#"{"secret_argument":"argument-value-77"}"#,
+    )]);
+    let request = with_mcp(
+        request_with(vec![user_query("hi")], vec![], ""),
+        vec![proof_server()],
+    );
+    post_agent(&app, request).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("tool_calls=mcp"), "{text}");
+    for secret in [
+        "proof_token",
+        "mock",
+        "argument-value-77",
+        "secret_argument",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
+/// A call_mcp_tool call in the history, with its text result.
+fn mcp_history(
+    server_id: &str,
+    display_name: Option<&str>,
+    tool: &str,
+    id: &str,
+    result: &str,
+) -> Vec<Message> {
+    use warp_multi_agent_api::message::tool_call_result::Result as HistoryResult;
+    use warp_multi_agent_api::{call_mcp_tool_result, CallMcpToolResult, McpServerIdentity};
+    let args = warp_local_server::agent::mcp::args_to_struct(&serde_json::json!({"q": "x"}));
+    vec![
+        Message {
+            id: format!("call-{id}"),
+            task_id: "T".to_owned(),
+            message: Some(message::Message::ToolCall(ToolCall {
+                tool_call_id: id.to_owned(),
+                tool: Some(Tool::CallMcpTool(
+                    warp_multi_agent_api::message::tool_call::CallMcpTool {
+                        name: tool.to_owned(),
+                        args: Some(args),
+                        server_id: server_id.to_owned(),
+                        server_identity: display_name.map(|name| McpServerIdentity {
+                            display_name: name.to_owned(),
+                            ..Default::default()
+                        }),
+                    },
+                )),
+            })),
+            ..Default::default()
+        },
+        Message {
+            id: format!("result-{id}"),
+            task_id: "T".to_owned(),
+            message: Some(message::Message::ToolCallResult(message::ToolCallResult {
+                tool_call_id: id.to_owned(),
+                context: None,
+                result: Some(HistoryResult::CallMcpTool(CallMcpToolResult {
+                    result: Some(call_mcp_tool_result::Result::Success(
+                        call_mcp_tool_result::Success {
+                            results: vec![call_mcp_tool_result::success::Result {
+                                result: Some(call_mcp_tool_result::success::result::Result::Text(
+                                    call_mcp_tool_result::success::result::Text {
+                                        text: result.to_owned(),
+                                    },
+                                )),
+                            }],
+                        },
+                    )),
+                })),
+            })),
+            ..Default::default()
+        },
+    ]
+}
+
+#[tokio::test]
+async fn history_with_calls_to_a_vanished_server_still_converts() {
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let mut messages = vec![Message {
+        id: "q1".to_owned(),
+        task_id: "T".to_owned(),
+        message: Some(message::Message::UserQuery(message::UserQuery {
+            query: "first".to_owned(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }];
+    // A server that is gone, with and without the name it had.
+    messages.extend(mcp_history(
+        "gone-id",
+        Some("old server"),
+        "old_tool",
+        "c1",
+        "old result",
+    ));
+    messages.extend(mcp_history(
+        "gone-id",
+        None,
+        "older.tool",
+        "c2",
+        "older result",
+    ));
+    // The current server, since renamed: the call gets its current name.
+    messages.extend(mcp_history(
+        MCP_SERVER_ID,
+        Some("previous name"),
+        "proof_token",
+        "c3",
+        "token result",
+    ));
+    let task = Task {
+        id: "T".to_owned(),
+        messages,
+        ..Default::default()
+    };
+    let request = with_mcp(
+        request_with(vec![user_query("again")], vec![task], "C"),
+        vec![proof_server()],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+
+    let seen_requests = seen.lock().unwrap();
+    let chat = &seen_requests[0];
+    let calls: Vec<(&str, &str)> = chat
+        .messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .map(|call| (call.name.as_str(), call.arguments.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            ("mcp__old_server__old_tool", r#"{"q":"x"}"#),
+            ("mcp__unknown__older_tool", r#"{"q":"x"}"#),
+            ("mcp__mock__proof_token", r#"{"q":"x"}"#),
+        ]
+    );
+    let results: Vec<&str> = chat
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(results.len(), 3);
+    assert!(results[0].contains("old result"), "{}", results[0]);
+    assert!(results[2].contains("token result"), "{}", results[2]);
+    drop(seen_requests);
+    let names = offered(&seen, 0);
+    assert!(
+        names.contains(&"mcp__mock__proof_token".to_owned()),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|name| name.contains("old")), "{names:?}");
+}
+
+#[tokio::test]
+async fn tool_list_is_capped_and_the_cap_is_reported() {
+    let many: Vec<_> = (0..300)
+        .map(|index| {
+            mcp_tool(
+                &format!("tool_{index:03}"),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"value": {"type": "string", "description": "v".repeat(200)}}
+                }),
+            )
+        })
+        .collect();
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let request = with_mcp(
+        request_with(vec![user_query("hi")], vec![], ""),
+        vec![mcp_server(MCP_SERVER_ID, "big", many.clone())],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()));
+    let mcp_names: Vec<String> = offered(&seen, 0)
+        .into_iter()
+        .filter(|name| name.starts_with("mcp__"))
+        .collect();
+    assert_eq!(mcp_names.len(), 64);
+    let system = system_of(&seen);
+    assert!(system.contains("236"), "{system}");
+    assert!(system.contains("left out"), "{system}");
+
+    // A small context window still gets its request out, with fewer tools.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+    let request = with_model(
+        with_mcp(
+            request_with(vec![user_query("hi")], vec![], ""),
+            vec![mcp_server(MCP_SERVER_ID, "big", many)],
+        ),
+        "local/tiny",
+        &[],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let mcp_count = offered(&seen, 0)
+        .iter()
+        .filter(|name| name.starts_with("mcp__"))
+        .count();
+    assert!(mcp_count < 64, "{mcp_count}");
+    let system = system_of(&seen);
+    assert!(system.contains(&format!("{}", 300 - mcp_count)), "{system}");
+}
+
+#[tokio::test]
+async fn mcp_tools_are_not_offered_when_call_mcp_tool_is_not_supported() {
+    let (app, seen) = scripted(vec![
+        Ok(vec![Ok(provider_call("mcp__mock__proof_token", "{}"))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("ok".to_owned()))]),
+    ]);
+    let request = with_model(
+        with_mcp(
+            request_with(vec![user_query("hi")], vec![], ""),
+            vec![proof_server()],
+        ),
+        "local/m",
+        &[ToolType::Grep, ToolType::ReadMcpResource],
+    );
+    let events = post_agent(&app, request).await;
+    assert_eq!(offered(&seen, 0), vec!["grep"]);
+    assert!(tool_calls(&events).is_empty());
+    assert!(!system_of(&seen).contains("MCP"));
+    // The call was answered with a repair message, not sent.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let repair = seen[1].messages.last().unwrap();
+    assert_eq!(repair.role, Role::Tool);
+    assert!(
+        repair.content.contains("no tool named"),
+        "{}",
+        repair.content
+    );
+}

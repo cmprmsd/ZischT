@@ -18,6 +18,7 @@ use warp_multi_agent_api::message::{self, ToolCall};
 use warp_multi_agent_api::{FileContentLineRange, ToolType};
 
 use super::events;
+use super::mcp::McpCatalogue;
 use crate::provider::{ToolCallRequest, ToolSpec};
 
 pub use render::{render_result, CANCELLED};
@@ -322,8 +323,43 @@ struct FindArguments {
 }
 
 /// A model function call -> the protocol tool call. Err text is written for the model.
-pub fn parse_call(call: &ToolCallRequest, supported: &[ToolType]) -> Result<ToolCall, String> {
-    let available = offered_names(supported).join(", ");
+pub fn parse_call(
+    call: &ToolCallRequest,
+    supported: &[ToolType],
+    mcp: &McpCatalogue,
+) -> Result<ToolCall, String> {
+    let mut offered = offered_names(supported);
+    let mcp_names = mcp.names();
+    offered.extend(mcp_names.iter().copied());
+    let available = offered.join(", ");
+    let tool = if McpCatalogue::owns(&call.name) {
+        if !mcp_names.contains(&call.name.as_str()) {
+            return Err(format!(
+                "There is no tool named {:?}. Available tools: {available}.",
+                call.name
+            ));
+        }
+        mcp.parse(&call.name, &call.arguments)?
+    } else {
+        builtin_call(call, supported, &available)?
+    };
+    let tool_call_id = if call.id.is_empty() {
+        events::new_id()
+    } else {
+        call.id.clone()
+    };
+    Ok(ToolCall {
+        tool_call_id,
+        tool: Some(tool),
+    })
+}
+
+/// A call of one of the server's own functions -> the protocol tool.
+fn builtin_call(
+    call: &ToolCallRequest,
+    supported: &[ToolType],
+    available: &str,
+) -> Result<Tool, String> {
     let Some(&(name, tool_type)) = CATALOGUE.iter().find(|(name, _)| *name == call.name) else {
         return Err(format!(
             "There is no tool named {:?}. Available tools: {available}.",
@@ -346,15 +382,7 @@ pub fn parse_call(call: &ToolCallRequest, supported: &[ToolType]) -> Result<Tool
         "find_files" => find_call(read_arguments(name, arguments)?)?,
         other => return Err(format!("The tool {other} cannot be used in this build.")),
     };
-    let tool_call_id = if call.id.is_empty() {
-        events::new_id()
-    } else {
-        call.id.clone()
-    };
-    Ok(ToolCall {
-        tool_call_id,
-        tool: Some(tool),
-    })
+    Ok(tool)
 }
 
 fn read_arguments<T: DeserializeOwned>(name: &str, arguments: Value) -> Result<T, String> {
@@ -518,9 +546,17 @@ fn find_call(arguments: FindArguments) -> Result<Tool, String> {
 // ---------------------------------------------------------------------------
 
 /// The function name and JSON arguments for a tool call in history, for chat
-/// conversion; None for a tool outside the catalogue.
-pub fn call_name_and_arguments(call: &message::ToolCall) -> Option<(String, String)> {
-    let (name, arguments) = match call.tool.as_ref()? {
+/// conversion; None for a tool outside the catalogue. MCP calls are named
+/// from `mcp`, the request's listing, even when their server is gone.
+pub fn call_name_and_arguments(
+    call: &message::ToolCall,
+    mcp: &McpCatalogue,
+) -> Option<(String, String)> {
+    let tool = call.tool.as_ref()?;
+    if let Some(named) = mcp.history_call(tool) {
+        return Some(named);
+    }
+    let (name, arguments) = match tool {
         Tool::RunShellCommand(run) => (
             "run_shell_command",
             json!({
@@ -587,9 +623,13 @@ pub fn call_name_and_arguments(call: &message::ToolCall) -> Option<(String, Stri
     Some((name.to_owned(), arguments.to_string()))
 }
 
-/// The function name of a tool call in the catalogue; None for other tools.
+/// The function name of a tool call in the catalogue, `mcp` / `mcp_resource`
+/// for MCP calls (their names are the user's configuration and are not
+/// logged); None for other tools.
 pub fn call_name(call: &message::ToolCall) -> Option<&'static str> {
     Some(match call.tool.as_ref()? {
+        Tool::CallMcpTool(_) => "mcp",
+        Tool::ReadMcpResource(_) => "mcp_resource",
         Tool::RunShellCommand(_) => "run_shell_command",
         Tool::ReadShellCommandOutput(_) => "wait_for_command",
         Tool::ReadFiles(_) => "read_files",
