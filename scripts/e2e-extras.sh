@@ -32,18 +32,29 @@
 #             and got MCP-TOKEN-9 back as fenced data; the MCP server's own log
 #             (mockmcp.log, method names only) shows the tools/call.
 #   input     ui-extras-input.sh asks "answer the prompt of a command" and
-#             approves two calls (UI_AGENT_APPROVALS, default "Return Return"):
-#             the mock runs `sh -c 'read x; echo got-$x'`, which is still
-#             running after two seconds, then sends `hello` to it with
-#             send_input_to_command (line mode, sent as raw `hello\r`)
-#             using the command_id of that result. Pass: the server logged the three turns by kind
-#             (run_shell_command, send_input_to_command, then a
-#             write_to_long_running_shell_command result and the final
-#             answer) and nothing of the command or its output; the mock got
-#             the snapshot without got-hello, then a result holding
-#             hello and got-hello and no ^A or 0x01 (no Ctrl-A was typed).
-#             The block showing got-hello is checked on the screenshot
-#             input-1-block-expanded.
+#             approves the command (UI_AGENT_APPROVALS, default Return): the
+#             mock runs `sh -c 'read x; echo got-$x'`, which is still running
+#             after two seconds, then sends `hello` to it with
+#             send_input_to_command (line mode, sent as raw `hello\r`) using
+#             the command_id of that result. The write waits for approval;
+#             its card (client patch 0011, screenshot input-0-card, showing
+#             `hello <enter>`) is approved by clicking its Run button, with no
+#             key pressed, so a missing or moved card fails the phase. Pass:
+#             the server logged the three turns by kind (run_shell_command,
+#             send_input_to_command, then a write_to_long_running_shell_command
+#             result and the final answer) and nothing of the command or its
+#             output; the mock got the snapshot without got-hello, then a
+#             result holding hello and got-hello and no ^A or 0x01 (no Ctrl-A
+#             was typed). The block showing got-hello is checked on the
+#             screenshot input-2-block-expanded.
+#   input-reject the same, but the card's Cancel button is clicked: nothing is
+#             sent and the command keeps waiting (the agent view offers no
+#             input meanwhile), so the user stops it with ctrl+c in its block
+#             and sends "go on". Pass: the server logged that follow-up as a
+#             plain user_query (the terminal sends no result for the
+#             rejected write); the mock's third request ends with it, after a
+#             tool message telling the model the call was rejected or
+#             cancelled, and holds no got-hello.
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -88,7 +99,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input plan ask ask-skip ask-cancel)
+all=(context rules mcp input input-reject plan ask ask-skip ask-cancel)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -160,11 +171,13 @@ run() {
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 WARP_HOME="$(mcp_home "$base/$phase")" WARP_KEEP_HOME=1)
             ;;
-        input)
+        input|input-reject)
+            local card=allow
+            [[ "$phase" == input-reject ]] && card=reject
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
                 UI_AGENT_PROMPT="answer the prompt of a command"
-                UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return Return}"
-                UI_AGENT_FINAL_WAIT=3)
+                UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
+                UI_AGENT_FINAL_WAIT=3 UI_INPUT_CARD="$card")
             ;;
         plan)
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"

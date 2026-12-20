@@ -1,0 +1,18 @@
+{
+  "server_log": [
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=run_shell_command( |$)",
+    "agent_request .*inputs=tool_call_result:run_shell_command( |$)",
+    "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)",
+    "agent_request .*inputs=user_query( |$)",
+    "agent_finished .*reason=done .*tool_calls=-( |$)"
+  ],
+  "server_log_counts": {"got-": 0, "read x": 0, "hello": 0, "go on": 0},
+  "requests": 3,
+  "request": [
+    {"n": 3, "last_role": "user", "contains": ["go on"], "excludes": ["got-hello"],
+     "roles": ["system", "user", "assistant", "tool", "assistant", "tool", "user"],
+     "tool_contains": ["The user rejected or cancelled this tool call."]}
+  ],
+  "show": [3]
+}

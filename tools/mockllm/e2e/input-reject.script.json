@@ -1,0 +1,7 @@
+[
+  {"text": "Running a command that waits for input.", "tool_calls": [{"name": "run_shell_command", "arguments": {
+    "command": "sh -c 'read x; echo got-$x'"}}]},
+  {"text": "Answering its prompt.", "tool_calls": [{"name": "send_input_to_command", "arguments": {
+    "command_id": "{{command_id}}", "input": "hello"}}]},
+  {"text": "Done."}
+]

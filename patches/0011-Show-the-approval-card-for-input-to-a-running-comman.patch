@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sun, 20 Dec 2026 17:11:50 +0100
+Subject: [PATCH] Show the approval card for input to a running command on the
+ root task
+
+The companion server runs the agent's writes to a running command on the
+root task, not in a CLI subagent. There a write awaiting approval rendered
+nothing, so the user had to know to press Enter. The root-task renderer now
+shows the same requested-action card as for other blocked actions (Run and
+Cancel, dispatching the same actions as Enter and Ctrl-C), with the input
+drawn by the CLI view's own helper, control bytes visible. Writes the profile
+auto-approves and the CLI-subagent view are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/ai/blocklist/block.rs                 |  3 +
+ app/src/ai/blocklist/block/cli.rs             | 15 +++--
+ .../ai/blocklist/block/view_impl/output.rs    | 67 ++++++++++++++++++-
+ 3 files changed, 76 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/ai/blocklist/block.rs b/app/src/ai/blocklist/block.rs
+index 9fa50b4..8b95960 100644
+--- a/app/src/ai/blocklist/block.rs
++++ b/app/src/ai/blocklist/block.rs
+@@ -466,6 +466,9 @@ pub(super) struct AIBlockStateHandles {
+     /// Mouse state handle for the per-turn request-metadata "Turn" panel trigger
+     turn_panel_button_handle: MouseStateHandle,
+ 
++    /// Scroll state for the input of a pending write to a running command.
++    write_to_pty_input_scroll_state: ClippedScrollStateHandle,
++
+     /// Mouse state handles per citation.
+     /// A given citation should only appear once per block.
+     footer_citation_chip_handles: HashMap<AIAgentCitation, MouseStateHandle>,
+diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
+index 048675f..9456494 100644
+--- a/app/src/ai/blocklist/block/cli.rs
++++ b/app/src/ai/blocklist/block/cli.rs
+@@ -1972,14 +1972,17 @@ fn get_blocked_action_header(action: AIAgentActionType) -> Option<String> {
+     }
+ }
+ 
+-struct WriteToPtyInputProps {
+-    input: bytes::Bytes,
+-    mode: AIAgentPtyWriteMode,
+-    scroll_state: ClippedScrollStateHandle,
+-    max_height: f32,
++pub(super) struct WriteToPtyInputProps {
++    pub(super) input: bytes::Bytes,
++    pub(super) mode: AIAgentPtyWriteMode,
++    pub(super) scroll_state: ClippedScrollStateHandle,
++    pub(super) max_height: f32,
+ }
+ 
+-fn render_write_to_pty_input(props: WriteToPtyInputProps, app: &AppContext) -> Box<dyn Element> {
++pub(super) fn render_write_to_pty_input(
++    props: WriteToPtyInputProps,
++    app: &AppContext,
++) -> Box<dyn Element> {
+     let WriteToPtyInputProps {
+         input,
+         mode,
+diff --git a/app/src/ai/blocklist/block/view_impl/output.rs b/app/src/ai/blocklist/block/view_impl/output.rs
+index 48d7fed..a3db6d5 100644
+--- a/app/src/ai/blocklist/block/view_impl/output.rs
++++ b/app/src/ai/blocklist/block/view_impl/output.rs
+@@ -11,8 +11,8 @@ use std::sync::Arc;
+ 
+ use ai::agent::AIAgentCitation;
+ use ai::agent::action::{
+-    AIAgentActionType, ReadFilesRequest, RequestComputerUseRequest, SuggestPromptRequest,
+-    UploadArtifactRequest, UseComputerRequest,
++    AIAgentActionType, AIAgentPtyWriteMode, ReadFilesRequest, RequestComputerUseRequest,
++    SuggestPromptRequest, UploadArtifactRequest, UseComputerRequest,
+ };
+ use ai::agent::action_result::{
+     AIAgentActionResultType, ReadFilesFailedFile, ReadFilesResult, RequestCommandOutputResult,
+@@ -78,10 +78,12 @@ use crate::ai::agent::{
+ };
+ use crate::ai::agent_conversations_model::AgentConversationsModel;
+ use crate::ai::blocklist::action_model::AIActionStatus;
++use crate::ai::blocklist::block::cli::{WriteToPtyInputProps, render_write_to_pty_input};
+ use crate::ai::blocklist::block::model::{AIBlockModel, AIBlockModelHelper, AIBlockOutputStatus};
+ use crate::ai::blocklist::block::view_impl::common::{
+     BLOCKED_ACTION_MESSAGE_FOR_GREP_OR_FILE_GLOB, BLOCKED_ACTION_MESSAGE_FOR_READING_FILES,
+-    BLOCKED_ACTION_MESSAGE_FOR_SEARCHING_CODEBASE, MaybeShimmeringText,
++    BLOCKED_ACTION_MESSAGE_FOR_SEARCHING_CODEBASE,
++    BLOCKED_ACTION_MESSAGE_FOR_WRITE_TO_LONG_RUNNING_SHELL_COMMAND, MaybeShimmeringText,
+ };
+ use crate::ai::blocklist::block::{
+     AIBlock, AIBlockAction, AIBlockStateHandles, ActionButtons, AutonomySettingSpeedbump,
+@@ -1130,6 +1132,23 @@ pub(super) fn render(props: Props, app: &AppContext) -> Box<dyn Element> {
+ 
+                             output_items.add_child(action.render(app).finish());
+                         }
++                        AIAgentOutputMessageType::Action(AIAgentAction {
++                            action:
++                                AIAgentActionType::WriteToLongRunningShellCommand {
++                                    input, mode, ..
++                                },
++                            id,
++                            ..
++                        }) => {
++                            // Only a write awaiting approval is shown; otherwise nothing, as before.
++                            if let Some(card) = render_blocked_write_to_long_running_shell_command(
++                                props, id, input, *mode, app,
++                            ) {
++                                should_render_footer = false;
++                                should_render_suggestions = false;
++                                output_items.add_child(card);
++                            }
++                        }
+                         _ => (),
+                     };
+                     if let AIAgentOutputMessageType::Action(..) = output_message.message {
+@@ -2932,6 +2951,48 @@ fn render_read_mcp_resource(
+     renderable_action.render(app).finish()
+ }
+ 
++/// The approval card for input to a running command on the root task, with the
++/// input shown as the CLI-subagent view shows it (control bytes visible).
++fn render_blocked_write_to_long_running_shell_command(
++    props: Props,
++    action_id: &AIAgentActionId,
++    input: &bytes::Bytes,
++    mode: AIAgentPtyWriteMode,
++    app: &AppContext,
++) -> Option<Box<dyn Element>> {
++    let status = props.action_model.as_ref(app).get_action_status(action_id);
++    if !status.is_some_and(|status| status.is_blocked()) {
++        return None;
++    }
++    let buttons = props.action_buttons.get(action_id)?;
++    let appearance = Appearance::as_ref(app);
++    let input = render_write_to_pty_input(
++        WriteToPtyInputProps {
++            input: input.clone(),
++            mode,
++            scroll_state: props.state_handles.write_to_pty_input_scroll_state.clone(),
++            max_height: 200.,
++        },
++        app,
++    );
++    Some(
++        RenderableAction::new_with_element(input, app)
++            .with_header(blocked_action_header(
++                action_id.clone(),
++                BLOCKED_ACTION_MESSAGE_FOR_WRITE_TO_LONG_RUNNING_SHELL_COMMAND,
++                buttons.run_button.clone(),
++                buttons.cancel_button.clone(),
++                props.action_model,
++                props.model,
++                app,
++            ))
++            .with_highlighted_border()
++            .with_background_color(appearance.theme().background().into_solid())
++            .render(app)
++            .finish(),
++    )
++}
++
+ fn format_upload_artifact_text(
+     request: &UploadArtifactRequest,
+     result: Option<&UploadArtifactResult>,
