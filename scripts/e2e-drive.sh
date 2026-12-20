@@ -11,12 +11,26 @@
 #             the panel. Pass: the first poll's answer contained both objects
 #             and the panel shows four entries (MCP Servers, Rules and two more).
 #   relaunch  same home as create and same database. First run: ui-drive-edit.sh
-#             opens e2e-notebook, appends a line, then trashes e2e-workflow (not
-#             answered until Task 4; the request is recorded). Second run:
-#             ui-drive-show.sh opens the notebook. Pass: UpdateNotebook was
-#             answered with UpdateNotebookOutput and the database holds the edit.
+#             opens e2e-notebook, appends a line, then trashes e2e-workflow.
+#             Second run: ui-drive-show.sh opens the notebook. Pass:
+#             UpdateNotebook was answered with UpdateNotebookOutput and the
+#             database holds the edit; TrashObject was answered with
+#             TrashObjectOutput and the workflow is in the database's trash; the
+#             panel of the second run lists three entries (the notebook still on
+#             the row ui-drive-show.sh clicks, the workflow gone); each run
+#             answered GrabNotebookEditAccess exactly once (the restored notebook).
+#   trash     same home as create and same database (run it after create, not
+#             after relaunch). First run: ui-drive-trash.sh trashes e2e-workflow
+#             and restores it from the Trash view, then trashes e2e-notebook and
+#             deletes it forever. Second run: ui-drive-show.sh. Pass: TrashObject,
+#             UntrashObject and DeleteObject were answered with their ...Output
+#             typenames and GrabNotebookEditAccess exactly once; the database
+#             holds the workflow untrashed and a tombstone instead of the
+#             notebook; no "Failed to" toast text in warp.log; the second run's
+#             panel lists the workflow only.
 # Each phase writes $WARP_OUT/<phase>/ (graphql.jsonl, server.log, warp.log,
-# screenshots); a relaunch writes relaunch-edit/ and relaunch/. Look at the
+# screenshots); a relaunch writes relaunch-edit/ and relaunch/, trash writes
+# trash/ and trash-relaunch/. Look at the
 # screenshots: the checks above cannot see an error mark in the panel.
 #   WARP_OUT          output directory (default /work/build/e2e-drive)
 #   WARP_SERVER_BIN   server binary (default the release build)
@@ -31,7 +45,7 @@ server_addr="127.0.0.1:8787"
 db="$out/drive.sqlite"
 home="$out/home"
 wait_s="${E2E_UI_WAIT:-15}"
-[[ $# -gt 0 ]] || { echo "usage: e2e-drive.sh <phase>... (create restart relaunch)" >&2; exit 2; }
+[[ $# -gt 0 ]] || { echo "usage: e2e-drive.sh <phase>... (create restart relaunch trash)" >&2; exit 2; }
 mkdir -p "$out"
 
 config="$out/server.toml"
@@ -164,10 +178,49 @@ sys.exit(1)
 PY
 }
 
-db_has() { # db_has <kind> <text>: an object of that kind whose title or data contains text
-    [[ "$(sqlite3 "$db" "SELECT count(*) FROM objects WHERE kind = '$1' AND (instr(coalesce(title, ''), '$2') > 0 OR instr(data, '$2') > 0)")" -ge 1 ]]
+# capture_count <file> <op> <typename>: prints how many requests <op> were sent
+# and how many of them were answered 200 with data.<field>.__typename == typename.
+capture_count() {
+    python3 - "$@" <<'PY'
+import json, sys
+path, op, typename = sys.argv[1:4]
+sent = answered = 0
+for line in open(path):
+    entry = json.loads(line)
+    if entry["op"] != op:
+        continue
+    sent += 1
+    if entry["status"] != 200 or not entry["response"]:
+        continue
+    data = entry["response"].get("data") or {}
+    if any(isinstance(v, dict) and v.get("__typename") == typename for v in data.values()):
+        answered += 1
+print(sent, answered)
+PY
 }
+# answered_n <n> <file> <op> <typename>: <op> was sent n times, each answered with typename.
+answered_n() {
+    local n="$1" counts
+    shift
+    counts="$(capture_count "$@")"
+    [[ "$counts" == "$n $n" ]] || { echo "    $2: sent, answered with $3: $counts"; return 1; }
+}
+answered_once() { answered_n 1 "$@"; }
+
+# The objects of a kind whose title or data contains a text, with an extra condition.
+db_count() { # db_count <kind> <text> [<sql condition>]
+    sqlite3 "$db" "SELECT count(*) FROM objects WHERE kind = '$1' AND (instr(coalesce(title, ''), '$2') > 0 OR instr(data, '$2') > 0) AND (${3:-1})"
+}
+db_has() { [[ "$(db_count "$1" "$2")" -ge 1 ]]; } # db_has <kind> <text>
+db_lacks() { [[ "$(db_count "$1" "$2")" -eq 0 ]]; }
+db_trashed() { [[ "$(db_count "$1" "$2" "trashed_ts IS NOT NULL")" -ge 1 ]]; }
+db_untrashed() { [[ "$(db_count "$1" "$2" "trashed_ts IS NULL")" -ge 1 && "$(db_count "$1" "$2" "trashed_ts IS NOT NULL")" -eq 0 ]]; }
+db_tombstones() { [[ "$(sqlite3 "$db" "SELECT count(*) FROM tombstones WHERE kind = '$1'")" -ge 1 ]]; } # <kind>
+no_failed_toasts() { ! grep -qE 'Failed to (trash|restore|delete|move|empty)' "$1/warp.log"; }
 no_failed_create() { ! grep -q 'Failed to create' "$1/warp.log"; }
+# A run that only looks at objects must not start creating one (a stray click
+# on a "+"/"Add ..." button dispatches a CreatePersonal... action).
+no_stray_creates() { ! grep -q 'CreatePersonal' "$1/warp.log"; }
 # The terminal's words for an answer it could not decode (crates/graphql/src/client.rs, serde).
 no_decode_errors() { ! grep -qiE 'failed to deserialize|error decoding|invalid type: |missing field' "$1/warp.log"; }
 
@@ -181,6 +234,16 @@ panel_has_rows() {
         max="$(magick "$png" -crop "120x16+80+$((y - 8))" -colorspace Gray -format '%[fx:maxima]' info: 2>/dev/null)"
         awk -v m="${max:-0}" 'BEGIN { exit !(m > 0.5) }' || { echo "    no entry on row $y"; return 1; }
     done
+}
+
+# panel_lacks_rows <screenshot> <y>...: no entry on each row y.
+panel_lacks_rows() {
+    local png="$1" y
+    shift
+    for y in "$@"; do
+        panel_has_rows "$png" "$y" >/dev/null && { echo "    an entry on row $y"; return 1; }
+    done
+    return 0
 }
 
 phase_create() {
@@ -207,6 +270,7 @@ phase_restart() {
     check "panel shows two entries below MCP Servers and Rules" \
         panel_has_rows "$out/restart/drive-show-panel.png" 152 180 208 236
     check "warp.log has no decode errors" no_decode_errors "$out/restart"
+    check "warp.log has no create action" no_stray_creates "$out/restart"
 }
 
 phase_relaunch() {
@@ -220,9 +284,47 @@ phase_relaunch() {
     check "database holds the edit" db_has notebook "e2e edit line"
     check "warp.log has no decode errors" no_decode_errors "$out/relaunch-edit"
     check "warp.log has no decode errors (second run)" no_decode_errors "$out/relaunch"
-    echo "  trash request (unanswered until Task 4):"
-    grep -E '"op": ?"TrashObject"' "$out/relaunch-edit/graphql.jsonl" | cut -c1-300 | sed 's/^/    /' \
-        || echo "    none sent"
+    check "warp.log has no create action" no_stray_creates "$out/relaunch-edit"
+    check "warp.log has no create action (second run)" no_stray_creates "$out/relaunch"
+    check "TrashObject answered once with TrashObjectOutput" \
+        answered_once "$out/relaunch-edit/graphql.jsonl" TrashObject TrashObjectOutput
+    check "the workflow is in the database's trash" db_trashed workflow e2e-workflow
+    check "warp.log has no 'Failed to' trash toast" no_failed_toasts "$out/relaunch-edit"
+    check "GrabNotebookEditAccess answered once (first run)" \
+        answered_once "$out/relaunch-edit/graphql.jsonl" GrabNotebookEditAccess UpdateNotebookEditAccessOutput
+    check "GrabNotebookEditAccess answered once (second run)" \
+        answered_once "$out/relaunch/graphql.jsonl" GrabNotebookEditAccess UpdateNotebookEditAccessOutput
+    # ui-drive-show.sh clicks the notebook on row 208; the trashed workflow has left row 236.
+    check "second run's panel: three entries, the workflow gone" \
+        panel_has_rows "$out/relaunch/drive-show-panel.png" 152 180 208
+    check "second run's panel: nothing on the workflow's old row" \
+        panel_lacks_rows "$out/relaunch/drive-show-panel.png" 236
+}
+
+phase_trash() {
+    echo "=== phase trash"
+    [[ -f "$db" && -d "$home" ]] || { echo "  FAIL no database or home; run create first"; failures=$((failures + 1)); return 1; }
+    run "$out/trash" "$root/scripts/ui-drive-trash.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
+    run "$out/trash-relaunch" "$root/scripts/ui-drive-show.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
+    [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
+    local c="$out/trash/graphql.jsonl"
+    check "TrashObject answered twice with TrashObjectOutput" answered_n 2 "$c" TrashObject TrashObjectOutput
+    check "UntrashObject answered once with UntrashObjectOutput" answered_once "$c" UntrashObject UntrashObjectOutput
+    check "DeleteObject answered once with DeleteObjectOutput" answered_once "$c" DeleteObject DeleteObjectOutput
+    check "GrabNotebookEditAccess answered once" \
+        answered_once "$c" GrabNotebookEditAccess UpdateNotebookEditAccessOutput
+    check "database holds the workflow, not trashed" db_untrashed workflow e2e-workflow
+    check "database no longer holds the notebook" db_lacks notebook e2e-notebook
+    check "database has a notebook tombstone" db_tombstones notebook
+    check "warp.log has no 'Failed to' trash toast" no_failed_toasts "$out/trash"
+    check "warp.log has no decode errors" no_decode_errors "$out/trash"
+    check "warp.log has no decode errors (second run)" no_decode_errors "$out/trash-relaunch"
+    check "warp.log has no create action" no_stray_creates "$out/trash"
+    check "warp.log has no create action (second run)" no_stray_creates "$out/trash-relaunch"
+    check "second run's panel: the workflow on the third row" \
+        panel_has_rows "$out/trash-relaunch/drive-show-panel.png" 152 180 208
+    check "second run's panel: nothing on the fourth row" \
+        panel_lacks_rows "$out/trash-relaunch/drive-show-panel.png" 236
 }
 
 for phase in "$@"; do
@@ -230,6 +332,7 @@ for phase in "$@"; do
         create) phase_create ;;
         restart) phase_restart ;;
         relaunch) phase_relaunch ;;
+        trash) phase_trash ;;
         *) echo "e2e-drive: unknown phase $phase" >&2; exit 2 ;;
     esac
 done

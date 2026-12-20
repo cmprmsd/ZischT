@@ -6,13 +6,16 @@ key() { xdotool key "$1"; sleep 0.4; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 rclick() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 3; sleep 0.1; xdotool mouseup 3; }
 
-# Focuses the terminal window and clicks into it.
+# Focuses the terminal window and clicks into it: into the terminal pane, which
+# is on the right in every layout these scripts meet (the middle of the window
+# can hold a restored workflow pane, whose "Add environment variables" button
+# moves under 800 500 once the workflow is trashed).
 focus_window() {
     local wid
     wid="$(xdotool search --onlyvisible --class warp | head -1)"
     xdotool windowfocus "$wid"
     sleep 0.5
-    click 800 500
+    click 1100 300
     sleep 0.5
 }
 

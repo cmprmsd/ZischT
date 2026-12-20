@@ -1029,6 +1029,8 @@ Drive run (Task 3)" section of `docs/superpowers/plans/2026-12-20-drive-store.md
 6. **Unique-key scope and lifetime.** Does the real server scope keys per format, and does a
    trashed or deleted object still hold its key? Experiment for our server: delete the default
    execution profile locally and restart - does the client re-create it and is that accepted?
+   **DECIDED (Task 4):** keys are global (not per format); a trashed object keeps its key, a
+   deleted one frees it (`trashed_object_keeps_it`, `deleted_object_frees_its_uniqueness_key`).
 7. **Create idempotency.** Does the client ever end up with duplicate notebooks/folders after a
    lost create response (drop the first `CreateNotebook` response in a proxy, let the retry
    through)? If yes, the server needs a dedup heuristic for creates without a client id.
@@ -1036,6 +1038,8 @@ Drive run (Task 3)" section of `docs/superpowers/plans/2026-12-20-drive-store.md
    client simply applies `metadata.parent`. Experiment: trash a folder's child, then the folder,
    untrash the child, and decide the server rule (suggest: move to drive root if the parent is
    trashed or gone).
+   **DECIDED (Task 4):** an object whose parent is gone, or whose parent or any ancestor is
+   trashed, is restored to the drive root; otherwise it keeps its parent.
 9. **`GetCloudObject` not found.** What does a notebook/workflow pane show when the fetch fails
    (blank pane, spinner, error)? Open a Drive link / session-restored pane for a uid the server
    does not have.
@@ -1051,6 +1055,10 @@ Drive run (Task 3)" section of `docs/superpowers/plans/2026-12-20-drive-store.md
     **ANSWERED (Task 3):** one `GrabNotebookEditAccess` per notebook pane restored in editing mode
     at start; none on create or on re-focusing an open notebook; on 404 three retries (0.5, 1,
     2 s), then "Edit access still granted on client", nothing visible. `GiveUp` not observed.
+   **Task 4:** answered, the grab is sent once and not retried. `GiveUp` is sent on leaving
+   editing mode and on trashing an edited notebook, concurrently with `TrashObject` (plan
+   finding 14: a give-up answered first un-trashes the notebook in the terminal until the next
+   poll or live update).
 13. **Which object kinds send `RecordObjectAction`** besides workflows (notebooks opened? env vars
     invoked?), and what the history drives in the UI (sort order, "last used"). Run each kind once
     and watch the stub log.

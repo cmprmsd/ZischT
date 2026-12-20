@@ -3,8 +3,8 @@
 # (its session is restored: e2e-notebook, e2e-workflow and a terminal pane).
 # Open the Warp Drive panel, open e2e-notebook from it, add the line
 # "e2e edit line" at the end of its text, then trash e2e-workflow from its
-# context menu, taking a screenshot after each step and one more after the
-# terminal has given up on the trash request. Run through
+# context menu, taking a screenshot after each step and one more a few
+# seconds later (no "Failed to trash" toast may appear). Run through
 # WARP_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ui-drive-lib.sh"
@@ -28,6 +28,7 @@ shot drive-edit-4-menu
 click 283 346 # Trash
 sleep 2
 shot drive-edit-5-trashed
-# TrashObject is not answered until Task 4: let the terminal's retries run out.
-sleep 8
+# On an error answer the terminal retries for about 3.5 s, then shows an error
+# toast and puts the workflow back: wait past that.
+sleep 5
 shot drive-edit-6-after-trash
