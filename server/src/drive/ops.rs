@@ -351,14 +351,14 @@ async fn create_notebook(store: &DriveStore, input: &Value) -> OpResult {
     if !owner_is_personal(input) {
         return answer("createNotebook", not_available_error(), vec![]);
     }
-    // The creating terminal marks itself as the editor without a grab
-    // (update_manager.rs `create_object`; a grab needs a server id) and sends a
-    // give-up later, so the create counts one hold (see `edit_access`). Its
-    // answer names the editor, as stored. The push says "no editor", like a grab
-    // that pushes nothing: other terminals must see the notebook, but not believe
-    // they hold it. That push is the content as created; later content changes
-    // wait for the release (`http::is_pushed`).
-    new.held_by_creator = true;
+    // A terminal that creates a notebook in its pane marks itself as the editor
+    // without a grab (update_manager.rs `create_object`; a grab needs a server
+    // id) and sends a give-up when the pane closes, so that create counts one
+    // hold (see `edit_access`). Its answer names the editor, as stored. The push
+    // says "no editor", like a grab that pushes nothing: other terminals must see
+    // the notebook, but not believe they hold it. That push is the content as
+    // created; later content changes wait for the release (`http::is_pushed`).
+    new.held_by_creator = opens_a_pane(input, new.ai_document_id.is_some())?;
     let mut created = create_one(store, "createNotebook", new, |notebook| {
         json!({
             "__typename": "CreateNotebookOutput",
@@ -374,6 +374,18 @@ async fn create_notebook(store: &DriveStore, input: &Value) -> OpResult {
         }
     }
     Ok(created)
+}
+
+/// Whether a `CreateNotebook` comes from the notebook pane, whose close gives the
+/// notebook up again. An allowlist: the pane's creates (notebook.rs, the first
+/// save of a new notebook and "copy to personal") send `Unknown` and no
+/// `aiDocumentId`. Not the import (`ImportModal`, drive/import/queue.rs), not an
+/// agent's plan document (`Unknown` with an `aiDocumentId`,
+/// ai_document_model.rs), not drivecheck or other tools (`DriveIndex`, which the
+/// terminal sends for no notebook create): nothing gives those up, so a hold
+/// would hold back their content pushes until every connection closed.
+fn opens_a_pane(input: &Value, has_ai_document: bool) -> Result<bool, OpError> {
+    Ok(optional_str(input, "entrypoint")?.as_deref() == Some("Unknown") && !has_ai_document)
 }
 
 async fn create_workflow(store: &DriveStore, input: &Value) -> OpResult {

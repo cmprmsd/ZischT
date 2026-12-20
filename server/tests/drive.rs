@@ -79,7 +79,8 @@ fn owner() -> Value {
 }
 
 fn notebook_input(title: &str, data: &str, folder: Option<&str>) -> Value {
-    json!({"aiDocumentId": null, "conversationId": null, "data": data, "entrypoint": "DriveIndex",
+    // As the terminal's notebook pane sends it.
+    json!({"aiDocumentId": null, "conversationId": null, "data": data, "entrypoint": "Unknown",
            "initialFolderId": folder, "owner": owner(), "title": title})
 }
 

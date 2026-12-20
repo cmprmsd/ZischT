@@ -672,9 +672,10 @@ async fn create(server: &Server, op: &str, input: Value) -> Value {
     object
 }
 
+/// A notebook created in a terminal's notebook pane: held by its creator.
 async fn create_notebook(server: &Server, title: &str, folder: Option<&str>) -> Value {
     create(server, "CreateNotebook", json!({"aiDocumentId": null, "conversationId": null, "data": "notebook text",
-        "entrypoint": "DriveIndex", "initialFolderId": folder, "owner": owner(), "title": title})).await
+        "entrypoint": "Unknown", "initialFolderId": folder, "owner": owner(), "title": title})).await
 }
 
 /// A notebook whose creator has given it up again (no edit hold), as the
@@ -1204,6 +1205,38 @@ async fn creator_give_up_does_not_release_another_holder() {
     assert_eq!(update["object"]["data"], json!("a3"), "{update}");
     assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
     assert_eq!(expect_metadata(&mut ws, &uid).await["currentEditorUid"], Value::Null);
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn ai_document_and_imported_notebooks_are_not_held_by_their_creator() {
+    // Created without a pane that would give them up: an agent's plan document,
+    // an imported notebook, and one from a tool such as drivecheck.
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let inputs = [
+        json!({"aiDocumentId": "AIDocument-1", "conversationId": null, "entrypoint": "Unknown"}),
+        json!({"aiDocumentId": null, "conversationId": null, "entrypoint": "ImportModal"}),
+        json!({"aiDocumentId": null, "conversationId": null, "entrypoint": "DriveIndex"}),
+    ];
+    for (n, mut input) in inputs.into_iter().enumerate() {
+        input["data"] = json!("v1");
+        input["initialFolderId"] = Value::Null;
+        input["owner"] = owner();
+        input["title"] = json!(format!("plan {n}"));
+        let notebook = create(&server, "CreateNotebook", input).await;
+        let uid = uid_of(&notebook);
+        assert_eq!(notebook["metadata"]["currentEditorUid"], Value::Null, "{notebook}");
+        expect_content(&mut ws, "Notebook", &notebook).await;
+        assert!(!server.drive.get(&uid).await.unwrap().unwrap().current_editor);
+        // Its later updates are pushed.
+        let answer = call(&server, "UpdateNotebook", json!({"data": "v2", "revisionTs": notebook["metadata"]["revisionTs"],
+            "title": format!("plan {n}"), "uid": uid})).await;
+        assert_eq!(answer["data"]["updateNotebook"]["update"]["__typename"], json!("ObjectUpdateSuccess"), "{answer}");
+        let update = next_update(&mut ws).await;
+        assert_eq!(update["object"]["metadata"]["uid"], json!(uid), "{update}");
+        assert_eq!(update["object"]["data"], json!("v2"), "{update}");
+    }
     expect_nothing_before_a_sentinel(&server, &mut ws).await;
 }
 

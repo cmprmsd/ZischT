@@ -98,6 +98,8 @@ def cmd_poll(args, token):
 
 
 def cmd_create_notebook(args, token):
+    # "DriveIndex", not the pane's "Unknown": the server counts no creator edit
+    # hold for it, since drivecheck never gives the notebook up.
     variables = {
         "input": {"aiDocumentId": None, "conversationId": None, "data": args.text, "entrypoint": "DriveIndex",
                   "initialFolderId": None, "owner": OWNER, "title": args.title},

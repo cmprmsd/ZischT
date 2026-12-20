@@ -75,7 +75,7 @@ fn descendants_are_found_at_any_depth_whatever_the_order() {
 #[tokio::test]
 async fn the_answer_carries_the_committed_changes() {
     let store = DriveStore::open_in_memory().unwrap();
-    let variables = json!({"input": {"aiDocumentId": null, "conversationId": null, "data": "d", "entrypoint": "DriveIndex",
+    let variables = json!({"input": {"aiDocumentId": null, "conversationId": null, "data": "d", "entrypoint": "Unknown",
                                      "initialFolderId": null, "owner": {"uid": "test_user_uid", "type": "User"},
                                      "title": "t"}});
     let created = handle(&store, "CreateNotebook", &variables).await.unwrap().unwrap();

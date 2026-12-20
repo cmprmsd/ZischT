@@ -299,9 +299,10 @@ panel_has_rows() {
 }
 
 # panel_has_entry <screenshot> <y>: an entry on row y, its icon included (x 50
-# on), for a name that may be one character long: a notebook other terminals
+# on), for a name that may be one or two characters long: a notebook other terminals
 # saw created keeps the title it had at the create until its creator releases
-# it (the first typed character). 0.81 with the "e" entry, 0.02 for an empty
+# it (what was typed of "e2e-live" at the pane's first save: "e", "e2" and "e2e"
+# seen). 0.81 with the "e" entry, 0.02 for an empty
 # row and for the TRASH heading just below.
 panel_has_entry() {
     local max
