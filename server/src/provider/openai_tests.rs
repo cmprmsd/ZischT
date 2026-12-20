@@ -816,3 +816,45 @@ fn images_are_sent_as_image_url_data_parts() {
     // Without images the content stays a string.
     assert_eq!(message_json(&user("hi"))["content"], "hi");
 }
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = LogBuffer;
+    fn make_writer(&'a self) -> LogBuffer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn an_error_body_is_not_logged_even_at_debug() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let body = r#"{"error":"bad image: data:image/png;base64,c2VjcmV0 in 'my attached secret'"}"#;
+    let error = status_error(400, body).await;
+    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("400"), "{log}");
+    assert!(log.contains(&format!("{} bytes", body.len())), "{log}");
+    assert!(!log.contains("secret"), "{log}");
+    assert!(!log.contains("c2VjcmV0"), "{log}");
+    // The user is still told what the provider said, in band.
+    assert!(
+        matches!(error, ProviderError::Status { status: 400, message } if message.contains("bad image"))
+    );
+}

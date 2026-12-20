@@ -957,3 +957,49 @@ fn attachments_of_a_replayed_query_reach_the_model() {
     assert!(first.chars().count() < 20_000, "{}", first.chars().count());
     assert_eq!(turn.history[2].content, "and now?");
 }
+
+#[test]
+fn only_the_newest_query_carries_images() {
+    let past = vec![
+        message::Message::UserQuery(message::UserQuery {
+            query: "what is this?".into(),
+            context: Some(attached("o")),
+            ..Default::default()
+        }),
+        history_text("A cat."),
+    ];
+    let mut request = with_history(inputs(vec![query("and this?")]), past.clone());
+    request.input.as_mut().unwrap().context = Some(attached("o"));
+    let turn = read_for_vision(&request);
+    assert!(turn.history[0].images.is_empty());
+    assert!(
+        turn.history[0]
+            .content
+            .contains("(1 image was attached earlier)"),
+        "{}",
+        turn.history[0].content
+    );
+    assert_eq!(turn.history[2].images.len(), 1);
+
+    // On a resume the newest query is in the history, and keeps its images.
+    let turn = read_for_vision(&with_history(resume(), past));
+    assert_eq!(turn.history[0].images.len(), 1);
+}
+
+#[test]
+fn only_the_last_query_of_a_request_carries_its_context() {
+    let mut request = inputs(vec![query("first"), query("second")]);
+    request.input.as_mut().unwrap().context = Some(attached("block-output-2"));
+    let turn = read(&request);
+    let contexts: Vec<Option<&InputContext>> = turn
+        .echoes
+        .iter()
+        .map(|echo| match &echo.message {
+            Some(message::Message::UserQuery(query)) => query.context.as_ref(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(contexts, vec![None, Some(&attached("block-output-2"))]);
+    assert_eq!(turn.history[0].content, "first");
+    assert!(turn.history[1].content.contains("block-output-2"));
+}

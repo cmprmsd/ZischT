@@ -244,11 +244,12 @@ impl Provider for OpenAiProvider {
         let status = response.status();
         if !status.is_success() {
             let body = read_error_body(response, self.idle_timeout).await;
-            // The body may quote the conversation, so it is logged at debug only.
+            // The body may quote the conversation (attached content, an
+            // image's data URL), so only its size is logged, at any level.
             tracing::debug!(
-                "provider {} answered {status}: {}",
+                "provider {} answered {status} with a {} bytes body",
                 self.name,
-                body.chars().take(ERROR_BODY_CHARS).collect::<String>()
+                body.len()
             );
             return Err(status_error(status, &body));
         }

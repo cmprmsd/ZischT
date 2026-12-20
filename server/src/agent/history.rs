@@ -98,9 +98,20 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .as_ref()
         .and_then(|input| input.context.clone())
         .or_else(|| past.iter().rev().find_map(message_context));
+    // Images go with the newest query only; earlier ones are named, so a
+    // conversation does not upload every image again with each request.
+    let messages: Vec<&Message> = past.iter().chain(&echoes).collect();
+    let newest_query = messages
+        .iter()
+        .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
     let mut history = Vec::new();
-    for message in past.iter().chain(&echoes) {
-        push_chat_message(&mut history, message, vision);
+    for (index, message) in messages.into_iter().enumerate() {
+        let images = match (Some(index) == newest_query, vision) {
+            (true, true) => attachments::Images::Send,
+            (true, false) => attachments::Images::Unsupported,
+            (false, _) => attachments::Images::Earlier,
+        };
+        push_chat_message(&mut history, message, images);
     }
 
     Turn {
@@ -168,10 +179,25 @@ fn new_inputs(request: &Request) -> (TurnKind, Vec<message::Message>) {
     let context = input.context.as_ref();
     match &input.r#type {
         Some(Type::UserInputs(inputs)) => {
+            let last_query = inputs
+                .inputs
+                .iter()
+                .rposition(|input| matches!(input.input, Some(user_input::Input::UserQuery(_))));
             let payloads: Vec<_> = inputs
                 .inputs
                 .iter()
-                .filter_map(|input| echo_payload(input, context))
+                .enumerate()
+                .filter_map(|(index, input)| {
+                    // The request's context belongs to its last user query;
+                    // tool results keep it as their environment.
+                    let is_query = matches!(input.input, Some(user_input::Input::UserQuery(_)));
+                    let context = if is_query && Some(index) != last_query {
+                        None
+                    } else {
+                        context
+                    };
+                    echo_payload(input, context)
+                })
                 .collect();
             if payloads.is_empty() {
                 let name = inputs
@@ -235,7 +261,7 @@ fn user_query_payload(
 /// the tool messages directly after the assistant message holding its call,
 /// once. The server's own notices, reasoning and bookkeeping messages are
 /// skipped.
-fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, vision: bool) {
+fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, images: attachments::Images) {
     let Some(payload) = message.message.as_ref() else {
         return;
     };
@@ -248,7 +274,7 @@ fn push_chat_message(chat: &mut Vec<ChatMessage>, message: &Message, vision: boo
     };
     match payload {
         message::Message::UserQuery(query) => {
-            let content = attachments::render_user_query(query, query.context.as_ref(), vision);
+            let content = attachments::render_query(query, query.context.as_ref(), images);
             chat.push(ChatMessage {
                 images: content.images,
                 ..plain(Role::User, &content.text)

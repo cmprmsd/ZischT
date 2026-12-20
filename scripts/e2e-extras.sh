@@ -8,9 +8,10 @@
 #             its block (ctrl+Up), opens a new agent conversation with the
 #             block attached (ctrl+shift+Return) and sends a prompt. Pass: the
 #             server logged the query with one attached block, and the mock's
-#             request ends with a user message holding the prompt, the block's
-#             command, "Exit code: 0" and the output block-token-123 (which
-#             only the output contains).
+#             request ends with a user message holding the prompt, the note
+#             that attachments are data, "Exit code: 0", and the block's
+#             command and its output block-token-123 each fenced (only the
+#             output contains the token).
 # Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras).
 # Exit 0 only if every phase passed.
 set -uo pipefail

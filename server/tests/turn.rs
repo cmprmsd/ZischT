@@ -1363,3 +1363,26 @@ async fn a_huge_attached_block_is_cut_and_the_request_still_goes_out() {
     assert!(user.content.contains("block-token-end"));
     assert!(user.content.chars().count() < 20_000);
 }
+
+#[tokio::test]
+async fn the_title_comes_from_the_raw_query() {
+    let with_selection = |text: &str| {
+        let mut request = request_with(vec![user_query(text)], vec![], "");
+        request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
+            selected_text: vec![warp_multi_agent_api::input_context::SelectedText {
+                text: "selected words".to_owned(),
+            }],
+            ..Default::default()
+        });
+        request
+    };
+    let events = post_agent(&app(), with_selection("fix it")).await;
+    let found: Vec<String> = titles(&events)
+        .into_iter()
+        .map(|(_, title)| title)
+        .collect();
+    assert_eq!(found, vec!["fix it".to_owned()]);
+
+    let events = post_agent(&app(), with_selection("")).await;
+    assert!(titles(&events).is_empty(), "{:?}", titles(&events));
+}

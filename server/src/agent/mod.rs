@@ -231,6 +231,7 @@ async fn run_turn(
         tasks.iter().map(|task| task.messages.len()).sum::<usize>()
     );
     let echoes = std::mem::take(&mut turn.echoes);
+    let title = title(&echoes);
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
 
     let mut output = Output {
@@ -266,7 +267,7 @@ async fn run_turn(
         }
         let outcome = respond(&config, &providers, &turn, &mut output).await?;
         if turn.is_first {
-            if let Some(title) = title(&turn.history) {
+            if let Some(title) = title {
                 output
                     .send(events::update_task_description(&output.task_id, &title))
                     .await?;
@@ -311,11 +312,15 @@ fn attached_summary(echoes: &[Message]) -> String {
     }
 }
 
-/// The conversation title: the first line of the first user message, cut to
+/// The conversation title: the first line of the first user query as the
+/// user typed it (not as rendered with its attachments), cut to
 /// [`TITLE_CHARS`] characters.
-fn title(history: &[ChatMessage]) -> Option<String> {
-    let query = history.iter().find(|message| message.role == Role::User)?;
-    let line = query.content.trim().lines().next()?.trim_end();
+fn title(echoes: &[Message]) -> Option<String> {
+    let query = echoes.iter().find_map(|echo| match &echo.message {
+        Some(message::Message::UserQuery(query)) => Some(query.query.as_str()),
+        _ => None,
+    })?;
+    let line = query.trim().lines().next()?.trim_end();
     (!line.is_empty()).then(|| line.chars().take(TITLE_CHARS).collect())
 }
 
