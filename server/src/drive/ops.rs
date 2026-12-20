@@ -649,16 +649,21 @@ async fn empty_trash(store: &DriveStore, input: &Value) -> OpResult {
 /// local user as the editor while it is held.
 async fn edit_access(store: &DriveStore, input: &Value, root: &str, held: bool) -> OpResult {
     match store.set_editor(uid_input(input)?, held).await {
-        Ok(Mutation { result, changes }) => answer(
-            root,
-            json!({
+        Ok(Mutation { result, mut changes }) => {
+            // Content changes of a notebook held for editing are not pushed (see
+            // `http::is_pushed`); releasing it pushes the content it has now,
+            // before the metadata, so that terminals that missed an update catch up.
+            if !held && !changes.is_empty() {
+                changes.insert(0, Change::Content(result.clone()));
+            }
+            let output = json!({
                 "__typename": "UpdateNotebookEditAccessOutput",
                 "accepted": true,
                 "metadata": metadata_json(&result),
                 "responseContext": response_context(),
-            }),
-            changes,
-        ),
+            });
+            answer(root, output, changes)
+        }
         Err(DriveError::NotFound) => answer(root, not_found_error("This notebook does not exist on this server."), vec![]),
         Err(err) => Err(err.into()),
     }

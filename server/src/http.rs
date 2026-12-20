@@ -21,6 +21,7 @@ use tower::ServiceExt;
 use crate::config::Config;
 use crate::drive::hub::Hub;
 use crate::drive::ops::OpError;
+use crate::drive::Change;
 use crate::drive::DriveStore;
 use crate::provider::Providers;
 use crate::{agent, drive, graphql, helpers};
@@ -358,43 +359,69 @@ async fn graphql_handler(
         .and_then(|value| value.get_mut("variables"))
         .map(serde_json::Value::take)
         .unwrap_or(serde_json::Value::Null);
-    let (status, answer) = graphql_answer(&state, &operation, &variables).await;
+    let (status, answer, changes) = graphql_answer(&state, &operation, &variables).await;
     if let Some(capture) = &state.capture {
         capture.record(&operation, &variables, status, answer.as_ref());
     }
-    match answer {
+    let response = match answer {
         Some(answer) => (status, Json(answer)).into_response(),
         None => status.into_response(),
+    };
+    // The store committed these before the answer was built. They go to every
+    // live-update subscriber, the terminal that sent the mutation included (there
+    // is no connection id, sync §6), PUSH_DELAY after the answer was built.
+    let pushed: Vec<Change> = changes.into_iter().filter(is_pushed).collect();
+    if !pushed.is_empty() {
+        tracing::debug!("drive_push op={} changes={}", log_field(&operation), pushed.len());
+        state.hub.publish_after(PUSH_DELAY, pushed);
     }
+    response
 }
 
-/// The status and JSON body of a GraphQL request (no body for errors).
+/// How long a mutation's changes wait before they are pushed, so that the push
+/// does not overtake the answer (sync §6, UNKNOWN 12). Published at once, one
+/// echo of four reached the terminal that sent the update before its answer
+/// (plan, Task 6 finding 21); a create's echo that does so may be shown twice.
+pub const PUSH_DELAY: Duration = Duration::from_millis(200);
+
+/// Whether a committed change is pushed. Not pushed: the content of a notebook
+/// held for editing. A terminal resets an open notebook's editor to each pushed
+/// content update and so drops what was typed since its last save (up to 2 s);
+/// every terminal is the same user, so the edit lock does not keep another
+/// writer out. Unpushed, the editing terminal's next save is rejected as stale
+/// and it shows its conflict banner with its text intact. Releasing the notebook
+/// pushes its content (`GiveUpNotebookEditAccess`); polls return it as usual.
+fn is_pushed(change: &Change) -> bool {
+    !matches!(change, Change::Content(object) if object.kind == drive::ObjectKind::Notebook && object.current_editor)
+}
+
+/// The status and JSON body of a GraphQL request (no body for errors), and the
+/// committed Drive changes to push. Only a successful Drive operation has any;
+/// reads, refusals, rejected updates and failures have none.
 async fn graphql_answer(
     state: &AppState,
     operation: &str,
     variables: &serde_json::Value,
-) -> (StatusCode, Option<serde_json::Value>) {
+) -> (StatusCode, Option<serde_json::Value>, Vec<Change>) {
     if let Some(result) = drive::ops::handle(&state.drive, operation, variables).await {
         return match result {
-            // `answer.changes` is what the live-update hub will publish (Task 6); the
-            // store committed them before the answer was built.
-            Ok(answer) => (StatusCode::OK, Some(answer.body)),
+            Ok(answer) => (StatusCode::OK, Some(answer.body), answer.changes),
             Err(OpError::BadVariables(reason)) => {
                 tracing::warn!("drive_bad_request op={} reason={}", log_field(operation), log_field(&reason));
-                (StatusCode::BAD_REQUEST, None)
+                (StatusCode::BAD_REQUEST, None, Vec::new())
             }
             Err(OpError::Storage(_)) => {
                 tracing::warn!("drive_failed op={}", log_field(operation));
-                (StatusCode::INTERNAL_SERVER_ERROR, None)
+                (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new())
             }
         };
     }
     match graphql::graphql_answer(&state.config, operation) {
-        Some(answer) => (StatusCode::OK, Some(answer)),
+        Some(answer) => (StatusCode::OK, Some(answer), Vec::new()),
         None => {
             let shown = if operation.is_empty() { "-".to_owned() } else { log_field(operation) };
             tracing::warn!("unhandled method=POST path=/graphql/v2 operation={shown}");
-            (StatusCode::NOT_FOUND, None)
+            (StatusCode::NOT_FOUND, None, Vec::new())
         }
     }
 }

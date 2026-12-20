@@ -2,9 +2,12 @@
 //! connections (sync §4.5), plus the bookkeeping those connections share: the
 //! connection limit and the shutdown signal.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::sync::{broadcast, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::Change;
 
@@ -19,6 +22,9 @@ struct Inner {
     changes: broadcast::Sender<Change>,
     slots: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
+    /// The newest delayed publication; the next one waits for it, so changes
+    /// reach the subscribers in the order they were handed over.
+    last_delayed: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -46,6 +52,7 @@ impl Hub {
                 changes,
                 slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
                 shutdown,
+                last_delayed: Mutex::new(None),
             }),
         }
     }
@@ -55,6 +62,34 @@ impl Hub {
     pub fn publish(&self, change: Change) {
         // An error only means that nobody is subscribed.
         let _ = self.inner.changes.send(change);
+    }
+
+    /// Publishes `changes` in order after `delay`, on a task, so that the caller
+    /// can send its answer first. Publications keep the order of the calls, so
+    /// one request's changes and those of requests answered one after the other
+    /// arrive in commit order; two concurrent requests may be published in
+    /// either order (the terminal applies only newer timestamps). Call it only
+    /// after the changes' transaction has committed, inside a tokio runtime.
+    /// A publication still waiting when the runtime stops is dropped; its
+    /// changes are committed, and terminals poll for them when they reconnect.
+    pub fn publish_after(&self, delay: Duration, changes: Vec<Change>) {
+        if changes.is_empty() {
+            return;
+        }
+        let due = Instant::now() + delay;
+        let hub = self.clone();
+        let mut last = self.inner.last_delayed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = last.take();
+        *last = Some(tokio::spawn(async move {
+            if let Some(previous) = previous {
+                // A failed (panicked or aborted) predecessor does not hold this one up.
+                let _ = previous.await;
+            }
+            tokio::time::sleep_until(due).await;
+            for change in changes {
+                hub.publish(change);
+            }
+        }));
     }
 
     /// Every change published from now on.

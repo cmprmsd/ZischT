@@ -45,6 +45,8 @@ struct Server {
     transport: Transport,
     hub: Hub,
     drive: DriveStore,
+    /// The same router, for HTTP requests sent with `oneshot`.
+    app: axum::Router,
 }
 
 /// Hands the server ends of in-memory connections to `axum::serve`.
@@ -90,16 +92,18 @@ async fn start(token: Option<&str>) -> Server {
     let (app, hub, drive) = app(token);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Server { addr, transport: Transport::Tcp, hub, drive }
+    let served = app.clone();
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    Server { addr, transport: Transport::Tcp, hub, drive, app }
 }
 
 /// A server on in-memory connections, for paused time.
 fn start_in_memory(token: Option<&str>) -> Server {
     let (app, hub, drive) = app(token);
     let (connections, accepted) = mpsc::unbounded_channel();
-    tokio::spawn(async move { axum::serve(MemoryListener(accepted), app).await.unwrap() });
-    Server { addr: ([127, 0, 0, 1], 8787).into(), transport: Transport::Memory(connections), hub, drive }
+    let served = app.clone();
+    tokio::spawn(async move { axum::serve(MemoryListener(accepted), served).await.unwrap() });
+    Server { addr: ([127, 0, 0, 1], 8787).into(), transport: Transport::Memory(connections), hub, drive, app }
 }
 
 /// The upgrade request the terminal sends (finding 6): the subprotocol, no
@@ -604,4 +608,530 @@ async fn token_payload_and_content_never_reach_the_log() {
     for secret in [TOKEN, "not-the-token-xyz", "secret notebook text", "Runbook", "sec-websocket-key="] {
         assert!(!text.contains(secret), "{secret} in {text}");
     }
+}
+
+// ---- Pushes of the HTTP mutations (sync §4.5, last table) ----
+
+const OWNER: &str = "test_user_uid";
+
+fn owner() -> Value {
+    json!({"uid": OWNER, "type": "User"})
+}
+
+/// Posts the body the terminal sends; the status and the JSON answer (null if none).
+async fn call_status(server: &Server, op: &str, input: Value) -> (u16, Value) {
+    use tower::ServiceExt;
+    let body = json!({
+        "query": "query text is never parsed",
+        "variables": {"input": input, "requestContext": {"clientContext": {"version": "v0"}, "osContext": {}}},
+        "operationName": op,
+    });
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/graphql/v2?op={op}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = server.app.clone().oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn call(server: &Server, op: &str, input: Value) -> Value {
+    let (status, answer) = call_status(server, op, input).await;
+    assert_eq!(status, 200, "{op}: {answer}");
+    answer
+}
+
+fn uid_of(object: &Value) -> String {
+    object["metadata"]["uid"].as_str().unwrap().to_owned()
+}
+
+fn client_id(n: u32) -> String {
+    format!("Client-6f1c0f5e-1a2b-4c3d-8e9f-{n:012}")
+}
+
+fn gso(client: &str, key: Option<&str>) -> Value {
+    json!({"clientId": client, "entrypoint": "Unknown", "format": "JsonEnvVarCollection", "initialFolderId": null,
+           "serializedModel": r#"{"title":"dev","description":null,"vars":[]}"#,
+           "uniquenessKey": key.map(|k| json!({"key": k, "uniquePer": "User"}))})
+}
+
+async fn create(server: &Server, op: &str, input: Value) -> Value {
+    let answer = call(server, op, input).await;
+    let (root, field) = match op {
+        "CreateNotebook" => ("createNotebook", "notebook"),
+        "CreateWorkflow" => ("createWorkflow", "workflow"),
+        "CreateFolder" => ("createFolder", "folder"),
+        "CreateGenericStringObject" => ("createGenericStringObject", "genericStringObject"),
+        other => panic!("{other}"),
+    };
+    let object = answer["data"][root][field].clone();
+    assert!(object.is_object(), "{answer}");
+    object
+}
+
+async fn create_notebook(server: &Server, title: &str, folder: Option<&str>) -> Value {
+    create(server, "CreateNotebook", json!({"aiDocumentId": null, "conversationId": null, "data": "notebook text",
+        "entrypoint": "DriveIndex", "initialFolderId": folder, "owner": owner(), "title": title})).await
+}
+
+async fn create_workflow(server: &Server, folder: Option<&str>) -> Value {
+    create(server, "CreateWorkflow", json!({"data": r#"{"name":"w","command":"w"}"#, "entrypoint": "DriveIndex",
+        "initialFolderId": folder, "owner": owner()})).await
+}
+
+async fn create_folder(server: &Server, name: &str, folder: Option<&str>) -> Value {
+    create(server, "CreateFolder", json!({"initialFolderId": folder, "name": name, "owner": owner()})).await
+}
+
+/// The next message, which must be a `next` of subscription "0"; its update.
+async fn next_update(ws: &mut Ws) -> Value {
+    let message = next_json(ws).await;
+    assert_eq!(message["id"], json!("0"), "{message}");
+    assert_eq!(message["type"], json!("next"), "{message}");
+    update_of(&message).clone()
+}
+
+/// Asserts the next push is the content update of `object` as answered over HTTP.
+async fn expect_content(ws: &mut Ws, typename: &str, object: &Value) {
+    let update = next_update(ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
+    assert_eq!(update["lastEditor"], Value::Null, "{update}");
+    assert_eq!(update["object"]["__typename"], json!(typename), "{update}");
+    assert_eq!(update["object"]["metadata"], object["metadata"], "{update}");
+    assert_eq!(update["object"]["permissions"], object["permissions"], "{update}");
+}
+
+/// Creates a folder named "sentinel" and asserts that its push is the next
+/// message: nothing was pushed in between.
+async fn expect_nothing_before_a_sentinel(server: &Server, ws: &mut Ws) {
+    let sentinel = create_folder(server, "sentinel", None).await;
+    let update = next_update(ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "pushed before the sentinel: {update}");
+    assert_eq!(update["object"]["metadata"]["uid"], sentinel["metadata"]["uid"], "pushed before the sentinel: {update}");
+    assert_eq!(update["object"]["name"], json!("sentinel"));
+}
+
+/// Reads every push up to and including that of a new folder "settled": the
+/// pushes of the setup requests (delayed, in order) are behind the socket.
+async fn settle(server: &Server, sockets: &mut [&mut Ws]) {
+    let marker = create_folder(server, "settled", None).await;
+    for ws in sockets.iter_mut() {
+        loop {
+            let update = next_update(ws).await;
+            if update["object"]["metadata"]["uid"] == marker["metadata"]["uid"] {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn create_is_pushed_as_object_content_updated() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    expect_content(&mut ws, "Notebook", &notebook).await;
+    let workflow = create_workflow(&server, None).await;
+    expect_content(&mut ws, "Workflow", &workflow).await;
+    let folder = create_folder(&server, "F", None).await;
+    expect_content(&mut ws, "Folder", &folder).await;
+    let object = create(&server, "CreateGenericStringObject",
+        json!({"genericStringObject": gso(&client_id(1), Some("dev")), "owner": owner()})).await;
+    expect_content(&mut ws, "GenericStringObject", &object).await;
+
+    // A bulk create pushes every object it created, in order.
+    let answer = call(&server, "BulkCreateObjects", json!({"genericStringObjects": {
+        "objects": [gso(&client_id(2), None), gso(&client_id(3), None)], "owner": owner()}})).await;
+    let created = answer["data"]["bulkCreateObjects"]["genericStringObjects"]["objects"].as_array().unwrap().clone();
+    assert_eq!(created.len(), 2, "{answer}");
+    for entry in &created {
+        expect_content(&mut ws, "GenericStringObject", &entry["genericStringObject"]).await;
+    }
+
+    // A create repeated with a known client id returns the first object and pushes nothing.
+    call(&server, "CreateGenericStringObject",
+        json!({"genericStringObject": gso(&client_id(1), Some("dev")), "owner": owner()})).await;
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn update_is_pushed_as_object_content_updated() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let workflow = create_workflow(&server, None).await;
+    let folder = create_folder(&server, "Old", None).await;
+    let object = create(&server, "CreateGenericStringObject",
+        json!({"genericStringObject": gso(&client_id(1), None), "owner": owner()})).await;
+    settle(&server, &mut [&mut ws]).await;
+
+    let answer = call(&server, "UpdateNotebook", json!({"data": "new text", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Runbook 2", "uid": uid_of(&notebook)})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
+    assert_eq!(update["object"]["__typename"], json!("Notebook"));
+    assert_eq!(update["object"]["metadata"]["uid"], json!(uid_of(&notebook)));
+    // The push carries the same revision as the answer (sync §6, recommendation 2).
+    assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
+    assert_eq!((&update["object"]["title"], &update["object"]["data"]), (&json!("Runbook 2"), &json!("new text")));
+
+    let answer = call(&server, "UpdateWorkflow", json!({"data": r#"{"name":"b","command":"b"}"#,
+        "revisionTs": workflow["metadata"]["revisionTs"], "uid": uid_of(&workflow)})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["__typename"], json!("Workflow"), "{update}");
+    assert_eq!(update["object"]["metadata"]["revisionTs"], answer["data"]["updateWorkflow"]["update"]["revisionTs"]);
+    assert_eq!(update["object"]["data"], json!(r#"{"name":"b","command":"b"}"#));
+
+    let answer = call(&server, "UpdateGenericStringObject", json!({"revisionTs": object["metadata"]["revisionTs"],
+        "serializedModel": "{}", "uid": uid_of(&object)})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["__typename"], json!("GenericStringObject"), "{update}");
+    assert_eq!(update["object"]["metadata"]["revisionTs"],
+               answer["data"]["updateGenericStringObject"]["update"]["revisionTs"]);
+    assert_eq!(update["object"]["serializedModel"], json!("{}"));
+
+    let answer = call(&server, "UpdateFolder", json!({"name": "New", "uid": uid_of(&folder)})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["__typename"], json!("Folder"), "{update}");
+    assert_eq!(update["object"]["metadata"]["revisionTs"], answer["data"]["updateFolder"]["update"]["revisionTs"]);
+    assert_eq!(update["object"]["name"], json!("New"));
+}
+
+/// Asserts the next push is `ObjectMetadataUpdated` for `uid`; returns its metadata.
+async fn expect_metadata(ws: &mut Ws, uid: &str) -> Value {
+    let update = next_update(ws).await;
+    assert_eq!(update["__typename"], json!("ObjectMetadataUpdated"), "{update}");
+    assert_eq!(update["metadata"]["uid"], json!(uid), "{update}");
+    assert_eq!(update.as_object().unwrap().len(), 2, "{update}");
+    update["metadata"].clone()
+}
+
+#[tokio::test]
+async fn trash_untrash_move_and_edit_access_are_pushed_as_object_metadata_updated() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let folder = create_folder(&server, "F", None).await;
+    let notebook = create_notebook(&server, "N", None).await;
+    let uid = uid_of(&notebook);
+    settle(&server, &mut [&mut ws]).await;
+    let mut last = notebook["metadata"]["metadataLastUpdatedTs"].as_str().unwrap().to_owned();
+    let mut newer = |metadata: &Value| {
+        let ts = metadata["metadataLastUpdatedTs"].as_str().unwrap().to_owned();
+        assert!(Timestamp::parse_wire(&ts) > Timestamp::parse_wire(&last), "{ts} after {last}");
+        // Metadata events keep the revision (sync §6, recommendation 3).
+        assert_eq!(metadata["revisionTs"], notebook["metadata"]["revisionTs"]);
+        last = ts;
+    };
+
+    call(&server, "TrashObject", json!({"uid": uid})).await;
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert!(is_wire_timestamp(metadata["trashedTs"].as_str().unwrap()), "{metadata}");
+    newer(&metadata);
+
+    let answer = call(&server, "UntrashObject", json!({"uid": uid})).await;
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["trashedTs"], Value::Null);
+    assert_eq!(metadata, answer["data"]["untrashObject"]["metadata"]);
+    newer(&metadata);
+
+    let answer = call(&server, "MoveObject", json!({"newFolderUid": uid_of(&folder), "newOwner": owner(),
+        "objectType": "Notebook", "uid": uid})).await;
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["parent"], json!({"__typename": "FolderContainer", "folderUid": uid_of(&folder)}));
+    assert_eq!(metadata, answer["data"]["moveObject"]["metadata"]);
+    newer(&metadata);
+
+    let answer = call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["currentEditorUid"], json!(OWNER));
+    assert_eq!(metadata, answer["data"]["grabNotebookEditAccess"]["metadata"]);
+    newer(&metadata);
+
+    let answer = call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    // Releasing a notebook pushes its content first (see the next test).
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
+    assert_eq!(update["object"]["metadata"], answer["data"]["giveUpNotebookEditAccess"]["metadata"]);
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["currentEditorUid"], Value::Null);
+    assert_eq!(metadata, answer["data"]["giveUpNotebookEditAccess"]["metadata"]);
+    newer(&metadata);
+
+    // Changing nothing (a second give-up, a move to the same folder) pushes nothing.
+    call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    call(&server, "MoveObject", json!({"newFolderUid": uid_of(&folder), "newOwner": owner(),
+        "objectType": "Notebook", "uid": uid})).await;
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn record_action_is_pushed_as_object_action_occurred() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let workflow = create_workflow(&server, None).await;
+    let uid = uid_of(&workflow);
+    settle(&server, &mut [&mut ws]).await;
+    let answer = call(&server, "RecordObjectAction",
+        json!({"action": "EXECUTED", "jsonData": null, "timestamp": "2026-12-20T10:00:00.000000Z", "uid": uid})).await;
+    let history = &answer["data"]["recordObjectAction"]["history"];
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["__typename"], json!("ObjectActionOccurred"), "{update}");
+    assert_eq!(&update["history"], history);
+    assert_eq!(update["history"]["uid"], json!(uid));
+    assert!(is_wire_timestamp(update["history"]["latestProcessedAtTimestamp"].as_str().unwrap()), "{update}");
+}
+
+#[tokio::test]
+async fn delete_pushes_one_object_deleted_per_descendant() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let top = create_folder(&server, "Top", None).await;
+    let middle = create_folder(&server, "Middle", Some(&uid_of(&top))).await;
+    let notebook = create_notebook(&server, "Deep", Some(&uid_of(&middle))).await;
+    let workflow = create_workflow(&server, Some(&uid_of(&top))).await;
+    let kept = create_notebook(&server, "Kept", None).await;
+    settle(&server, &mut [&mut ws]).await;
+
+    let answer = call(&server, "DeleteObject", json!({"uid": uid_of(&top)})).await;
+    let mut listed: Vec<String> = answer["data"]["deleteObject"]["deletedUids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|uid| uid.as_str().unwrap().to_owned())
+        .collect();
+    listed.sort();
+    let mut expected: Vec<String> = [&top, &middle, &notebook, &workflow].into_iter().map(uid_of).collect();
+    expected.sort();
+    assert_eq!(listed, expected);
+    let mut pushed = Vec::new();
+    for _ in 0..expected.len() {
+        let update = next_update(&mut ws).await;
+        assert_eq!(update["__typename"], json!("ObjectDeleted"), "{update}");
+        assert_eq!(update.as_object().unwrap().len(), 2, "{update}");
+        pushed.push(update["objectUid"].as_str().unwrap().to_owned());
+    }
+    pushed.sort();
+    assert_eq!(pushed, expected);
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+
+    // Emptying the trash: the trashed folder and its child, not the kept notebook.
+    let trashed = create_folder(&server, "Trashed", None).await;
+    expect_content(&mut ws, "Folder", &trashed).await;
+    let child = create_notebook(&server, "Child", Some(&uid_of(&trashed))).await;
+    expect_content(&mut ws, "Notebook", &child).await;
+    call(&server, "TrashObject", json!({"uid": uid_of(&trashed)})).await;
+    expect_metadata(&mut ws, &uid_of(&trashed)).await;
+    call(&server, "EmptyTrash", json!({"owner": owner()})).await;
+    let mut pushed = Vec::new();
+    for _ in 0..2 {
+        let update = next_update(&mut ws).await;
+        assert_eq!(update["__typename"], json!("ObjectDeleted"), "{update}");
+        pushed.push(update["objectUid"].as_str().unwrap().to_owned());
+    }
+    pushed.sort();
+    let mut expected = vec![uid_of(&trashed), uid_of(&child)];
+    expected.sort();
+    assert_eq!(pushed, expected);
+    assert!(!pushed.contains(&uid_of(&kept)));
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn rejected_update_pushes_nothing() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let workflow = create_workflow(&server, None).await;
+    settle(&server, &mut [&mut ws]).await;
+    let stale = "2001-01-01T00:00:00.000000Z";
+
+    let answer = call(&server, "UpdateNotebook",
+        json!({"data": "lost text", "revisionTs": stale, "title": "T", "uid": uid_of(&notebook)})).await;
+    assert_eq!(answer["data"]["updateNotebook"]["update"]["__typename"], json!("NotebookUpdateRejected"), "{answer}");
+    let answer = call(&server, "UpdateWorkflow",
+        json!({"data": "{}", "revisionTs": stale, "uid": uid_of(&workflow)})).await;
+    assert_eq!(answer["data"]["updateWorkflow"]["update"]["__typename"], json!("WorkflowUpdateRejected"), "{answer}");
+    // An update of a missing object is refused too.
+    call(&server, "UpdateNotebook", json!({"data": "x", "revisionTs": null, "title": "T",
+        "uid": "nb00000000000000000009"})).await;
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn reads_and_failed_operations_push_nothing() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    settle(&server, &mut [&mut ws]).await;
+    call(&server, "GetUpdatedCloudObjects", json!({"folders": [], "forceRefresh": true,
+        "genericStringObjects": [], "notebooks": [], "workflows": []})).await;
+    call(&server, "GetCloudObject", json!({"uid": uid_of(&notebook)})).await;
+    // Bad variables: 400 and no change.
+    let (status, _) = call_status(&server, "RecordObjectAction",
+        json!({"action": "EXECUTED", "jsonData": null, "timestamp": "not a time", "uid": uid_of(&notebook)})).await;
+    assert_eq!(status, 400);
+    let (status, _) = call_status(&server, "TrashObject", json!({})).await;
+    assert_eq!(status, 400);
+    // Refused mutations: a move into a missing folder, a trash of a missing object.
+    call(&server, "MoveObject", json!({"newFolderUid": "fo00000000000000000009", "newOwner": owner(),
+        "objectType": "Notebook", "uid": uid_of(&notebook)})).await;
+    call(&server, "TrashObject", json!({"uid": "nb00000000000000000009"})).await;
+    // Trashing twice pushes once.
+    call(&server, "TrashObject", json!({"uid": uid_of(&notebook)})).await;
+    expect_metadata(&mut ws, &uid_of(&notebook)).await;
+    call(&server, "TrashObject", json!({"uid": uid_of(&notebook)})).await;
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn sharing_refusal_pushes_nothing() {
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let workflow = create_workflow(&server, None).await;
+    call(&server, "TrashObject", json!({"uid": uid_of(&workflow)})).await;
+    settle(&server, &mut [&mut ws]).await;
+    let (nb, wf) = (uid_of(&notebook), uid_of(&workflow));
+    let team = json!({"uid": "team_uid", "type": "Team"});
+    let cases = [
+        ("AddObjectGuests", json!({"accessLevel": "Editor", "objectUid": nb, "userEmails": ["someone@example.com"]})),
+        ("UpdateObjectGuests", json!({"accessLevel": "Viewer", "emails": ["someone@example.com"], "objectUid": nb})),
+        ("RemoveObjectGuest", json!({"email": "someone@example.com", "objectUid": nb, "teamUid": null})),
+        ("SetObjectLinkPermissions", json!({"accessLevel": "Viewer", "uid": nb})),
+        ("RemoveObjectLinkPermissions", json!({"uid": nb})),
+        ("LeaveObject", json!({"objectUid": nb})),
+        ("TransferNotebookOwner", json!({"owner": team, "uid": nb})),
+        ("TransferWorkflowOwner", json!({"owner": team, "uid": wf})),
+        ("MoveObject", json!({"newFolderUid": null, "newOwner": team, "objectType": "Notebook", "uid": nb})),
+        ("EmptyTrash", json!({"owner": team})),
+    ];
+    for (op, input) in cases {
+        let answer = call(&server, op, input).await;
+        let output = answer["data"].as_object().unwrap().values().next().unwrap().clone();
+        assert_eq!(output["error"]["message"], json!("Not available on this server."), "{op}: {answer}");
+    }
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn metadata_changes_reach_the_terminal_that_made_them() {
+    // There is no connection id (sync §6): every subscriber gets every change,
+    // the terminal that sent the mutation included. Finding 14: a notebook in
+    // editing mode is trashed with GiveUpNotebookEditAccess and TrashObject at
+    // once; whichever answer arrives last, the push with the newest metadata
+    // timestamp carries the final state, trashed and without an editor.
+    let server = start(None).await;
+    let mut sender = subscribed(&server, None).await;
+    let mut other = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    settle(&server, &mut [&mut sender, &mut other]).await;
+
+    let (give_up, trash) = tokio::join!(
+        call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})),
+        call(&server, "TrashObject", json!({"uid": uid})),
+    );
+    assert_eq!(give_up["data"]["giveUpNotebookEditAccess"]["__typename"], json!("UpdateNotebookEditAccessOutput"));
+    assert_eq!(trash["data"]["trashObject"]["success"], json!(true));
+
+    for ws in [&mut sender, &mut other] {
+        // The give-up also pushes the released notebook's content; skip it.
+        let mut metadata = Vec::new();
+        while metadata.len() < 2 {
+            let update = next_update(ws).await;
+            if update["__typename"] == json!("ObjectContentUpdated") {
+                assert_eq!(update["object"]["metadata"]["uid"], json!(uid), "{update}");
+                continue;
+            }
+            assert_eq!(update["__typename"], json!("ObjectMetadataUpdated"), "{update}");
+            assert_eq!(update["metadata"]["uid"], json!(uid), "{update}");
+            metadata.push(update["metadata"].clone());
+        }
+        // Concurrent requests may be pushed in either order; the terminal applies
+        // only a newer metadata timestamp, so the newest push decides.
+        let ts = |m: &Value| Timestamp::parse_wire(m["metadataLastUpdatedTs"].as_str().unwrap()).unwrap();
+        assert_ne!(ts(&metadata[0]), ts(&metadata[1]));
+        let newest = metadata.iter().max_by_key(|m| ts(m)).unwrap();
+        assert!(is_wire_timestamp(newest["trashedTs"].as_str().unwrap()), "{newest}");
+        assert_eq!(newest["currentEditorUid"], Value::Null, "{newest}");
+    }
+    // The give-up answer may say "not trashed"; the newest push repairs that.
+    let stored = server.drive.get(&uid).await.unwrap().unwrap();
+    assert!(stored.trashed_ts.is_some());
+}
+
+#[tokio::test]
+async fn notebook_content_is_not_pushed_while_it_is_held_for_editing() {
+    // A terminal resets an open notebook's editor to every pushed content update,
+    // dropping what was typed since its last save (at most 2 s, notebook.rs
+    // SAVE_PERIOD). All terminals are the same user, so the edit lock does not
+    // keep a second writer out. While a notebook is held, its content is
+    // therefore not pushed: the editing terminal's next save is rejected as stale
+    // and it shows its conflict banner with its text intact. The release pushes
+    // the content then.
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let workflow = create_workflow(&server, None).await;
+    let uid = uid_of(&notebook);
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    settle(&server, &mut [&mut ws]).await;
+
+    // Held: an accepted update of the notebook is not pushed; other objects are.
+    let answer = call(&server, "UpdateNotebook", json!({"data": "other writer", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    assert!(revision.is_string(), "{answer}");
+    call(&server, "UpdateWorkflow", json!({"data": r#"{"name":"b","command":"b"}"#,
+        "revisionTs": workflow["metadata"]["revisionTs"], "uid": uid_of(&workflow)})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["__typename"], json!("Workflow"), "{update}");
+    // The editing terminal's save, based on the old revision, is rejected with the stored copy.
+    let answer = call(&server, "UpdateNotebook", json!({"data": "editor text", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Runbook", "uid": uid})).await;
+    let rejected = &answer["data"]["updateNotebook"]["update"];
+    assert_eq!(rejected["__typename"], json!("NotebookUpdateRejected"), "{answer}");
+    assert_eq!(rejected["conflictingNotebook"]["data"], json!("other writer"));
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+
+    // Released: the current content, then the metadata.
+    call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
+    assert_eq!(update["object"]["data"], json!("other writer"));
+    assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
+    assert_eq!(update["object"]["metadata"]["currentEditorUid"], Value::Null);
+    let metadata = expect_metadata(&mut ws, &uid).await;
+    assert_eq!(metadata["currentEditorUid"], Value::Null);
+
+    // Not held: pushed at once.
+    call(&server, "UpdateNotebook", json!({"data": "third", "revisionTs": revision, "title": "Runbook", "uid": uid})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["data"], json!("third"), "{update}");
+}
+
+#[tokio::test]
+async fn push_is_not_sent_before_the_http_answer_is_ready() {
+    // The push waits PUSH_DELAY (200 ms) after the answer was built, so that it
+    // does not reach the terminal that sent the mutation before its answer
+    // (sync §6, UNKNOWN 12; plan, Task 6 findings).
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    let started = Instant::now();
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let answered = started.elapsed();
+    // The answer is complete, and nothing has been pushed yet.
+    assert!(timeout(Duration::from_millis(50), next_frame(&mut ws)).await.is_err(), "pushed before the answer");
+    expect_content(&mut ws, "Notebook", &notebook).await;
+    let pushed = started.elapsed();
+    assert!(pushed >= Duration::from_millis(200), "pushed after {pushed:?} (answered after {answered:?})");
+    // Committed by the time it is pushed.
+    let stored = server.drive.get(&uid_of(&notebook)).await.unwrap().expect("pushed before commit");
+    assert_eq!(notebook["metadata"]["revisionTs"], json!(stored.revision.to_wire()));
 }
