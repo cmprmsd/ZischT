@@ -54,6 +54,7 @@ context_window = 2000
         config: Arc::new(config),
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
+        capture: None,
     })
 }
 

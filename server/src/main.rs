@@ -6,7 +6,7 @@ use std::sync::Arc;
 use clap::Parser;
 use warp_local_server::config::Config;
 use warp_local_server::drive::DriveStore;
-use warp_local_server::http::{router, AppState};
+use warp_local_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
 use warp_local_server::provider::Providers;
 
 #[derive(Parser)]
@@ -77,11 +77,32 @@ async fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let capture = match std::env::var_os(CAPTURE_DIR_VAR).filter(|dir| !dir.is_empty()) {
+        None => None,
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            match Capture::open(&dir) {
+                Ok(capture) => {
+                    tracing::warn!(
+                        "{CAPTURE_DIR_VAR} is set: every GraphQL request's variables and answer, Drive content included, \
+                         are written to {}; unset it outside debugging",
+                        dir.join("graphql.jsonl").display()
+                    );
+                    Some(capture)
+                }
+                Err(err) => {
+                    eprintln!("cannot open the capture file in {}: {err}", dir.display());
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
     let providers = Providers::from_config(&config);
     let app = router(AppState {
         config: Arc::new(config),
         providers: Arc::new(providers),
         drive,
+        capture,
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),

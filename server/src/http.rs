@@ -1,6 +1,9 @@
 //! HTTP router: authentication, path normalisation and endpoint dispatch.
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +29,51 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub providers: Arc<Providers>,
     pub drive: DriveStore,
+    /// The opt-in GraphQL capture (`WARP_LOCAL_SERVER_CAPTURE_DIR`); `None` in
+    /// normal operation.
+    pub capture: Option<Capture>,
+}
+
+/// Name of the environment variable that switches the capture on.
+pub const CAPTURE_DIR_VAR: &str = "WARP_LOCAL_SERVER_CAPTURE_DIR";
+
+/// Debugging aid, off unless `WARP_LOCAL_SERVER_CAPTURE_DIR` is set: appends one
+/// JSON line per GraphQL request to `<dir>/graphql.jsonl` with the operation
+/// name, the request variables, the status and the response body. This is the
+/// one exception to "nothing but the Drive database is written to disk", and
+/// the one place object content leaves the process. No request header is ever
+/// written, so the token never reaches the file.
+#[derive(Clone)]
+pub struct Capture {
+    file: Arc<Mutex<File>>,
+}
+
+impl Capture {
+    /// Opens (creating it if needed) `<dir>/graphql.jsonl` for appending.
+    pub fn open(dir: &Path) -> std::io::Result<Capture> {
+        std::fs::create_dir_all(dir)?;
+        let file = OpenOptions::new().create(true).append(true).open(dir.join("graphql.jsonl"))?;
+        Ok(Capture {
+            file: Arc::new(Mutex::new(file)),
+        })
+    }
+
+    /// Appends one line. A failed write is logged (without content) and
+    /// otherwise ignored: the capture must never change an answer.
+    fn record(&self, operation: &str, variables: &serde_json::Value, status: StatusCode, response: Option<&serde_json::Value>) {
+        let line = serde_json::json!({
+            "op": operation,
+            "variables": variables,
+            "status": status.as_u16(),
+            "response": response,
+        });
+        let mut text = line.to_string();
+        text.push('\n');
+        let mut file = self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Err(err) = file.write_all(text.as_bytes()) {
+            tracing::warn!("capture write failed: {}", err.kind());
+        }
+    }
 }
 
 /// Builds the application router. Repeated slashes in the request path are
@@ -106,6 +154,9 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
         return next.run(request).await;
     }
     let headers = request.headers();
+    if headers.contains_key(header::UPGRADE) {
+        log_upgrade_attempt(request.method(), path, headers);
+    }
     if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
         tracing::warn!("rejected: browser request path={}", log_field(path));
         return StatusCode::FORBIDDEN.into_response();
@@ -136,6 +187,43 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
         return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
     }
     next.run(request).await
+}
+
+/// Headers whose values may be logged for an upgrade attempt. Every other
+/// header (`Authorization`, `Sec-WebSocket-Key`, cookies ...) is logged by name only.
+const LOGGED_UPGRADE_HEADERS: [&str; 7] = [
+    "upgrade",
+    "connection",
+    "sec-websocket-protocol",
+    "sec-websocket-version",
+    "origin",
+    "host",
+    "user-agent",
+];
+
+/// Debug line describing a protocol upgrade request (the Drive websocket),
+/// so its handshake can be studied without a packet capture.
+fn log_upgrade_attempt(method: &Method, path: &str, headers: &HeaderMap) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let mut names: Vec<&str> = headers.keys().map(|name| name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let values: Vec<String> = LOGGED_UPGRADE_HEADERS
+        .iter()
+        .filter_map(|name| {
+            let value = headers.get(*name)?;
+            Some(format!("{name}={:?}", log_field(&String::from_utf8_lossy(value.as_bytes()))))
+        })
+        .collect();
+    tracing::debug!(
+        "upgrade_attempt method={} path={} headers=[{}] values=[{}]",
+        log_field(method.as_str()),
+        log_field(path),
+        names.join(","),
+        values.join(" ")
+    );
 }
 
 /// True when the `Content-Type` is protobuf, parameters aside.
@@ -220,7 +308,8 @@ pub(crate) fn log_field(text: &str) -> String {
 }
 
 /// Drive operations first, then the canned answers, else 404. The variables are
-/// handed to the Drive module unread; they are never logged.
+/// handed to the Drive module unread; they are never logged (the opt-in capture
+/// file is the one place they are written).
 async fn graphql_handler(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
@@ -237,25 +326,41 @@ async fn graphql_handler(
         .and_then(|value| value.get_mut("variables"))
         .map(serde_json::Value::take)
         .unwrap_or(serde_json::Value::Null);
-    if let Some(result) = drive::ops::handle(&state.drive, &operation, &variables).await {
+    let (status, answer) = graphql_answer(&state, &operation, &variables).await;
+    if let Some(capture) = &state.capture {
+        capture.record(&operation, &variables, status, answer.as_ref());
+    }
+    match answer {
+        Some(answer) => (status, Json(answer)).into_response(),
+        None => status.into_response(),
+    }
+}
+
+/// The status and JSON body of a GraphQL request (no body for errors).
+async fn graphql_answer(
+    state: &AppState,
+    operation: &str,
+    variables: &serde_json::Value,
+) -> (StatusCode, Option<serde_json::Value>) {
+    if let Some(result) = drive::ops::handle(&state.drive, operation, variables).await {
         return match result {
-            Ok(answer) => Json(answer).into_response(),
+            Ok(answer) => (StatusCode::OK, Some(answer)),
             Err(OpError::BadVariables(reason)) => {
-                tracing::warn!("drive_bad_request op={} reason={}", log_field(&operation), log_field(&reason));
-                StatusCode::BAD_REQUEST.into_response()
+                tracing::warn!("drive_bad_request op={} reason={}", log_field(operation), log_field(&reason));
+                (StatusCode::BAD_REQUEST, None)
             }
             Err(OpError::Storage(_)) => {
-                tracing::warn!("drive_failed op={}", log_field(&operation));
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                tracing::warn!("drive_failed op={}", log_field(operation));
+                (StatusCode::INTERNAL_SERVER_ERROR, None)
             }
         };
     }
-    match graphql::graphql_answer(&state.config, &operation) {
-        Some(answer) => Json(answer).into_response(),
+    match graphql::graphql_answer(&state.config, operation) {
+        Some(answer) => (StatusCode::OK, Some(answer)),
         None => {
-            let shown = if operation.is_empty() { "-".to_owned() } else { log_field(&operation) };
+            let shown = if operation.is_empty() { "-".to_owned() } else { log_field(operation) };
             tracing::warn!("unhandled method=POST path=/graphql/v2 operation={shown}");
-            StatusCode::NOT_FOUND.into_response()
+            (StatusCode::NOT_FOUND, None)
         }
     }
 }

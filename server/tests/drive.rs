@@ -12,12 +12,16 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use warp_local_server::config::Config;
 use warp_local_server::drive::{is_valid_uid, new_uid, DriveStore, ObjectKind, Timestamp};
-use warp_local_server::http::{router, AppState};
+use warp_local_server::http::{router, AppState, Capture};
 use warp_local_server::provider::Providers;
 
 const OWNER: &str = "test_user_uid";
 
 fn app_with_token(token: Option<&str>) -> (Router, DriveStore) {
+    app_with(token, None)
+}
+
+fn app_with(token: Option<&str>, capture: Option<Capture>) -> (Router, DriveStore) {
     let token_line = token.map(|t| format!("token = \"{t}\"\n")).unwrap_or_default();
     let text = format!(
         "{token_line}default_model = \"local/m\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n"
@@ -29,6 +33,7 @@ fn app_with_token(token: Option<&str>) -> (Router, DriveStore) {
         config: Arc::new(config),
         providers: Arc::new(providers),
         drive: drive.clone(),
+        capture,
     });
     (app, drive)
 }
@@ -763,4 +768,73 @@ async fn content_is_never_logged() {
     // The handler's own lines are captured too: the bad request above is logged by name.
     assert!(text.contains("drive_bad_request op=CreateNotebook"), "{text}");
     assert!(!text.contains("SECRET"), "{text}");
+}
+
+#[tokio::test]
+async fn capture_writes_op_variables_and_answer_but_no_headers() {
+    let dir = std::env::temp_dir().join(format!("warp-local-capture-{}", new_uid()));
+    let capture = Capture::open(&dir).unwrap();
+    let token = "capture-test-secret-token";
+    let (app, _) = app_with(Some(token), Some(capture));
+    let bearer = format!("Bearer {token}");
+    let (status, created) =
+        call_with(&app, "CreateNotebook", Some(&bearer), notebook_input("captured", "captured text", None)).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let (status, _) = call_with(&app, "NoSuchOperation", Some(&bearer), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let text = std::fs::read_to_string(dir.join("graphql.jsonl")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert_eq!(lines[0]["op"], json!("CreateNotebook"));
+    assert_eq!(lines[0]["status"], json!(200));
+    assert_eq!(lines[0]["variables"]["input"]["data"], json!("captured text"));
+    assert_eq!(lines[0]["response"], created);
+    assert_eq!(lines[1]["op"], json!("NoSuchOperation"));
+    assert_eq!(lines[1]["status"], json!(404));
+    assert_eq!(lines[1]["response"], Value::Null);
+    for line in &lines {
+        let keys: BTreeSet<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, BTreeSet::from(["op", "variables", "status", "response"]));
+    }
+    assert!(!text.contains(token), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("authorization"), "{text}");
+    assert!(!text.to_ascii_lowercase().contains("content-type"), "{text}");
+}
+
+#[tokio::test]
+async fn upgrade_attempt_logs_header_names_but_no_token() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let token = "upgrade-test-secret-token";
+    let (app, _) = app_with_token(Some(token));
+    let request = Request::builder()
+        .method("GET")
+        .uri("/graphql/v2")
+        .header("host", "127.0.0.1:8787")
+        .header("upgrade", "websocket")
+        .header("connection", "Upgrade")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "c2VjcmV0LWtleS12YWx1ZQ==")
+        .header("sec-websocket-protocol", "graphql-transport-ws")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let status = app.clone().oneshot(request).await.unwrap().status();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let line = text.lines().find(|line| line.contains("upgrade_attempt")).unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("method=GET path=/graphql/v2"), "{line}");
+    assert!(line.contains("authorization"), "{line}");
+    assert!(line.contains("sec-websocket-key"), "{line}");
+    assert!(line.contains(r#"sec-websocket-protocol="graphql-transport-ws""#), "{line}");
+    assert!(line.contains(r#"upgrade="websocket""#), "{line}");
+    assert!(!text.contains(token), "{text}");
+    assert!(!text.contains("c2VjcmV0LWtleS12YWx1ZQ"), "{text}");
 }

@@ -21,6 +21,7 @@ fn app(token: Option<&str>) -> Router {
         config: Arc::new(config),
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
+        capture: None,
     })
 }
 
