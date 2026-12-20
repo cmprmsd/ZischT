@@ -97,7 +97,8 @@
 #             answers, the write, got-hello, and the second write's "no
 #             result came back"); the fourth ends with "next please"; the
 #             command wrote hello-world to /tmp/warp-cli-e2e.out; the
-#             terminal's settings.toml holds no write_to_pty = "always_allow".
+#             terminal's settings.toml exists and holds write_to_pty =
+#             "always_ask" (and no "always_allow").
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -251,7 +252,7 @@ run() {
                 UI_INPUT_ALLOW="${UI_INPUT_ALLOW:-1210 470}" UI_INPUT_BLOCK_ROW=none)
             ;;
         cli)
-            rm -f /tmp/warp-cli-e2e.out
+            rm -f /tmp/warp-cli-e2e.out "$base/$phase/cli-approvals.txt"
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
                 UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'"'"
                 UI_AGENT_PROMPT="answer the prompts of the command"
@@ -292,10 +293,14 @@ run() {
         echo "== approvals"; cat "$base/$phase/cli-approvals.txt" 2>/dev/null
         grep -qx 'after approval 1: absent' "$base/$phase/cli-approvals.txt" 2>/dev/null \
             || { echo "e2e-extras: the second write ran without asking" >&2; return 1; }
+        local settings=/tmp/warp-home/.config/warp-terminal-local/settings.toml
         echo "== write_to_pty in the terminal's settings"
-        grep -n 'write_to_pty' /tmp/warp-home/.config/warp-terminal-local/settings.toml
-        ! grep -q 'write_to_pty *= *"always_allow"' /tmp/warp-home/.config/warp-terminal-local/settings.toml \
+        [[ -f "$settings" ]] || { echo "e2e-extras: the terminal wrote no settings.toml" >&2; return 1; }
+        grep -n 'write_to_pty' "$settings"
+        ! grep -q 'write_to_pty *= *"always_allow"' "$settings" \
             || { echo "e2e-extras: always-allow for writes was persisted" >&2; return 1; }
+        grep -q '^ *write_to_pty *= *"always_ask"' "$settings" \
+            || { echo "e2e-extras: the profile does not hold write_to_pty = \"always_ask\"" >&2; return 1; }
     fi
     if [[ "$phase" == plan ]]; then
         plan_drive "$base/$phase/drive.sqlite" || { echo "e2e-extras: the plan was not synced to Drive" >&2; return 1; }

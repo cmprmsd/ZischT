@@ -33,6 +33,9 @@ press() {
     esac
 }
 
+# Only this run's approvals may be read back.
+[[ -n "${UI_CLI_OUT_FILE:-}" ]] && rm -f "${WARP_OUT:-/work/build}/cli-approvals.txt"
+
 wid="$(xdotool search --onlyvisible --class warp | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
