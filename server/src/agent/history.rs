@@ -5,18 +5,20 @@
 //! messages the server sends end up there. So every input is echoed, and the
 //! next request's history is converted back to chat messages from scratch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use warp_multi_agent_api::message;
+use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
+use warp_multi_agent_api::message::{self, ToolCall};
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
 use warp_multi_agent_api::request::input::{self, Type};
 use warp_multi_agent_api::{
-    attachment, Attachment, AutonomyLevel, InputContext, Message, Request, Task, ToolType,
+    attachment, AgentType, Attachment, AutonomyLevel, InputContext, Message, Request, Task,
+    ToolType,
 };
 
 use super::mcp::{self, McpCatalogue};
 use super::tools::todos::{self, TodoLists};
-use super::tools::{self, input_result_name, rewrap_result, CANCELLED};
+use super::tools::{self, input_result_name, rewrap_result, CANCELLED, INPUT_UNANSWERED};
 use super::{attachments, events};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
 
@@ -48,26 +50,49 @@ pub struct Turn {
     pub conversation_id: String,
     /// The id of this response, carried by every message it creates.
     pub request_id: String,
-    /// The root task: the request's, or a new one on a first request.
+    /// The task the turn's answer goes to: the root task, or a CLI sub-task.
     pub task_id: String,
+    /// The conversation's root task: the request's, or a new one on a first request.
+    pub root_task_id: String,
     /// True when the request has no task yet, so the root task must be created.
     pub is_first: bool,
+    /// Set when the turn runs in a CLI sub-task (`task_id`).
+    pub cli: Option<CliTask>,
     pub wire_model: String,
+    /// The tools the turn's task may be offered: `supported_tools` on the
+    /// root task, `supported_cli_agent_tools` in a CLI sub-task.
     pub supported_tools: Vec<ToolType>,
     /// The terminal shows a todo list (`supports_todos_ui`), so
-    /// `update_todos` may be offered.
+    /// `update_todos` may be offered. Never in a CLI sub-task.
     pub todos_ui: bool,
     /// The todo lists as the history leaves them.
     pub todos: TodoLists,
-    /// The MCP tools and resources the request lists.
+    /// The MCP tools and resources the turn may use: the request's on the
+    /// root task, none in a CLI sub-task.
     pub mcp: McpCatalogue,
-    /// Root task messages, then the new inputs.
+    /// The conversation as chat messages: the root task's messages with each
+    /// sub-task's in the place of the call that started it, the new inputs
+    /// in their tasks.
     pub history: Vec<ChatMessage>,
-    /// The new inputs as task messages, to send back before any model output.
+    /// The new inputs as task messages, each in its task, to send back
+    /// before any model output.
     pub echoes: Vec<Message>,
     pub kind: TurnKind,
     /// The user's environment: the request's, or else the latest one in the history.
     pub context: Option<InputContext>,
+}
+
+/// The CLI sub-task a turn runs in (tools §2.4): a query typed while a
+/// command runs is answered there, under the root task, and the terminal
+/// shows it in its view of that command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliTask {
+    /// The running command's id (its block id), which every input to the
+    /// command must name. Empty if the terminal did not give it.
+    pub command_id: String,
+    /// True when this turn opens the sub-task: the root task gets the
+    /// subagent call naming it, then the sub-task is created.
+    pub is_new: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,17 +110,37 @@ pub enum TurnKind {
 pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> Turn {
     let conversation_id = conversation_id(request).unwrap_or_else(|| ids.next());
     let request_id = ids.next();
+    let tasks = request
+        .task_context
+        .as_ref()
+        .map_or(&[][..], |context| context.tasks.as_slice());
     let root = root_task(request);
-    let task_id = root.map_or_else(|| ids.next(), |task| task.id.clone());
+    let root_task_id = root.map_or_else(|| ids.next(), |task| task.id.clone());
+    let (task_id, cli) = match target(request, tasks) {
+        Target::Root => (root_task_id.clone(), None),
+        Target::Task(task) => (
+            task.id.clone(),
+            cli_command_id(tasks, &task.id).map(|command_id| CliTask {
+                command_id,
+                is_new: false,
+            }),
+        ),
+        Target::NewCli(command_id) => (
+            ids.next(),
+            Some(CliTask {
+                command_id,
+                is_new: true,
+            }),
+        ),
+    };
     let settings = request.settings.as_ref();
     let wire_model = wire_model(request);
-    let mut supported_tools: Vec<ToolType> = settings.map_or_else(Vec::new, |settings| {
-        settings
-            .supported_tools
-            .iter()
-            .filter_map(|&tool| ToolType::try_from(tool).ok())
-            .collect()
-    });
+    let mut supported_tools: Vec<ToolType> = match &cli {
+        None => tool_types(settings.map_or(&[][..], |settings| &settings.supported_tools)),
+        Some(_) => cli_tools(settings.map_or(&[][..], |settings| {
+            &settings.supported_cli_agent_tools
+        })),
+    };
     // No user is there to answer a question (`request.proto` AutonomyLevel).
     if settings.is_some_and(|settings| settings.autonomy_level() == AutonomyLevel::Unsupervised) {
         supported_tools.retain(|&tool| tool != ToolType::AskUserQuestion);
@@ -107,21 +152,29 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
     let echoes: Vec<Message> = inputs
         .into_iter()
         .map(|payload| {
-            let mut message = events::message_with_id(ids.next(), &task_id, &request_id);
+            // A tool result goes back to the task that made the call.
+            let echo_task = match &payload {
+                message::Message::ToolCallResult(result) => {
+                    task_of_call(tasks, &result.tool_call_id).map_or(task_id.as_str(), |task| {
+                        task.id.as_str()
+                    })
+                }
+                _ => task_id.as_str(),
+            };
+            let mut message = events::message_with_id(ids.next(), echo_task, &request_id);
             message.message = Some(payload);
             message
         })
         .collect();
 
-    let past = root.map_or(&[][..], |task| task.messages.as_slice());
+    let messages = linearize(tasks, &root_task_id, &echoes, &task_id);
     let context = request
         .input
         .as_ref()
         .and_then(|input| input.context.clone())
-        .or_else(|| past.iter().rev().find_map(message_context));
+        .or_else(|| messages.iter().rev().find_map(|message| message_context(message)));
     // Images go with the newest query only; earlier ones are named, so a
     // conversation does not upload every image again with each request.
-    let messages: Vec<&Message> = past.iter().chain(&echoes).collect();
     let newest_query = messages
         .iter()
         .rposition(|message| matches!(message.message, Some(message::Message::UserQuery(_))));
@@ -137,20 +190,209 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         push_chat_message(&mut history, message, images, &mcp, &mut todos, send_input);
     }
 
+    let in_subtask = cli.is_some();
     Turn {
         conversation_id,
         request_id,
         task_id,
+        root_task_id,
         is_first: root.is_none(),
+        cli,
         wire_model,
         supported_tools,
-        todos_ui: settings.is_some_and(|settings| settings.supports_todos_ui),
+        todos_ui: !in_subtask && settings.is_some_and(|settings| settings.supports_todos_ui),
         todos,
-        mcp,
+        // History calls of MCP tools were named with the catalogue above; a
+        // CLI sub-task is offered none (they are not CLI agent tools).
+        mcp: if in_subtask { McpCatalogue::default() } else { mcp },
         history: ask_to_continue(answer_dangling_calls(history)),
         echoes,
         kind,
         context,
+    }
+}
+
+fn tool_types(list: &[i32]) -> Vec<ToolType> {
+    list.iter()
+        .filter_map(|&tool| ToolType::try_from(tool).ok())
+        .collect()
+}
+
+/// The tools of a CLI sub-task: the request's `supported_cli_agent_tools`
+/// (the offer is that list's intersection with the catalogue, as for
+/// `supported_tools`). An empty list offers nothing there; since an empty
+/// `supported_tools` means every tool, it becomes a list naming only
+/// `transfer_shell_command_control_to_user`, which this server never offers.
+fn cli_tools(list: &[i32]) -> Vec<ToolType> {
+    let tools = tool_types(list);
+    if tools.is_empty() {
+        vec![ToolType::TransferShellCommandControlToUser]
+    } else {
+        tools
+    }
+}
+
+/// Where a request's answer goes.
+enum Target<'a> {
+    Root,
+    /// A task the request lists (a sub-task).
+    Task(&'a Task),
+    /// A new CLI sub-task, for a query typed while this command runs.
+    NewCli(String),
+}
+
+/// The request names no task, so the target is read from its inputs: a
+/// query typed while a command runs opens a CLI sub-task; a query the
+/// terminal marks for its CLI agent belongs to the open CLI sub-task (the
+/// terminal sends it there while the command still runs); other queries
+/// belong to the root task; tool results to the task that made the call.
+fn target<'a>(request: &Request, tasks: &'a [Task]) -> Target<'a> {
+    let inputs = match request.input.as_ref().and_then(|input| input.r#type.as_ref()) {
+        Some(Type::UserInputs(inputs)) => inputs.inputs.as_slice(),
+        _ => return Target::Root,
+    };
+    let inputs = || inputs.iter().filter_map(|input| input.input.as_ref());
+    if let Some(cli) = inputs().find_map(|input| match input {
+        user_input::Input::CliAgentUserQuery(cli) => Some(cli),
+        _ => None,
+    }) {
+        let command_id = cli
+            .running_command
+            .as_ref()
+            .and_then(|running| running.snapshot.as_ref())
+            .map(|snapshot| snapshot.command_id.trim().to_owned())
+            .unwrap_or_default();
+        return Target::NewCli(command_id);
+    }
+    let queries: Vec<&input::UserQuery> = inputs()
+        .filter_map(|input| match input {
+            user_input::Input::UserQuery(query) => Some(query),
+            _ => None,
+        })
+        .collect();
+    if !queries.is_empty() {
+        let for_cli = queries
+            .iter()
+            .any(|query| query.intended_agent == AgentType::Cli as i32);
+        return match open_cli_task(tasks).filter(|_| for_cli) {
+            Some(task) => Target::Task(task),
+            None => Target::Root,
+        };
+    }
+    inputs()
+        .find_map(|input| match input {
+            user_input::Input::ToolCallResult(result) => task_of_call(tasks, &result.tool_call_id),
+            _ => None,
+        })
+        .filter(|task| !is_root(task))
+        .map_or(Target::Root, Target::Task)
+}
+
+fn is_root(task: &Task) -> bool {
+    task.dependencies
+        .as_ref()
+        .is_none_or(|dependencies| dependencies.parent_task_id.is_empty())
+}
+
+/// The task holding the tool call `call_id`.
+fn task_of_call<'a>(tasks: &'a [Task], call_id: &str) -> Option<&'a Task> {
+    tasks.iter().find(|task| {
+        task.messages.iter().any(|message| {
+            matches!(&message.message, Some(message::Message::ToolCall(call)) if call.tool_call_id == call_id)
+        })
+    })
+}
+
+/// The subagent calls in `tasks` (calls that start a sub-task).
+fn subagent_calls(tasks: &[Task]) -> impl Iterator<Item = (&str, &Subagent)> {
+    tasks
+        .iter()
+        .flat_map(|task| &task.messages)
+        .filter_map(|message| match &message.message {
+            Some(message::Message::ToolCall(ToolCall {
+                tool_call_id,
+                tool: Some(Tool::Subagent(subagent)),
+            })) => Some((tool_call_id.as_str(), subagent)),
+            _ => None,
+        })
+}
+
+/// The command of CLI sub-task `task_id`, as the call that started it names it.
+fn cli_command_id(tasks: &[Task], task_id: &str) -> Option<String> {
+    subagent_calls(tasks).find_map(|(_, subagent)| match &subagent.metadata {
+        Some(subagent::Metadata::Cli(cli)) if subagent.task_id == task_id => {
+            Some(cli.command_id.clone())
+        }
+        _ => None,
+    })
+}
+
+/// The newest CLI sub-task the request lists whose call has no result yet
+/// (the terminal lists only such sub-tasks, tools §3.5).
+fn open_cli_task(tasks: &[Task]) -> Option<&Task> {
+    let answered: HashSet<&str> = tasks
+        .iter()
+        .flat_map(|task| &task.messages)
+        .filter_map(|message| match &message.message {
+            Some(message::Message::ToolCallResult(result)) => Some(result.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    subagent_calls(tasks)
+        .filter(|(call_id, subagent)| {
+            matches!(subagent.metadata, Some(subagent::Metadata::Cli(_)))
+                && !answered.contains(call_id)
+        })
+        .filter_map(|(_, subagent)| tasks.iter().find(|task| task.id == subagent.task_id))
+        .last()
+}
+
+/// The conversation's messages in the order they happened: the root task's,
+/// each sub-task's in the place of the subagent call that started it (as
+/// the terminal linearizes them), the new inputs at the end of their tasks.
+/// A sub-task the turn opens follows everything; so does the turn's own
+/// task if no call leads to it, so the new inputs are never left out.
+/// Sub-tasks no call leads to are otherwise left out.
+fn linearize<'a>(
+    tasks: &'a [Task],
+    root_task_id: &str,
+    echoes: &'a [Message],
+    task_id: &str,
+) -> Vec<&'a Message> {
+    let mut lists: HashMap<&str, Vec<&Message>> = tasks
+        .iter()
+        .map(|task| (task.id.as_str(), task.messages.iter().collect()))
+        .collect();
+    for echo in echoes {
+        lists.entry(echo.task_id.as_str()).or_default().push(echo);
+    }
+    let mut ordered = Vec::new();
+    let mut visited = HashSet::new();
+    walk(root_task_id, &lists, &mut visited, &mut ordered);
+    walk(task_id, &lists, &mut visited, &mut ordered);
+    ordered
+}
+
+fn walk<'a>(
+    task_id: &str,
+    lists: &HashMap<&str, Vec<&'a Message>>,
+    visited: &mut HashSet<String>,
+    ordered: &mut Vec<&'a Message>,
+) {
+    if !visited.insert(task_id.to_owned()) {
+        return;
+    }
+    let Some(messages) = lists.get(task_id) else {
+        return;
+    };
+    for &message in messages {
+        match &message.message {
+            Some(message::Message::ToolCall(ToolCall {
+                tool: Some(Tool::Subagent(subagent)),
+                ..
+            })) => walk(&subagent.task_id, lists, visited, ordered),
+            _ => ordered.push(message),
+        }
     }
 }
 
@@ -186,14 +428,7 @@ pub fn conversation_id(request: &Request) -> Option<String> {
 /// names one, the first). None on a first request, which has no tasks.
 fn root_task(request: &Request) -> Option<&Task> {
     let tasks = &request.task_context.as_ref()?.tasks;
-    tasks
-        .iter()
-        .find(|task| {
-            task.dependencies
-                .as_ref()
-                .is_none_or(|dependencies| dependencies.parent_task_id.is_empty())
-        })
-        .or(tasks.first())
+    tasks.iter().find(|task| is_root(task)).or(tasks.first())
 }
 
 /// How the request continues the conversation, and its new inputs as task
@@ -260,16 +495,12 @@ fn echo_payload(input: &UserInput, context: Option<&InputContext>) -> Option<mes
         user_input::Input::UserQuery(query) => Some(message::Message::UserQuery(
             user_query_payload(query, context),
         )),
-        // A query typed while a command runs (tools §2.4) is answered on the
-        // root task like any query; the command goes with it as an
-        // attachment, so later turns still show which command it was.
+        // A query typed while a command runs (tools §2.4) opens a CLI
+        // sub-task; the command goes with it as an attachment, so later turns
+        // still show which command it was.
         user_input::Input::CliAgentUserQuery(cli) => {
             let mut query =
                 user_query_payload(&cli.user_query.clone().unwrap_or_default(), context);
-            // The terminal marks it for its CLI agent; the answer is on the
-            // root task, and how the terminal takes a root-task query marked
-            // so is unknown (tools U2), so the mark is not kept.
-            query.intended_agent = 0;
             query.referenced_attachments.insert(
                 attachments::RUNNING_COMMAND_KEY.to_owned(),
                 Attachment {
@@ -359,6 +590,12 @@ fn push_chat_message(
                 _ => chat.push(plain(Role::Assistant, &output.text)),
             }
         }
+        // Starting a sub-task is the server's doing, not a model call; its
+        // messages stand in its place (`linearize`).
+        message::Message::ToolCall(ToolCall {
+            tool: Some(Tool::Subagent(_)),
+            ..
+        }) => {}
         message::Message::ToolCall(call) => {
             let call = call_request(call, mcp);
             match chat.last_mut() {
@@ -400,6 +637,10 @@ fn push_chat_message(
                 }),
             }
         }
+        message::Message::ToolCallResult(message::ToolCallResult {
+            result: Some(message::tool_call_result::Result::Subagent(_)),
+            ..
+        }) => {}
         message::Message::ToolCallResult(result) => {
             if answers_an_open_call(chat, &result.tool_call_id) {
                 let content = tools::render_result_offering(
@@ -494,10 +735,11 @@ fn call_request(call: &message::ToolCall, mcp: &McpCatalogue) -> ToolCallRequest
 const UNAVAILABLE_TOOL: &str = "unavailable_tool";
 
 /// Adds a "cancelled" tool message, directly after the assistant message, for
-/// every tool call not answered by the tool messages that follow it.
+/// every tool call not answered by the tool messages that follow it (for an
+/// input to a command, one saying no result came back).
 /// Providers reject a conversation with an unanswered call.
 fn answer_dangling_calls(chat: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let missing: Vec<Vec<String>> = chat
+    let missing: Vec<Vec<(String, &'static str)>> = chat
         .iter()
         .enumerate()
         .map(|(index, message)| {
@@ -510,16 +752,23 @@ fn answer_dangling_calls(chat: Vec<ChatMessage>) -> Vec<ChatMessage> {
                 .tool_calls
                 .iter()
                 .filter(|call| !answered.contains(call.id.as_str()))
-                .map(|call| call.id.clone())
+                .map(|call| {
+                    let text = if call.name == tools::SEND_INPUT {
+                        INPUT_UNANSWERED
+                    } else {
+                        CANCELLED
+                    };
+                    (call.id.clone(), text)
+                })
                 .collect()
         })
         .collect();
     let mut answered = Vec::with_capacity(chat.len());
     for (message, missing) in chat.into_iter().zip(missing) {
         answered.push(message);
-        answered.extend(missing.into_iter().map(|id| ChatMessage {
+        answered.extend(missing.into_iter().map(|(id, text)| ChatMessage {
             role: Role::Tool,
-            content: CANCELLED.to_owned(),
+            content: text.to_owned(),
             tool_calls: Vec::new(),
             tool_call_id: Some(id),
             images: Vec::new(),

@@ -15,14 +15,15 @@ The expectations file is a JSON object; every key is optional:
                         "matches": [regex...], "contains_file": [path...],
                         "system_contains": [text...],
                         "system_matches": [regex...],
-                        "tools_contains": [name...],
+                        "tools_contains": [name...], "tools": [name...],
                         "roles": [role...], "calls": [name...],
                         "tool_contains": [text...]},
                        applied to last_content (system_*: to the request's
                        system message); contains_file means the
                        file's content (without its final newline) as read
                        here, numbered as read_files renders it; tools_contains:
-                       function names the request offered; roles: the exact
+                       function names the request offered; tools: the exact
+                       offered function names, in order; roles: the exact
                        message roles; calls: the exact function names of the
                        assistant messages' tool calls; tool_contains: texts
                        each found in some tool message (first 400 characters)
@@ -135,6 +136,9 @@ def main():
                   f"request {number} has a tool message containing {text!r}")
         for name in spec.get("tools_contains", []):
             check(name in (request.get("tools") or []), f"request {number} offers the function {name!r}")
+        if "tools" in spec:
+            check(request.get("tools") == spec["tools"],
+                  f"request {number} offers exactly {spec['tools']} (found {request.get('tools')})")
         for pattern in spec.get("matches", []):
             check(re.search(pattern, content) is not None,
                   f"request {number} last message matches {pattern!r}")

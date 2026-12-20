@@ -403,6 +403,34 @@ fn a_resume_after_a_notice_needs_no_continue() {
 }
 
 #[test]
+fn an_unanswered_input_to_a_command_is_not_said_to_be_rejected_for_sure() {
+    // The terminal sends no result for a write the user rejected, nor for
+    // one it stopped waiting on because the command ended right after it.
+    use warp_multi_agent_api::message::tool_call::WriteToLongRunningShellCommand;
+    let write = message::Message::ToolCall(ToolCall {
+        tool_call_id: "W".into(),
+        tool: Some(Tool::WriteToLongRunningShellCommand(
+            WriteToLongRunningShellCommand {
+                input: b"hello\r".to_vec(),
+                mode: None,
+                command_id: "blk-1".into(),
+            },
+        )),
+    });
+    let request = with_history(
+        inputs(vec![query("next")]),
+        vec![history_query("a"), write, history_call("K", "ls")],
+    );
+    let turn = read(&request);
+    assert_valid(&turn);
+    assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("W"));
+    assert_eq!(turn.history[2].content, tools::INPUT_UNANSWERED);
+    assert!(turn.history[2].content.contains("rejected"));
+    assert_eq!(turn.history[3].tool_call_id.as_deref(), Some("K"));
+    assert_eq!(turn.history[3].content, CANCELLED);
+}
+
+#[test]
 fn a_result_after_the_query_is_dropped_from_the_chat_but_echoed() {
     let request = with_history(
         inputs(vec![query("next"), shell_result("K", finished("late"))]),

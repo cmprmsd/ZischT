@@ -17,6 +17,14 @@ use crate::agent::mcp;
 /// What the model is told for a tool call the user cancelled or rejected.
 pub const CANCELLED: &str = "The user rejected or cancelled this tool call.";
 
+/// What the model is told for a `send_input_to_command` call that got no
+/// result: the terminal sends none when the user rejects the input, and
+/// none when it stops waiting because the command ended right after the
+/// input (it then cancels the wait, `CommandFinishedDuringInlineAgentView`).
+pub const INPUT_UNANSWERED: &str = "No result came back for this input. Either the user \
+     rejected it, or it was sent and the command ended right after it (the terminal reports \
+     nothing then). Do not assume it was not sent; check the command's output if it matters.";
+
 /// Rendered results longer than this many characters are cut in the middle.
 const MAX_CHARS: usize = 20_000;
 /// Characters kept from each end of a result that is cut.

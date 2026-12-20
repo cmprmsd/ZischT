@@ -34,6 +34,45 @@ fn init_carries_ids_and_an_empty_run_id() {
 }
 
 #[test]
+fn create_cli_task_adds_the_subagent_call_to_the_parent_then_creates_the_sub_task() {
+    let event = create_cli_task("S", "R", "precmd-1-1", "Q");
+    let Some(response_event::Type::ClientActions(batch)) = &event.r#type else {
+        panic!("not client_actions: {event:?}")
+    };
+    let actions: Vec<&Action> = batch.actions.iter().filter_map(|a| a.action.as_ref()).collect();
+    assert_eq!(actions.len(), 2);
+    let Action::AddMessagesToTask(add) = actions[0] else {
+        panic!("first is not add_messages_to_task: {actions:?}")
+    };
+    assert_eq!(add.task_id, "R");
+    assert_eq!(add.messages.len(), 1);
+    let call = &add.messages[0];
+    assert_eq!((call.task_id.as_str(), call.request_id.as_str()), ("R", "Q"));
+    let Some(message::Message::ToolCall(ToolCall {
+        tool_call_id,
+        tool: Some(Tool::Subagent(subagent)),
+    })) = &call.message
+    else {
+        panic!("not a subagent call: {call:?}")
+    };
+    assert!(!tool_call_id.is_empty());
+    assert_eq!(subagent.task_id, "S");
+    assert_eq!(
+        subagent.metadata,
+        Some(subagent::Metadata::Cli(subagent::CliSubagent {
+            command_id: "precmd-1-1".to_owned()
+        }))
+    );
+    let Action::CreateTask(create) = actions[1] else {
+        panic!("second is not create_task: {actions:?}")
+    };
+    let task = create.task.as_ref().unwrap();
+    assert_eq!(task.id, "S");
+    assert_eq!(task.dependencies.as_ref().unwrap().parent_task_id, "R");
+    assert!(task.messages.is_empty());
+}
+
+#[test]
 fn create_task_makes_a_root_task() {
     let event = create_task("T");
     let Action::CreateTask(create) = only_action(&event) else {

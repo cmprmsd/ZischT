@@ -133,6 +133,22 @@ class MockLlmTest(unittest.TestCase):
         )
         self.assertEqual(json.loads(arguments), {"command_id": "abc-123"})
 
+    def test_command_id_placeholder_falls_back_to_the_last_user_message(self):
+        self.start([
+            {"tool_calls": [{"name": "send_input_to_command",
+                             "arguments": {"command_id": "{{command_id}}", "input": "hello"}}]},
+        ])
+        chunks = self.chunks(self.chat([
+            {"role": "user", "content": "answer it\n\nThe user wrote this while a command was "
+                                        "still running in the terminal (command_id precmd-7-1). Use it."},
+        ]))
+        arguments = "".join(
+            call["function"]["arguments"]
+            for c in chunks
+            for call in c["choices"][0]["delta"].get("tool_calls", [])
+        )
+        self.assertEqual(json.loads(arguments), {"command_id": "precmd-7-1", "input": "hello"})
+
     def test_document_id_placeholder_and_history_are_logged(self):
         plan = "0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10"
         self.start([

@@ -12,7 +12,7 @@
   "request": [
     {"n": 3, "last_role": "user", "contains": ["go on"], "excludes": ["got-hello"],
      "roles": ["system", "user", "assistant", "tool", "assistant", "tool", "user"],
-     "tool_contains": ["The user rejected or cancelled this tool call."]}
+     "tool_contains": ["No result came back for this input. Either the user rejected it"]}
   ],
   "show": [3]
 }

@@ -55,6 +55,27 @@
 #             rejected write); the mock's third request ends with it, after a
 #             tool message telling the model the call was rejected or
 #             cancelled, and holds no got-hello.
+#   cli       a prompt typed while a command runs (cli_agent_user_query):
+#             ui-extras-cli.sh runs `sh -c 'read x; echo got-$x; read y; echo
+#             got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'` in terminal mode,
+#             switches to agent input (ctrl+shift+Return) while it waits and
+#             sends "answer the prompts of the command". The server opens a
+#             CLI sub-task; the terminal shows the answer and the write's card
+#             in its CLI-subagent view (screenshot cli-2-answer), Return
+#             approves it. The mock sends hello, then (in the same sub-task,
+#             on the still-running result) world; that write runs without a
+#             second approval (the card's "Always allow" is ticked by
+#             default) and the command ends, which makes the terminal stop
+#             waiting for the write's result and leave the agent view. The
+#             conversation is reopened with its row's chevron and "thanks"
+#             is sent. Pass: the server logged the turns by kind (new_cli
+#             with no task yet, cli with two tasks, then the root task with
+#             two tasks) and nothing of the command, the inputs or the
+#             prompts; the mock was offered only the CLI tools in the
+#             sub-task, got the snapshot with got-hello, and in the last
+#             request both writes, the second answered with "no result came
+#             back" (not "rejected"), and run_shell_command offered again;
+#             the command wrote hello-world to /tmp/warp-cli-e2e.out.
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -99,7 +120,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input input-reject plan ask ask-skip ask-cancel)
+all=(context rules mcp input input-reject cli plan ask ask-skip ask-cancel)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -178,6 +199,12 @@ run() {
                 UI_AGENT_PROMPT="answer the prompt of a command"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 UI_AGENT_FINAL_WAIT=3 UI_INPUT_CARD="$card")
+            ;;
+        cli)
+            rm -f /tmp/warp-cli-e2e.out
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
+                UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'"'"
+                UI_AGENT_PROMPT="answer the prompts of the command")
             ;;
         plan)
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"

@@ -6,14 +6,17 @@ use prost_types::FieldMask;
 use warp_multi_agent_api::client_action::{
     Action, AddMessagesToTask, AppendToMessageContent, CreateTask, UpdateTaskDescription,
 };
+use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
 use warp_multi_agent_api::message::tool_call_result::{self, ServerResult};
 use warp_multi_agent_api::message::update_todos::Operation;
-use warp_multi_agent_api::message::{self, AgentOutput, ModelUsed, ToolCallResult, UpdateTodos};
+use warp_multi_agent_api::message::{
+    self, AgentOutput, ModelUsed, ToolCall, ToolCallResult, UpdateTodos,
+};
 use warp_multi_agent_api::response_event::stream_finished::{
     ContextWindowExceeded, Done, InternalError, InvalidApiKey, LlmUnavailable, Reason,
 };
 use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, StreamInit};
-use warp_multi_agent_api::{ClientAction, LlmProvider, Message, ResponseEvent, Task};
+use warp_multi_agent_api::{task, ClientAction, LlmProvider, Message, ResponseEvent, Task};
 
 /// Field-mask path of a message's agent text, for appends.
 const AGENT_OUTPUT_TEXT_PATH: &str = "agent_output.text";
@@ -81,6 +84,49 @@ pub fn create_task(task_id: &str) -> ResponseEvent {
             ..Default::default()
         }),
     })])
+}
+
+/// Opens the CLI sub-task `task_id` under `parent_task_id` for the running
+/// command `command_id` (tools §2.4, §3.5): the parent gets a `subagent`
+/// call naming the sub-task with `Subagent{cli{command_id}}` metadata, then
+/// the sub-task is created. The terminal looks that call up when it creates
+/// the sub-task (`task.rs` `into_server_created_task`), which turns the CLI
+/// sub-task it made for the typed query into this one, and takes the
+/// command's block from the metadata. The call is the server's, never
+/// answered: a sub-task without a result stays open, and the terminal lists
+/// it in later requests.
+pub fn create_cli_task(
+    task_id: &str,
+    parent_task_id: &str,
+    command_id: &str,
+    request_id: &str,
+) -> ResponseEvent {
+    let mut call = new_message(parent_task_id, request_id);
+    call.message = Some(message::Message::ToolCall(ToolCall {
+        tool_call_id: new_id(),
+        tool: Some(Tool::Subagent(Subagent {
+            task_id: task_id.to_owned(),
+            payload: String::new(),
+            metadata: Some(subagent::Metadata::Cli(subagent::CliSubagent {
+                command_id: command_id.to_owned(),
+            })),
+        })),
+    }));
+    actions(vec![
+        Action::AddMessagesToTask(AddMessagesToTask {
+            task_id: parent_task_id.to_owned(),
+            messages: vec![call],
+        }),
+        Action::CreateTask(CreateTask {
+            task: Some(Task {
+                id: task_id.to_owned(),
+                dependencies: Some(task::Dependencies {
+                    parent_task_id: parent_task_id.to_owned(),
+                }),
+                ..Default::default()
+            }),
+        }),
+    ])
 }
 
 pub fn add_messages(task_id: &str, messages: Vec<Message>) -> ResponseEvent {

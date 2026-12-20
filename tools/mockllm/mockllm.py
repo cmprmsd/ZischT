@@ -9,10 +9,11 @@ rounds; round n answers the n-th request:
 Text is streamed in three-character chunks, each tool call's arguments in two
 fragments. Requests beyond the script are answered {"text": "script exhausted"}.
 A string argument "{{command_id}}" is replaced by the command_id named in the
-request's last tool message ("... (command_id <id>) ..."), so a script can wait
-for a command whose id the terminal chose. Likewise "{{document_id}}" is
-replaced by the last "document_id <uuid>" any tool message names (a plan the
-terminal created).
+request's last tool message ("... (command_id <id>) ..."), or, when no tool
+message names one, in its last user message (a query typed while a command
+runs names the command there), so a script can wait for a command whose id
+the terminal chose. Likewise "{{document_id}}" is replaced by the last
+"document_id <uuid>" any tool message names (a plan the terminal created).
 
 Like a strict provider, the mock answers HTTP 400 with an OpenAI-style error
 body, and uses up no round, when the conversation is not one such a provider
@@ -37,14 +38,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 EXHAUSTED = {"text": "script exhausted"}
 COMMAND_ID = re.compile(r"command_id ([^)\s]+)")
 DOCUMENT_ID = re.compile(r"document_id ([0-9a-fA-F-]{36})")
-PLACEHOLDERS = {"{{command_id}}": COMMAND_ID, "{{document_id}}": DOCUMENT_ID}
 TOOL_CONTENT_CHARS = 400
 
 
-def last_id(messages, pattern):
-    """The id pattern matches in the last tool message that names one, if any."""
+def last_id(messages, pattern, role="tool"):
+    """The id pattern matches in the last message of role that names one, if any."""
     for message in reversed(messages):
-        if message.get("role") == "tool":
+        if message.get("role") == role:
             match = pattern.search(str(message.get("content") or ""))
             if match:
                 return match.group(1)
@@ -52,13 +52,15 @@ def last_id(messages, pattern):
 
 
 def last_command_id(messages):
-    """The command_id in the last tool message that names one, if any."""
-    return last_id(messages, COMMAND_ID)
+    """The command_id in the last tool message that names one, else in the
+    last user message that does, if any."""
+    return last_id(messages, COMMAND_ID) or last_id(messages, COMMAND_ID, "user")
 
 
 def placeholder_values(messages):
     """Each placeholder with the id it stands for in these messages, or None."""
-    return {name: last_id(messages, pattern) for name, pattern in PLACEHOLDERS.items()}
+    return {"{{command_id}}": last_command_id(messages),
+            "{{document_id}}": last_id(messages, DOCUMENT_ID)}
 
 
 def fill(value, values):

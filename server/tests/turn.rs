@@ -2055,9 +2055,12 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
         }),
         run_shell_command_tool_call_id: String::new(),
     });
-    let mut request = with_model(
-        request_with(vec![query], vec![], "C"),
-        "local/m",
+    let mut request = with_cli_tools(
+        with_model(
+            request_with(vec![query], vec![], "C"),
+            "local/m",
+            &[ToolType::WriteToLongRunningShellCommand],
+        ),
         &[ToolType::WriteToLongRunningShellCommand],
     );
     request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
@@ -2081,9 +2084,11 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
         .collect();
     assert_eq!(echoed.len(), 1);
     assert_eq!(echoed[0].query, "quit this pager");
-    // The answer is on the root task, so the query is not marked for the CLI
-    // agent until the terminal's handling of that is known.
-    assert_eq!(echoed[0].intended_agent, 0);
+    // The answer is in the CLI sub-task, so the query keeps its mark.
+    assert_eq!(
+        echoed[0].intended_agent,
+        warp_multi_agent_api::AgentType::Cli as i32
+    );
     assert!(echoed[0].context.is_some(), "the request's context stays with the query");
 
     let seen = seen.lock().unwrap();
@@ -2097,13 +2102,559 @@ async fn a_query_typed_while_a_command_runs_starts_a_turn() {
     // The attached block is rendered on the same path as for a plain query.
     assert!(user.content.contains("## Attached command blocks"), "{}", user.content);
 
-    let calls = tool_calls(&events);
+    let calls: Vec<&ToolCall> = tool_calls(&events)
+        .into_iter()
+        .filter(|call| !matches!(call.tool, Some(Tool::Subagent(_))))
+        .collect();
     assert_eq!(calls.len(), 1);
     let Some(Tool::WriteToLongRunningShellCommand(write)) = &calls[0].tool else {
         panic!("{:?}", calls[0])
     };
     assert_eq!(write.command_id, "blk-9");
     assert_eq!(write.input, b"q\r");
+}
+
+// ---------------------------------------------------------------------------
+// CLI sub-tasks: prompts typed while a command runs
+// ---------------------------------------------------------------------------
+
+/// What the terminal lists in `supported_cli_agent_tools` for a local session
+/// (tools §2.4).
+const TERMINAL_CLI_TOOLS: [ToolType; 8] = [
+    ToolType::WriteToLongRunningShellCommand,
+    ToolType::ReadShellCommandOutput,
+    ToolType::Grep,
+    ToolType::FileGlob,
+    ToolType::FileGlobV2,
+    ToolType::TransferShellCommandControlToUser,
+    ToolType::ReadFiles,
+    ToolType::SearchCodebase,
+];
+
+/// Everything the terminal lists in `supported_tools` that this server knows.
+const TERMINAL_TOOLS: [ToolType; 12] = [
+    ToolType::RunShellCommand,
+    ToolType::ReadShellCommandOutput,
+    ToolType::WriteToLongRunningShellCommand,
+    ToolType::ReadFiles,
+    ToolType::ApplyFileDiffs,
+    ToolType::Grep,
+    ToolType::FileGlobV2,
+    ToolType::CreateDocuments,
+    ToolType::EditDocuments,
+    ToolType::ReadDocuments,
+    ToolType::AskUserQuestion,
+    ToolType::CallMcpTool,
+];
+
+fn with_cli_tools(mut request: Request, tools: &[ToolType]) -> Request {
+    request
+        .settings
+        .get_or_insert_with(Default::default)
+        .supported_cli_agent_tools = tools.iter().map(|&tool| tool as i32).collect();
+    request
+}
+
+/// A query typed while the command `command_id` runs.
+fn cli_query(text: &str, command_id: &str) -> user_input::Input {
+    use warp_multi_agent_api::request::input::CliAgentUserQuery;
+    use warp_multi_agent_api::{LongRunningShellCommandSnapshot, RunningShellCommand};
+    user_input::Input::CliAgentUserQuery(CliAgentUserQuery {
+        user_query: Some(UserQuery {
+            query: text.to_owned(),
+            intended_agent: warp_multi_agent_api::AgentType::Cli as i32,
+            ..Default::default()
+        }),
+        running_command: Some(RunningShellCommand {
+            command: "sh -c 'read x; echo got-$x'".to_owned(),
+            snapshot: Some(LongRunningShellCommandSnapshot {
+                output: "\n<|cursor|>".to_owned(),
+                cursor: "<|cursor|>".to_owned(),
+                command_id: command_id.to_owned(),
+                ..Default::default()
+            }),
+        }),
+        run_shell_command_tool_call_id: String::new(),
+    })
+}
+
+/// A query the user typed in the agent input, marked for `agent`.
+fn query_for(text: &str, agent: warp_multi_agent_api::AgentType) -> user_input::Input {
+    user_input::Input::UserQuery(UserQuery {
+        query: text.to_owned(),
+        intended_agent: agent as i32,
+        ..Default::default()
+    })
+}
+
+fn cli_request(inputs: Vec<user_input::Input>, tasks: Vec<Task>) -> Request {
+    with_cli_tools(
+        with_model(request_with(inputs, tasks, "C"), "local/m", &TERMINAL_TOOLS),
+        &TERMINAL_CLI_TOOLS,
+    )
+}
+
+fn created_tasks(events: &[ResponseEvent]) -> Vec<&Task> {
+    actions(events)
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::CreateTask(create) => create.task.as_ref(),
+            _ => None,
+        })
+        .collect()
+}
+
+fn parent_of(task: &Task) -> &str {
+    task.dependencies
+        .as_ref()
+        .map_or("", |dependencies| dependencies.parent_task_id.as_str())
+}
+
+/// The subagent call `call_id` for task `task_id` on command `command_id`,
+/// as the terminal keeps it in the root task "R".
+fn history_subagent_call(call_id: &str, task_id: &str, command_id: &str) -> Message {
+    use warp_multi_agent_api::message::tool_call::{subagent, Subagent};
+    Message {
+        id: format!("call-message-{call_id}"),
+        task_id: "R".to_owned(),
+        message: Some(message::Message::ToolCall(ToolCall {
+            tool_call_id: call_id.to_owned(),
+            tool: Some(Tool::Subagent(Subagent {
+                task_id: task_id.to_owned(),
+                payload: String::new(),
+                metadata: Some(subagent::Metadata::Cli(subagent::CliSubagent {
+                    command_id: command_id.to_owned(),
+                })),
+            })),
+        })),
+        ..Default::default()
+    }
+}
+
+fn in_task(task_id: &str, id: &str, payload: message::Message) -> Message {
+    Message {
+        id: id.to_owned(),
+        task_id: task_id.to_owned(),
+        message: Some(payload),
+        ..Default::default()
+    }
+}
+
+fn history_user(task_id: &str, id: &str, text: &str) -> Message {
+    in_task(
+        task_id,
+        id,
+        message::Message::UserQuery(message::UserQuery {
+            query: text.to_owned(),
+            ..Default::default()
+        }),
+    )
+}
+
+fn history_text(task_id: &str, id: &str, text: &str) -> Message {
+    in_task(
+        task_id,
+        id,
+        message::Message::AgentOutput(message::AgentOutput {
+            text: text.to_owned(),
+        }),
+    )
+}
+
+fn history_write_in(task_id: &str, call_id: &str, command_id: &str) -> Message {
+    let mut call = history_write(call_id);
+    call.task_id = task_id.to_owned();
+    if let Some(message::Message::ToolCall(ToolCall {
+        tool: Some(Tool::WriteToLongRunningShellCommand(write)),
+        ..
+    })) = &mut call.message
+    {
+        write.command_id = command_id.to_owned();
+    }
+    call
+}
+
+fn write_finished(output: &str) -> tool_call_result::Result {
+    tool_call_result::Result::WriteToLongRunningShellCommand(
+        warp_multi_agent_api::WriteToLongRunningShellCommandResult {
+            result: Some(
+                warp_multi_agent_api::write_to_long_running_shell_command_result::Result::CommandFinished(
+                    ShellCommandFinished {
+                        output: output.to_owned(),
+                        exit_code: 0,
+                        ..Default::default()
+                    },
+                ),
+            ),
+        },
+    )
+}
+
+fn history_write_finished(task_id: &str, id: &str, call_id: &str, output: &str) -> Message {
+    let tool_call_result::Result::WriteToLongRunningShellCommand(result) = write_finished(output)
+    else {
+        unreachable!()
+    };
+    in_task(
+        task_id,
+        id,
+        message::Message::ToolCallResult(message::ToolCallResult {
+            tool_call_id: call_id.to_owned(),
+            context: None,
+            result: Some(message::tool_call_result::Result::WriteToLongRunningShellCommand(
+                result,
+            )),
+        }),
+    )
+}
+
+/// The conversation after a query typed while `blk-9` ran: root "R" with an
+/// earlier exchange and the subagent call, sub-task "S" with the typed query
+/// and the answer's write `W`. Listed sub-task first, as the terminal's hash
+/// map may list them.
+fn root_and_subtask(subtask_tail: Vec<Message>) -> Vec<Task> {
+    let root = Task {
+        id: "R".to_owned(),
+        messages: vec![
+            history_user("R", "r0", "first question"),
+            history_text("R", "r1", "first answer"),
+            history_subagent_call("SUB", "S", "blk-9"),
+        ],
+        ..Default::default()
+    };
+    let mut messages = vec![
+        history_user("S", "s0", "answer its prompt"),
+        history_text("S", "s1", "Typing it."),
+        history_write_in("S", "W", "blk-9"),
+    ];
+    messages.extend(subtask_tail);
+    let subtask = Task {
+        id: "S".to_owned(),
+        dependencies: Some(warp_multi_agent_api::task::Dependencies {
+            parent_task_id: "R".to_owned(),
+        }),
+        messages,
+        ..Default::default()
+    };
+    vec![subtask, root]
+}
+
+/// The chat is one a strict provider accepts: every assistant tool call is
+/// answered by exactly one tool message directly after it, and no tool
+/// message answers anything else.
+fn assert_valid_chat(messages: &[warp_local_server::provider::ChatMessage]) {
+    let mut open: Vec<&str> = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if message.role == Role::Tool {
+            let id = message.tool_call_id.as_deref().unwrap_or("");
+            let position = open.iter().position(|open| *open == id);
+            assert!(position.is_some(), "messages[{index}] answers no open call: {messages:?}");
+            open.remove(position.unwrap());
+        } else {
+            assert!(open.is_empty(), "messages[{index}]: calls {open:?} unanswered");
+            open = message.tool_calls.iter().map(|call| call.id.as_str()).collect();
+        }
+    }
+    assert!(open.is_empty(), "calls {open:?} unanswered at the end");
+}
+
+#[tokio::test]
+async fn a_query_typed_while_a_command_runs_is_answered_in_a_cli_subtask() {
+    let (app, _) = recording(vec![
+        ProviderEvent::TextDelta("Typing it.".to_owned()),
+        provider_call(
+            "send_input_to_command",
+            r#"{"command_id":"blk-9","input":"hello"}"#,
+        ),
+    ]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![cli_query("answer its prompt", "blk-9")], vec![]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert_eq!(streamed_text(&events), "Typing it.");
+
+    // The root task first, then the sub-task with the root as its parent.
+    let created = created_tasks(&events);
+    assert_eq!(created.len(), 2, "{created:?}");
+    let root = created[0].id.clone();
+    let sub = created[1].id.clone();
+    assert_eq!(parent_of(created[0]), "");
+    assert_eq!(parent_of(created[1]), root);
+    assert_ne!(root, sub);
+
+    // The root holds the CLI subagent call naming the sub-task and the
+    // command, added before the sub-task is created (the terminal looks the
+    // call up when it creates the sub-task).
+    let all = actions(&events);
+    let call_at = all
+        .iter()
+        .position(|action| match action {
+            Action::AddMessagesToTask(add) => {
+                add.task_id == root
+                    && add.messages.iter().any(|m| {
+                        matches!(&m.message, Some(message::Message::ToolCall(ToolCall {
+                            tool: Some(Tool::Subagent(subagent)), ..
+                        })) if subagent.task_id == sub
+                            && matches!(&subagent.metadata,
+                                Some(warp_multi_agent_api::message::tool_call::subagent::Metadata::Cli(cli))
+                                    if cli.command_id == "blk-9"))
+                    })
+            }
+            _ => false,
+        })
+        .expect("the subagent call on the root task");
+    let create_at = all
+        .iter()
+        .position(|action| matches!(action, Action::CreateTask(create) if create.task.as_ref().unwrap().id == sub))
+        .unwrap();
+    assert!(call_at < create_at);
+
+    // Every message of the answer, from the echoed query on, is in the
+    // sub-task and comes after it was created.
+    for (index, action) in all.iter().enumerate() {
+        let (task_id, messages) = match action {
+            Action::AddMessagesToTask(add) => (&add.task_id, add.messages.iter().collect::<Vec<_>>()),
+            Action::AppendToMessageContent(append) => (&append.task_id, append.message.iter().collect()),
+            _ => continue,
+        };
+        if index == call_at {
+            continue;
+        }
+        assert_eq!(task_id, &sub, "{action:?}");
+        assert!(index > create_at, "{action:?}");
+        for message in messages {
+            assert_eq!(message.task_id, sub, "{message:?}");
+        }
+    }
+    let query = added_messages(&events)
+        .into_iter()
+        .find_map(|m| match &m.message {
+            Some(message::Message::UserQuery(query)) => Some(query),
+            _ => None,
+        })
+        .expect("the echoed query");
+    assert_eq!(query.query, "answer its prompt");
+    let calls = tool_calls(&events);
+    assert_eq!(calls.len(), 2, "the subagent call and the write");
+    assert!(matches!(calls[1].tool, Some(Tool::WriteToLongRunningShellCommand(_))));
+
+    // The title goes on the root task.
+    assert_eq!(titles(&events), vec![(root, "answer its prompt".to_owned())]);
+}
+
+#[tokio::test]
+async fn the_subtask_offers_only_supported_cli_tools() {
+    for (cli_tools, expected) in [
+        (
+            &TERMINAL_CLI_TOOLS[..],
+            &[
+                "wait_for_command",
+                "read_files",
+                "grep",
+                "find_files",
+                "send_input_to_command",
+            ][..],
+        ),
+        (&[ToolType::WriteToLongRunningShellCommand][..], &["send_input_to_command"][..]),
+        // An empty list offers nothing (for the root task it would mean every tool).
+        (&[][..], &[][..]),
+    ] {
+        let (app, seen) = recording(vec![ProviderEvent::TextDelta("ok".to_owned())]);
+        let mut request = with_cli_tools(
+            with_mcp(
+                cli_request(vec![cli_query("answer its prompt", "blk-9")], vec![]),
+                vec![proof_server()],
+            ),
+            cli_tools,
+        );
+        request.settings.as_mut().unwrap().supports_todos_ui = true;
+        let events = post_agent(&app, request).await;
+        assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+        assert_eq!(offered(&seen, 0), expected, "for {cli_tools:?}");
+    }
+
+    // A call of a tool the sub-task does not offer is repaired, never sent.
+    let (app, _) = scripted(vec![
+        Ok(vec![Ok(provider_call("run_shell_command", r#"{"command":"ls"}"#))]),
+        Ok(vec![Ok(ProviderEvent::TextDelta("fine".to_owned()))]),
+    ]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![cli_query("answer its prompt", "blk-9")], vec![]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(tool_calls(&events)
+        .iter()
+        .all(|call| !matches!(call.tool, Some(Tool::RunShellCommand(_)))));
+}
+
+#[tokio::test]
+async fn a_later_request_converts_root_and_subtask_history() {
+    // The write's result comes back: the answer continues in the sub-task.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("Done.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![tool_result("W", write_finished("hello\ngot-hello"))],
+            root_and_subtask(vec![]),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(created_tasks(&events).is_empty());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "S", "{message:?}");
+    }
+
+    let seen = seen.lock().unwrap();
+    let messages = &seen[0].messages;
+    assert_valid_chat(messages);
+    let roles: Vec<Role> = messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::User,
+            Role::Assistant,
+            Role::Tool
+        ]
+    );
+    assert_eq!(messages[1].content, "first question");
+    assert_eq!(messages[2].content, "first answer");
+    assert!(messages[2].tool_calls.is_empty(), "the subagent call is not a model call");
+    assert_eq!(messages[3].content, "answer its prompt");
+    assert_eq!(messages[4].content, "Typing it.");
+    assert_eq!(messages[4].tool_calls.len(), 1);
+    assert_eq!(messages[4].tool_calls[0].name, "send_input_to_command");
+    assert!(messages[5].content.contains("got-hello"), "{}", messages[5].content);
+    // The sub-task's tools: the request's CLI list.
+    assert!(!seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
+}
+
+#[tokio::test]
+async fn a_write_in_the_subtask_uses_the_running_commands_id() {
+    // A new sub-task: the command is the one the query was typed over,
+    // whatever id (or none) the model gives.
+    let (app, _) = recording(vec![
+        provider_call("send_input_to_command", r#"{"command_id":"1","input":"hello"}"#),
+        ProviderEvent::ToolCall(ToolCallRequest {
+            id: "call_2".to_owned(),
+            name: "wait_for_command".to_owned(),
+            arguments: r#"{"seconds":5}"#.to_owned(),
+        }),
+    ]);
+    let events = post_agent(
+        &app,
+        cli_request(vec![cli_query("answer its prompt", "precmd-123-1")], vec![]),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let mut ids = Vec::new();
+    for call in tool_calls(&events) {
+        match &call.tool {
+            Some(Tool::Subagent(subagent)) => match &subagent.metadata {
+                Some(warp_multi_agent_api::message::tool_call::subagent::Metadata::Cli(cli)) => {
+                    ids.push(("subagent", cli.command_id.clone()))
+                }
+                other => panic!("{other:?}"),
+            },
+            Some(Tool::WriteToLongRunningShellCommand(write)) => {
+                ids.push(("write", write.command_id.clone()))
+            }
+            Some(Tool::ReadShellCommandOutput(read)) => ids.push(("wait", read.command_id.clone())),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        ids,
+        vec![
+            ("subagent", "precmd-123-1".to_owned()),
+            ("write", "precmd-123-1".to_owned()),
+            ("wait", "precmd-123-1".to_owned()),
+        ]
+    );
+
+    // An existing sub-task: the command its subagent call names.
+    let (app, _) = recording(vec![provider_call(
+        "send_input_to_command",
+        r#"{"input":"again"}"#,
+    )]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![tool_result("W", write_finished("still waiting"))],
+            root_and_subtask(vec![]),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let calls = tool_calls(&events);
+    let Some(Tool::WriteToLongRunningShellCommand(write)) = &calls[0].tool else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(write.command_id, "blk-9");
+}
+
+#[tokio::test]
+async fn an_ordinary_query_still_runs_on_the_root_task() {
+    use warp_multi_agent_api::AgentType;
+    let tail = || {
+        vec![
+            history_write_finished("S", "s3", "W", "hello\ngot-hello"),
+            history_text("S", "s4", "Done."),
+        ]
+    };
+    // After the command ended the terminal sends the next query to the root.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("You're welcome.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![query_for("thanks", AgentType::Primary)],
+            root_and_subtask(tail()),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(created_tasks(&events).is_empty());
+    assert!(!added_messages(&events).is_empty());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "R", "{message:?}");
+    }
+    {
+        let seen = seen.lock().unwrap();
+        let messages = &seen[0].messages;
+        assert_valid_chat(messages);
+        let contents: Vec<&str> = messages[1..].iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents[0], "first question");
+        assert_eq!(contents[2], "answer its prompt");
+        assert_eq!(*contents.last().unwrap(), "thanks");
+        assert!(seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
+    }
+
+    // While the command still runs, a query in the CLI view is the sub-task's.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("Still waiting.".to_owned())]);
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![query_for("is it done?", AgentType::Cli)],
+            root_and_subtask(tail()),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(created_tasks(&events).is_empty());
+    for message in added_messages(&events) {
+        assert_eq!(message.task_id, "S", "{message:?}");
+    }
+    let seen = seen.lock().unwrap();
+    assert_valid_chat(&seen[0].messages);
+    assert_eq!(seen[0].messages.last().unwrap().content, "is it done?");
+    assert!(!seen[0].tools.iter().any(|tool| tool.name == "run_shell_command"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2664,7 +3215,11 @@ async fn send_input_is_mentioned_only_where_it_is_offered() {
             messages: vec![history_call("K")],
             ..Default::default()
         };
-        with_model(request_with(vec![result, query], vec![task], "C"), "local/m", tools)
+        // The query opens a CLI sub-task, whose tools are the CLI list.
+        with_cli_tools(
+            with_model(request_with(vec![result, query], vec![task], "C"), "local/m", tools),
+            tools,
+        )
     };
     for (tools, offered) in [
         (

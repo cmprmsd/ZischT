@@ -23,8 +23,11 @@ use super::events;
 use super::mcp::McpCatalogue;
 use crate::provider::{ToolCallRequest, ToolSpec};
 
-pub use render::{render_result, render_result_offering, CANCELLED};
+pub use render::{render_result, render_result_offering, CANCELLED, INPUT_UNANSWERED};
 pub use results::{input_result_name, rewrap_result};
+
+/// The function that types into a running command.
+pub const SEND_INPUT: &str = extra::SEND_INPUT;
 
 /// The longest wait `wait_for_command` asks for; the terminal caps waits there too.
 const MAX_WAIT_SECONDS: i64 = 120;
@@ -345,6 +348,23 @@ struct GrepArguments {
 struct FindArguments {
     patterns: Vec<String>,
     search_dir: Option<String>,
+}
+
+/// `call` aimed at the running command `command_id`: in a CLI sub-task that
+/// command is the only one to type into or wait for (the terminal runs one
+/// command at a time), so a `send_input_to_command` or `wait_for_command`
+/// call names it whatever id, or none, the model gave. Other calls, and
+/// arguments that are not an object, are left as they are.
+pub fn for_command(call: &ToolCallRequest, command_id: &str) -> ToolCallRequest {
+    let mut call = call.clone();
+    if call.name != SEND_INPUT && call.name != "wait_for_command" {
+        return call;
+    }
+    if let Ok(Value::Object(mut arguments)) = serde_json::from_str::<Value>(&call.arguments) {
+        arguments.insert("command_id".to_owned(), Value::String(command_id.to_owned()));
+        call.arguments = Value::Object(arguments).to_string();
+    }
+    call
 }
 
 /// A model function call -> the protocol tool call. Err text is written for the model.

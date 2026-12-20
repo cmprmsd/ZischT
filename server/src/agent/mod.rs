@@ -286,7 +286,7 @@ async fn run_turn(
         .as_ref()
         .map_or(&[][..], |context| context.tasks.as_slice());
     tracing::info!(
-        "agent_request conversation={} model={} inputs={} attached={} tasks={} messages={} mcp_tools={} rules={}",
+        "agent_request conversation={} model={} inputs={} attached={} tasks={} task_kind={} messages={} mcp_tools={} rules={}",
         log_field(&turn.conversation_id),
         if turn.wire_model.is_empty() {
             "-".to_owned()
@@ -296,6 +296,11 @@ async fn run_turn(
         history::input_summary(&request),
         attached_summary(&turn.echoes),
         tasks.len(),
+        match &turn.cli {
+            None => "root",
+            Some(cli) if cli.is_new => "new_cli",
+            Some(_) => "cli",
+        },
         tasks.iter().map(|task| task.messages.len()).sum::<usize>(),
         turn.mcp.log_summary(),
         match &rules {
@@ -330,21 +335,40 @@ async fn run_turn(
             .await?;
         // Exactly once per conversation: a second root task breaks the terminal's store.
         if turn.is_first {
-            output.send(events::create_task(&output.task_id)).await?;
+            output.send(events::create_task(&turn.root_task_id)).await?;
         }
         // The terminal keeps only what the server sends, so the inputs go back
-        // into the task before any model output, and before any error, so the
-        // user's query stays in the conversation for a retry.
-        if !echoes.is_empty() {
+        // into their tasks before any model output, and before any error, so
+        // the user's query stays in the conversation for a retry. Results of
+        // calls made in another task go back there first: they come before
+        // whatever the turn adds (a sub-task's call among them).
+        let (here, elsewhere): (Vec<Message>, Vec<Message>) = echoes
+            .into_iter()
+            .partition(|echo| echo.task_id == turn.task_id);
+        for (task_id, messages) in by_task(elsewhere) {
+            output.send(events::add_messages(&task_id, messages)).await?;
+        }
+        if let Some(cli) = turn.cli.as_ref().filter(|cli| cli.is_new) {
             output
-                .send(events::add_messages(&output.task_id, echoes))
+                .send(events::create_cli_task(
+                    &turn.task_id,
+                    &turn.root_task_id,
+                    &cli.command_id,
+                    &output.request_id,
+                ))
+                .await?;
+        }
+        if !here.is_empty() {
+            output
+                .send(events::add_messages(&turn.task_id, here))
                 .await?;
         }
         let outcome = respond(&config, &providers, &turn, &rules, &mut output).await?;
+        // The title is the conversation's, so the root task's.
         if turn.is_first {
             if let Some(title) = title {
                 output
-                    .send(events::update_task_description(&output.task_id, &title))
+                    .send(events::update_task_description(&turn.root_task_id, &title))
                     .await?;
             }
         }
@@ -376,6 +400,18 @@ fn rules_enabled(request: &Request) -> bool {
         .settings
         .as_ref()
         .is_some_and(|settings| settings.rules_enabled)
+}
+
+/// `messages` in runs of consecutive messages of one task, in order.
+fn by_task(messages: Vec<Message>) -> Vec<(String, Vec<Message>)> {
+    let mut runs: Vec<(String, Vec<Message>)> = Vec::new();
+    for message in messages {
+        match runs.last_mut() {
+            Some((task_id, run)) if *task_id == message.task_id => run.push(message),
+            _ => runs.push((message.task_id.clone(), vec![message])),
+        }
+    }
+    runs
 }
 
 /// What the new user queries carry besides their text, for the log: kinds
@@ -660,7 +696,15 @@ fn read_call(
             todos: todos::parse(&call.arguments)?,
         });
     }
-    tools::parse_call(call, &turn.supported_tools, mcp).map(Step::Client)
+    match turn.cli.as_ref().filter(|cli| !cli.command_id.is_empty()) {
+        Some(cli) => tools::parse_call(
+            &tools::for_command(call, &cli.command_id),
+            &turn.supported_tools,
+            mcp,
+        ),
+        None => tools::parse_call(call, &turn.supported_tools, mcp),
+    }
+    .map(Step::Client)
 }
 
 /// Characters of MCP tool specs a model with `context_window` tokens is
