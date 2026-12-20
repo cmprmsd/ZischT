@@ -74,6 +74,10 @@ pub struct NewObject {
     pub uniqueness_key: Option<String>,
     pub client_id: Option<String>,
     pub parent: Option<String>,
+    /// Created held for editing by its creator, which counts one edit hold
+    /// (`DriveStore::hold`): the terminal that creates an object marks itself as
+    /// its editor without sending a grab, and gives it up later.
+    pub held_by_creator: bool,
 }
 
 impl NewObject {
@@ -87,6 +91,7 @@ impl NewObject {
             uniqueness_key: None,
             client_id: None,
             parent: None,
+            held_by_creator: false,
         }
     }
 }

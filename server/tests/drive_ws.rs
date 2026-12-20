@@ -677,6 +677,17 @@ async fn create_notebook(server: &Server, title: &str, folder: Option<&str>) -> 
         "entrypoint": "DriveIndex", "initialFolderId": folder, "owner": owner(), "title": title})).await
 }
 
+/// A notebook whose creator has given it up again (no edit hold), as the
+/// creating terminal leaves it when it closes the pane; its metadata is the
+/// give-up's answer.
+async fn create_released_notebook(server: &Server, title: &str) -> Value {
+    let mut notebook = create_notebook(server, title, None).await;
+    let answer = call(server, "GiveUpNotebookEditAccess", json!({"uid": uid_of(&notebook)})).await;
+    notebook["metadata"] = answer["data"]["giveUpNotebookEditAccess"]["metadata"].clone();
+    assert_eq!(notebook["metadata"]["currentEditorUid"], Value::Null, "{answer}");
+    notebook
+}
+
 async fn create_workflow(server: &Server, folder: Option<&str>) -> Value {
     create(server, "CreateWorkflow", json!({"data": r#"{"name":"w","command":"w"}"#, "entrypoint": "DriveIndex",
         "initialFolderId": folder, "owner": owner()})).await
@@ -700,7 +711,11 @@ async fn expect_content(ws: &mut Ws, typename: &str, object: &Value) {
     assert_eq!(update["__typename"], json!("ObjectContentUpdated"), "{update}");
     assert_eq!(update["lastEditor"], Value::Null, "{update}");
     assert_eq!(update["object"]["__typename"], json!(typename), "{update}");
-    assert_eq!(update["object"]["metadata"], object["metadata"], "{update}");
+    // A notebook is answered as held by its creator; the push names no editor
+    // (see `ops::create_notebook`). The rest of the metadata is the answer's.
+    let mut answered = object["metadata"].clone();
+    answered["currentEditorUid"] = Value::Null;
+    assert_eq!(update["object"]["metadata"], answered, "{update}");
     assert_eq!(update["object"]["permissions"], object["permissions"], "{update}");
 }
 
@@ -762,7 +777,7 @@ async fn create_is_pushed_as_object_content_updated() {
 async fn update_is_pushed_as_object_content_updated() {
     let server = start(None).await;
     let mut ws = subscribed(&server, None).await;
-    let notebook = create_notebook(&server, "Runbook", None).await;
+    let notebook = create_released_notebook(&server, "Runbook").await;
     let workflow = create_workflow(&server, None).await;
     let folder = create_folder(&server, "Old", None).await;
     let object = create(&server, "CreateGenericStringObject",
@@ -816,7 +831,7 @@ async fn trash_untrash_move_and_releasing_edit_access_are_pushed_as_object_metad
     let server = start(None).await;
     let mut ws = subscribed(&server, None).await;
     let folder = create_folder(&server, "F", None).await;
-    let notebook = create_notebook(&server, "N", None).await;
+    let notebook = create_released_notebook(&server, "N").await;
     let uid = uid_of(&notebook);
     settle(&server, &mut [&mut ws]).await;
     let mut last = notebook["metadata"]["metadataLastUpdatedTs"].as_str().unwrap().to_owned();
@@ -1028,7 +1043,7 @@ async fn metadata_changes_reach_the_terminal_that_made_them() {
     let server = start(None).await;
     let mut sender = subscribed(&server, None).await;
     let mut other = subscribed(&server, None).await;
-    let notebook = create_notebook(&server, "Runbook", None).await;
+    let notebook = create_released_notebook(&server, "Runbook").await;
     let uid = uid_of(&notebook);
     call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
     settle(&server, &mut [&mut sender, &mut other]).await;
@@ -1077,7 +1092,7 @@ async fn notebook_content_is_not_pushed_while_it_is_held_for_editing() {
     // the content then.
     let server = start(None).await;
     let mut ws = subscribed(&server, None).await;
-    let notebook = create_notebook(&server, "Runbook", None).await;
+    let notebook = create_released_notebook(&server, "Runbook").await;
     let workflow = create_workflow(&server, None).await;
     let uid = uid_of(&notebook);
     call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
@@ -1122,7 +1137,7 @@ async fn two_holders_one_give_up_keeps_content_withheld() {
     // grab it. The first give-up must not release it for the other.
     let server = start(None).await;
     let mut ws = subscribed(&server, None).await;
-    let notebook = create_notebook(&server, "Runbook", None).await;
+    let notebook = create_released_notebook(&server, "Runbook").await;
     let uid = uid_of(&notebook);
     settle(&server, &mut [&mut ws]).await;
     let held = call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
@@ -1151,6 +1166,44 @@ async fn two_holders_one_give_up_keeps_content_withheld() {
     assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
     let metadata = expect_metadata(&mut ws, &uid).await;
     assert_eq!(metadata["currentEditorUid"], Value::Null);
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+}
+
+#[tokio::test]
+async fn creator_give_up_does_not_release_another_holder() {
+    // The creating terminal marks itself as the editor without a grab and gives
+    // the notebook up when its pane closes; the create counts that hold.
+    let server = start(None).await;
+    let mut ws = subscribed(&server, None).await;
+    // A creates N: pushed, so that other terminals list it, naming no editor.
+    let notebook = create_notebook(&server, "Runbook", None).await;
+    let uid = uid_of(&notebook);
+    expect_content(&mut ws, "Notebook", &notebook).await;
+    // A keeps editing; its saves are not pushed.
+    let answer = call(&server, "UpdateNotebook", json!({"data": "a1", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    // B opens N from its panel, which grabs.
+    call(&server, "GrabNotebookEditAccess", json!({"uid": uid})).await;
+    let answer = call(&server, "UpdateNotebook", json!({"data": "a2", "revisionTs": revision,
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+    // A closes its pane: its give-up must not release B's hold.
+    let answer = call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    assert_eq!(answer["data"]["giveUpNotebookEditAccess"]["metadata"]["currentEditorUid"], Value::Null);
+    assert!(server.drive.get(&uid).await.unwrap().unwrap().current_editor);
+    // Another save (drivecheck, or A's last one) is still not pushed into B's editor.
+    let answer = call(&server, "UpdateNotebook", json!({"data": "a3", "revisionTs": revision,
+        "title": "Runbook", "uid": uid})).await;
+    let revision = answer["data"]["updateNotebook"]["update"]["revisionTs"].clone();
+    expect_nothing_before_a_sentinel(&server, &mut ws).await;
+    // B leaves: the content is pushed once, then the metadata.
+    call(&server, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    let update = next_update(&mut ws).await;
+    assert_eq!(update["object"]["data"], json!("a3"), "{update}");
+    assert_eq!(update["object"]["metadata"]["revisionTs"], revision);
+    assert_eq!(expect_metadata(&mut ws, &uid).await["currentEditorUid"], Value::Null);
     expect_nothing_before_a_sentinel(&server, &mut ws).await;
 }
 

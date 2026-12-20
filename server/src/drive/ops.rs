@@ -351,7 +351,15 @@ async fn create_notebook(store: &DriveStore, input: &Value) -> OpResult {
     if !owner_is_personal(input) {
         return answer("createNotebook", not_available_error(), vec![]);
     }
-    create_one(store, "createNotebook", new, |notebook| {
+    // The creating terminal marks itself as the editor without a grab
+    // (update_manager.rs `create_object`; a grab needs a server id) and sends a
+    // give-up later, so the create counts one hold (see `edit_access`). Its
+    // answer names the editor, as stored. The push says "no editor", like a grab
+    // that pushes nothing: other terminals must see the notebook, but not believe
+    // they hold it. That push is the content as created; later content changes
+    // wait for the release (`http::is_pushed`).
+    new.held_by_creator = true;
+    let mut created = create_one(store, "createNotebook", new, |notebook| {
         json!({
             "__typename": "CreateNotebookOutput",
             "notebook": object_json(notebook),
@@ -359,7 +367,13 @@ async fn create_notebook(store: &DriveStore, input: &Value) -> OpResult {
             "revisionTs": notebook.revision.to_wire(),
         })
     })
-    .await
+    .await?;
+    for change in &mut created.changes {
+        if let Change::Content(object) = change {
+            object.current_editor = false;
+        }
+    }
+    Ok(created)
 }
 
 async fn create_workflow(store: &DriveStore, input: &Value) -> OpResult {
@@ -648,6 +662,8 @@ async fn empty_trash(store: &DriveStore, input: &Value) -> OpResult {
 /// ops §4.6: one user, so the lock is always granted; the metadata names the
 /// local user as the editor while any terminal holds it. Grabs and give-ups are
 /// counted (`DriveStore::hold`, `release`).
+///
+/// A created notebook counts one hold for its creator (`create_notebook`).
 ///
 /// Pushes differ from sync §4.5 ("edit lock taken/released -> ObjectMetadataUpdated"):
 /// - Content changes of a held notebook are not pushed (`http::is_pushed`): a

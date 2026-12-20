@@ -172,7 +172,9 @@ fn assert_personal_fragments(object: &Value, parent: Option<&str>) {
     assert!(is_valid_uid(metadata["uid"].as_str().unwrap()), "{metadata}");
     assert_eq!(metadata["creatorUid"], json!(OWNER));
     assert_eq!(metadata["lastEditorUid"], json!(OWNER));
-    assert_eq!(metadata["currentEditorUid"], Value::Null);
+    // A notebook is created held by its creator (Task 6 finding 22); nothing else is held.
+    let expected_editor = if object.get("title").is_some() { json!(OWNER) } else { Value::Null };
+    assert_eq!(metadata["currentEditorUid"], expected_editor, "{metadata}");
     assert_eq!(metadata["isWelcomeObject"], json!(false));
     assert_eq!(metadata["trashedTs"], Value::Null);
     assert_wire_timestamp(&metadata["revisionTs"]);
@@ -977,7 +979,12 @@ async fn grab_sets_the_current_editor_and_give_up_clears_it() {
     let (app, store) = app();
     let notebook = create_notebook(&app, "N", "n", None).await;
     let uid = uid_of(&notebook);
+    // Created held by its creator (one hold); the creator's give-up releases it.
+    assert_eq!(notebook["metadata"]["currentEditorUid"], json!(OWNER));
+    let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
+    assert_eq!(answer["data"]["giveUpNotebookEditAccess"]["metadata"]["currentEditorUid"], Value::Null);
     let before = store.get(&uid).await.unwrap().unwrap();
+    assert!(!before.current_editor);
 
     let answer = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
     let output = &answer["data"]["grabNotebookEditAccess"];

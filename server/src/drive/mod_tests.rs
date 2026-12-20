@@ -417,11 +417,42 @@ async fn clear_holds_forgets_every_count_and_flag() {
     let object = store.insert(note("held")).await.unwrap().result;
     store.hold(&object.uid).await.unwrap();
     store.hold(&object.uid).await.unwrap();
-    assert_eq!(store.clear_holds().await.unwrap(), 1);
+    // Not while someone is connected.
+    assert_eq!(store.clear_holds_if(|| false).await.unwrap(), None);
+    assert!(store.get(&object.uid).await.unwrap().unwrap().current_editor);
+    assert_eq!(store.clear_holds_if(|| true).await.unwrap(), Some(1));
     assert!(!store.get(&object.uid).await.unwrap().unwrap().current_editor);
     // A single hold is now the only one.
     store.hold(&object.uid).await.unwrap();
     let released = store.release(&object.uid).await.unwrap();
     assert!(!released.result.1);
     assert_eq!(released.changes.len(), 1);
+}
+
+#[tokio::test]
+async fn a_notebook_created_held_by_its_creator_counts_one_hold() {
+    let store = DriveStore::open_in_memory().unwrap();
+    let mut new = note("created");
+    new.held_by_creator = true;
+    let created = store.insert_all(vec![new]).await.unwrap();
+    let object = created.result[0].clone();
+    assert!(object.current_editor);
+    assert_eq!(created.changes, vec![Change::Content(object.clone())]);
+    // A create repeated with the same client id returns the first object and
+    // counts nothing more (notebooks carry no client id on the wire today; the
+    // store would handle one this way).
+    let mut repeated = note("created");
+    repeated.held_by_creator = true;
+    repeated.client_id = Some("Client-1".into());
+    let first = store.insert_all(vec![repeated.clone()]).await.unwrap().result[0].clone();
+    let again = store.insert_all(vec![repeated]).await.unwrap();
+    assert_eq!(again.result[0], first);
+    assert!(again.changes.is_empty());
+    assert!(!store.release(&first.uid).await.unwrap().result.1);
+    assert!(!store.get(&first.uid).await.unwrap().unwrap().current_editor);
+    // The creator's give-up balances it.
+    let released = store.release(&object.uid).await.unwrap();
+    assert!(!released.result.1);
+    assert_eq!(released.changes.len(), 1);
+    assert!(!store.get(&object.uid).await.unwrap().unwrap().current_editor);
 }

@@ -80,7 +80,10 @@ async fn the_answer_carries_the_committed_changes() {
                                      "title": "t"}});
     let created = handle(&store, "CreateNotebook", &variables).await.unwrap().unwrap();
     let notebook = store.all().await.unwrap().remove(0);
-    assert_eq!(created.changes, vec![Change::Content(notebook.clone())]);
+    // Stored held by its creator; the change to push says it is not held.
+    assert!(notebook.current_editor);
+    let unheld = StoredObject { current_editor: false, ..notebook.clone() };
+    assert_eq!(created.changes, vec![Change::Content(unheld)]);
 
     let uid = json!({"input": {"uid": notebook.uid}});
     let trashed = handle(&store, "TrashObject", &uid).await.unwrap().unwrap();

@@ -391,6 +391,8 @@ pub const PUSH_DELAY: Duration = Duration::from_millis(200);
 /// writer out. Unpushed, the editing terminal's next save is rejected as stale
 /// and it shows its conflict banner with its text intact. Releasing the notebook
 /// pushes its content (`GiveUpNotebookEditAccess`); polls return it as usual.
+/// A create is pushed: `ops::create_notebook` hands over the new notebook as not
+/// held, which is also what the push says.
 fn is_pushed(change: &Change) -> bool {
     !matches!(change, Change::Content(object) if object.kind == drive::ObjectKind::Notebook && object.current_editor)
 }

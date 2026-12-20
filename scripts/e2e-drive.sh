@@ -34,8 +34,9 @@
 #             while its pane still edits it; B watches its panel. Pass: B logs
 #             `Received ObjectContentChanged message` (the terminal's name for a
 #             pushed ObjectContentUpdated) within 10 s of the create and lists the
-#             notebook, then `Received ObjectMetadataChanged message` within 10 s
-#             of the trash and no longer lists it; A lists it once (no second
+#             notebook (A's later saves are held back while A edits it), then
+#             `Received ObjectMetadataChanged message` within 10 s of the trash,
+#             and the content A released, and no longer lists it; A lists it once (no second
 #             copy) and not after the trash; neither terminal gave up on the
 #             websocket.
 #   reconnect after live (same database and homes): both terminals start, stay
@@ -297,6 +298,19 @@ panel_has_rows() {
     done
 }
 
+# panel_has_entry <screenshot> <y>: an entry on row y, its icon included (x 50
+# on), for a name that may be one character long: a notebook other terminals
+# saw created keeps the title it had at the create until its creator releases
+# it (the first typed character). 0.81 with the "e" entry, 0.02 for an empty
+# row and for the TRASH heading just below.
+panel_has_entry() {
+    local max
+    max="$(magick "$1" -crop "150x10+50+$(($2 - 5))" -colorspace Gray -format '%[fx:maxima]' info: 2>/dev/null)"
+    awk -v m="${max:-0}" 'BEGIN { exit !(m > 0.5) }' || { echo "    no entry on row $2 (max ${max:-?})"; return 1; }
+}
+
+panel_lacks_entry() { ! panel_has_entry "$@" >/dev/null || { echo "    an entry on row $2"; return 1; }; }
+
 # panel_lacks_rows <screenshot> <y>...: no entry on each row y.
 panel_lacks_rows() {
     local png="$1" y
@@ -457,10 +471,15 @@ phase_live() {
     check "database holds e2e-live in the trash" db_trashed notebook e2e-live
     check "B logged ObjectContentChanged (wire ObjectContentUpdated) within 10 s of the create" \
         logged_within "$dir/b/warp.log" 'Received ObjectContentChanged message' "$created" 10
-    check "B's panel lists the notebook (third row)" panel_has_rows "$dir/b/live-b-1-created.png" 152 180 208
+    check "B's panel lists MCP Servers and Rules" panel_has_rows "$dir/b/live-b-1-created.png" 152 180
+    check "B's panel lists the notebook (third row, any title)" panel_has_entry "$dir/b/live-b-1-created.png" 208
     check "B logged ObjectMetadataChanged (wire ObjectMetadataUpdated) within 10 s of the trash" \
         logged_within "$dir/b/warp.log" 'Received ObjectMetadataChanged message' "$trashed" 10
-    check "B's panel no longer lists it" panel_lacks_rows "$dir/b/live-b-2-trashed.png" 208
+    check "B's panel no longer lists it" panel_lacks_entry "$dir/b/live-b-2-trashed.png" 208
+    # A's saves while it edits are not pushed (it holds the notebook from the
+    # create on); its give-up with the trash releases it and pushes the content.
+    check "B received the content A released with the trash" \
+        logged_within "$dir/b/warp.log" 'Received ObjectContentChanged message' "$trashed" 10
     check "A's panel lists the notebook once (third row, nothing on the fourth)" \
         panel_has_rows "$dir/a/live-a-1-created.png" 152 180 208
     check "A's panel has no second copy" panel_lacks_rows "$dir/a/live-a-1-created.png" 236

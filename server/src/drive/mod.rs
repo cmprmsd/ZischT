@@ -32,6 +32,17 @@ struct Inner {
     holds: Mutex<HashMap<String, u32>>,
 }
 
+impl Inner {
+    /// One edit hold for each committed object created held by its creator.
+    /// Called with `conn` locked, after the commit.
+    fn count_creator_holds<'a>(&self, created: impl IntoIterator<Item = &'a StoredObject>) {
+        let mut holds = self.holds.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for object in created.into_iter().filter(|object| object.current_editor) {
+            *holds.entry(object.uid.clone()).or_insert(0) += 1;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DriveStore {
     inner: Arc<Inner>,
@@ -82,10 +93,12 @@ impl DriveStore {
     }
 
     pub async fn insert(&self, new: NewObject) -> Result<Mutation<StoredObject>, DriveError> {
+        let inner = Arc::clone(&self.inner);
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let stored = insert_row(&tx, clock, &new)?;
             tx.commit()?;
+            inner.count_creator_holds([&stored]);
             Ok(Mutation { result: stored.clone(), changes: vec![Change::Content(stored)] })
         })
         .await
@@ -95,6 +108,7 @@ impl DriveStore {
     /// An object whose client id is already stored is not created again; the stored object
     /// is returned in its place, so a create repeated after a lost answer has no effect.
     pub async fn insert_all(&self, objects: Vec<NewObject>) -> Result<Mutation<Vec<StoredObject>>, DriveError> {
+        let inner = Arc::clone(&self.inner);
         self.run(move |conn, clock| {
             let tx = conn.transaction()?;
             let mut stored = Vec::with_capacity(objects.len());
@@ -120,6 +134,12 @@ impl DriveStore {
                 });
             }
             tx.commit()?;
+            // Only the objects created now; one returned for a known client id
+            // was counted when it was created.
+            inner.count_creator_holds(changes.iter().filter_map(|change| match change {
+                Change::Content(object) => Some(object),
+                _ => None,
+            }));
             Ok(Mutation { result: stored, changes })
         })
         .await
@@ -368,16 +388,24 @@ impl DriveStore {
     }
 
     /// Forgets every edit hold and clears the stored flags, without a timestamp
-    /// (nobody receives a push at that moment). Called when the last websocket
-    /// connection has closed, so that holds left by terminals that were killed
-    /// do not hold back pushes for ever. Returns how many flags were cleared.
-    pub async fn clear_holds(&self) -> Result<usize, DriveError> {
+    /// (nobody receives a push at that moment), if `nobody_connected()` still
+    /// holds once the store is locked; a grab cannot run in between. Called when
+    /// the last websocket connection has closed, so that holds left by terminals
+    /// that were killed do not hold back pushes for ever. Returns how many flags
+    /// were cleared, or `None` when it did nothing.
+    pub async fn clear_holds_if(
+        &self,
+        nobody_connected: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<Option<usize>, DriveError> {
         let inner = Arc::clone(&self.inner);
         self.run(move |conn, _| {
+            if !nobody_connected() {
+                return Ok(None);
+            }
             let mut holds = inner.holds.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let cleared = conn.execute("UPDATE objects SET current_editor = 0 WHERE current_editor != 0", [])?;
             holds.clear();
-            Ok(cleared)
+            Ok(Some(cleared))
         })
         .await
     }
@@ -541,7 +569,8 @@ fn insert_row(tx: &Connection, clock: &Clock, new: &NewObject) -> Result<StoredO
     let uid = new_uid();
     let inserted = tx.execute(
         "INSERT INTO objects (uid, kind, format, title, data, ai_document_id, uniqueness_key, \
-         client_id, parent, revision, metadata_ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+         client_id, parent, revision, metadata_ts, current_editor) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
         params![
             uid,
             new.kind.as_str(),
@@ -552,7 +581,8 @@ fn insert_row(tx: &Connection, clock: &Clock, new: &NewObject) -> Result<StoredO
             new.uniqueness_key,
             new.client_id,
             new.parent,
-            ts.0
+            ts.0,
+            new.held_by_creator
         ],
     );
     match inserted {

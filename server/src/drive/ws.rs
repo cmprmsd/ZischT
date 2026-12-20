@@ -187,10 +187,13 @@ async fn connection(mut socket: WebSocket, state: AppState, slot: Slot) {
     drop(slot);
     // Nobody left to receive a push: forget the edit holds, including those of
     // terminals that were killed while editing (plan, Task 6 finding 22).
+    // Checked again with the store locked, so that a connection and grab that
+    // arrive in between keep their hold.
     if state.hub.open_connections() == 0 {
-        match state.drive.clear_holds().await {
-            Ok(0) => {}
-            Ok(cleared) => tracing::info!("drive_ws last connection closed; cleared {cleared} edit holds"),
+        let hub = state.hub.clone();
+        match state.drive.clear_holds_if(move || hub.open_connections() == 0).await {
+            Ok(None | Some(0)) => {}
+            Ok(Some(cleared)) => tracing::info!("drive_ws last connection closed; cleared {cleared} edit holds"),
             Err(_) => tracing::warn!("drive_ws could not clear the edit holds"),
         }
     }
