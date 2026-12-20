@@ -305,3 +305,26 @@ fn helpers_are_on_with_the_default_model_unless_configured() {
     let typo = format!("{MINIMAL}\n[helpers]\nenable = false\n");
     assert!(matches!(Config::from_toml(&typo), Err(ConfigError::Parse(_))));
 }
+
+#[test]
+fn idle_timeout_above_an_hour_is_a_config_error() {
+    let with = |secs: &str| {
+        MINIMAL.replace(
+            "[[providers.models]]",
+            &format!("idle_timeout_secs = {secs}\n[[providers.models]]"),
+        )
+    };
+    Config::from_toml(&with("3600")).unwrap();
+    let err = Config::from_toml(&with("3601")).map(|_| ()).unwrap_err();
+    assert!(err.to_string().contains("idle_timeout_secs"), "{err}");
+    assert!(err.to_string().contains("3600"), "{err}");
+}
+
+#[test]
+fn max_tokens_field_is_one_of_two_names() {
+    let with = |line: &str| format!("{MINIMAL}{line}\n");
+    Config::from_toml(&with("max_tokens_field = \"max_tokens\"")).unwrap();
+    Config::from_toml(&with("max_tokens_field = \"max_completion_tokens\"")).unwrap();
+    Config::from_toml(MINIMAL).unwrap();
+    assert!(Config::from_toml(&with("max_tokens_field = \"max_output_tokens\"")).is_err());
+}

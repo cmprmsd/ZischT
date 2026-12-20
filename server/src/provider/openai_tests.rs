@@ -126,6 +126,7 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
             display_name: None,
             context_window: 1000,
             vision: false,
+            max_tokens_field: Default::default(),
         }],
         idle_timeout: Duration::from_secs(120),
     }
@@ -960,4 +961,187 @@ async fn a_400_that_is_not_about_usage_is_still_reported() {
         .map(|r| r.body.get("stream_options").is_some())
         .collect();
     assert_eq!(asked, vec![true, false, true, false]);
+}
+
+// ---------------------------------------------------------------------------
+// Task 10a
+// ---------------------------------------------------------------------------
+
+fn message(role: Role, content: &str) -> ChatMessage {
+    ChatMessage {
+        role,
+        content: content.into(),
+        ..Default::default()
+    }
+}
+
+fn image(mime: &str, data: &str) -> crate::provider::ImagePart {
+    crate::provider::ImagePart {
+        mime: mime.into(),
+        base64: data.into(),
+    }
+}
+
+/// The body's messages for `messages`, as sent.
+async fn sent_messages(messages: Vec<ChatMessage>) -> Vec<Value> {
+    let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+    let provider = OpenAiProvider::new(&config(&server.base_url, None)).unwrap();
+    let mut chat = request();
+    chat.messages = messages;
+    collect(&provider, chat).await.unwrap();
+    let recorded = server.recorded.lock().unwrap().clone();
+    recorded[0].body["messages"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn consecutive_user_messages_are_merged_for_the_provider() {
+    // A closed CLI sub-task's transcript note and the query after it.
+    let sent = sent_messages(vec![
+        message(Role::System, "rules"),
+        message(Role::User, "first question"),
+        message(Role::Assistant, "first answer"),
+        message(Role::User, "TRANSCRIPT-NOTE"),
+        message(Role::User, "thanks"),
+    ])
+    .await;
+    let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+    assert_eq!(sent[3]["content"], "TRANSCRIPT-NOTE\n\nthanks");
+
+    // A summary, then the query, the query's images kept in order (and
+    // those of a third user message after them).
+    let summary = crate::agent::history::summary_message("SUMMARY-TEXT");
+    let mut query = message(Role::User, "the query");
+    query.images = vec![image("image/png", "AAAA"), image("image/jpeg", "BBBB")];
+    let mut more = message(Role::User, "and this");
+    more.images = vec![image("image/gif", "CCCC")];
+    let sent = sent_messages(vec![message(Role::System, "rules"), summary.clone(), query, more]).await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let parts = sent[1]["content"].as_array().expect("content parts");
+    assert_eq!(parts[0]["type"], "text");
+    assert_eq!(
+        parts[0]["text"],
+        format!("{}\n\nthe query\n\nand this", summary.content)
+    );
+    let urls: Vec<&str> = parts[1..]
+        .iter()
+        .map(|part| part["image_url"]["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "data:image/png;base64,AAAA",
+            "data:image/jpeg;base64,BBBB",
+            "data:image/gif;base64,CCCC"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn system_assistant_and_tool_messages_are_not_merged() {
+    let mut call = message(Role::Assistant, "");
+    call.tool_calls = vec![
+        ToolCallRequest {
+            id: "c1".into(),
+            name: "grep".into(),
+            arguments: "{}".into(),
+        },
+        ToolCallRequest {
+            id: "c2".into(),
+            name: "grep".into(),
+            arguments: "{}".into(),
+        },
+    ];
+    let mut first = message(Role::Tool, "one");
+    first.tool_call_id = Some("c1".into());
+    let mut second = message(Role::Tool, "two");
+    second.tool_call_id = Some("c2".into());
+    let sent = sent_messages(vec![
+        message(Role::System, "rules"),
+        message(Role::System, "more rules"),
+        message(Role::User, "q"),
+        call,
+        first,
+        second,
+        message(Role::Assistant, "a"),
+        message(Role::Assistant, "b"),
+        message(Role::User, "next"),
+    ])
+    .await;
+    let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        ["system", "system", "user", "assistant", "tool", "tool", "assistant", "assistant", "user"]
+    );
+    assert_eq!(sent[4]["tool_call_id"], "c1");
+    assert_eq!(sent[5]["tool_call_id"], "c2");
+    assert_eq!(sent[8]["content"], "next");
+}
+
+#[tokio::test]
+async fn tool_calls_without_ids_get_ids() {
+    // Two calls, neither with an id (one with an empty one, one with none).
+    let chunks = [
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "", "function": {"name": "f", "arguments": "{}"}}]}}]}),
+        json!({"choices": [{"delta": {"tool_calls": [
+            {"index": 1, "function": {"name": "g", "arguments": "{}"}}]}}]}),
+    ];
+    let got = events(ok(vec![sse(&chunks)])).await;
+    let ids: Vec<String> = got
+        .iter()
+        .map(|event| match event {
+            Ok(ProviderEvent::ToolCall(call)) => call.id.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for id in &ids {
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// The provider of a config whose one model has `field` as its
+/// `max_tokens_field` line (or none).
+fn provider_with_field(base_url: &str, field: Option<&str>) -> OpenAiProvider {
+    let text = format!(
+        "default_model = \"p/m\"\n[[providers]]\nname = \"p\"\nbase_url = \"{base_url}\"\n\
+         [[providers.models]]\nid = \"m\"\n{}",
+        field.map_or(String::new(), |field| format!("max_tokens_field = \"{field}\"\n"))
+    );
+    let config = crate::config::Config::from_toml(&text).unwrap();
+    OpenAiProvider::new(&config.providers[0]).unwrap()
+}
+
+#[tokio::test]
+async fn max_tokens_goes_in_the_field_the_model_takes() {
+    for (field, expected) in [
+        (None, "max_tokens"),
+        (Some("max_tokens"), "max_tokens"),
+        (Some("max_completion_tokens"), "max_completion_tokens"),
+    ] {
+        let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+        let provider = provider_with_field(&server.base_url, field);
+        let mut chat = request();
+        chat.model = "m".into();
+        chat.max_tokens = Some(77);
+        collect(&provider, chat).await.unwrap();
+        let body = server.recorded.lock().unwrap()[0].body.clone();
+        assert_eq!(body[expected], 77, "{field:?}: {body}");
+        let other = if expected == "max_tokens" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        assert!(body.get(other).is_none(), "{field:?}: {body}");
+    }
+    // Without a limit neither field is sent.
+    let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
+    let provider = provider_with_field(&server.base_url, Some("max_completion_tokens"));
+    let mut chat = request();
+    chat.model = "m".into();
+    collect(&provider, chat).await.unwrap();
+    let body = server.recorded.lock().unwrap()[0].body.clone();
+    assert!(body.get("max_tokens").is_none() && body.get("max_completion_tokens").is_none());
 }

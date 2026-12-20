@@ -56,7 +56,8 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # stream_options.include_usage; a server that refuses that field is asked again
 # without it, and from then on its usage is estimated.
 # Seconds a response may stay silent before the server gives up on it
-# (default 120, minimum 5). Raise it for a local model that loads slowly.
+# (default 120, minimum 5, maximum 3600). Raise it for a local model that
+# loads slowly.
 # idle_timeout_secs = 120
 
 # Replace these placeholder model ids with ids your Melious account offers
@@ -69,6 +70,11 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # `vision = true` (default false) sends images the user attaches to a prompt to
 # the model, as image_url parts; for other models they are left out and the
 # model is told how many were.
+#
+# `max_tokens_field` names the request field for a limit on the answer's
+# length, which the one-shot helpers set: "max_tokens" (default) or
+# "max_completion_tokens" (OpenAI's o-series and gpt-5 models refuse
+# max_tokens).
 [[providers.models]]
 id = "model-one"
 display_name = "Model One"

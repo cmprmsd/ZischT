@@ -560,8 +560,10 @@ fn title(echoes: &[Message]) -> Option<String> {
 /// Why a turn failed: what the terminal is told, and the log's account of it.
 struct Failure {
     finish: FinishError,
-    /// `kind=<kind> provider=<name>`, then `status=<code>` or `cause="<text>"`
-    /// when there is one. Never message contents, keys or the token.
+    /// `kind=<kind> provider=<name>`, then `status=<code>`, `cause="<text>"`
+    /// (the server's own words: a connection error) or `cause_chars=<n>` (a
+    /// provider's own error text, which can quote the conversation) when
+    /// there is one. Never message contents, keys or the token.
     detail: String,
 }
 
@@ -584,6 +586,13 @@ impl Failure {
     fn cause(mut self, cause: &str) -> Failure {
         let cause: String = cause.chars().take(LOG_CAUSE_CHARS).collect();
         self.detail.push_str(&format!(" cause={cause:?}"));
+        self
+    }
+
+    /// The length of a text that may quote the conversation, not the text.
+    fn cause_chars(mut self, cause: &str) -> Failure {
+        self.detail
+            .push_str(&format!(" cause_chars={}", cause.chars().count()));
         self
     }
 }
@@ -1211,9 +1220,11 @@ async fn report_provider_error(
             "context_window",
             provider_config,
         ),
+        // An error the provider sent inside its stream, in its own words:
+        // the user is shown it, the log gets its length only.
         ProviderError::Other(message) => {
             Failure::new(FinishError::Internal(message.clone()), "provider_error", provider_config)
-                .cause(&message)
+                .cause_chars(&message)
         }
     })
 }

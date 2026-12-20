@@ -105,8 +105,8 @@ The log level comes from the environment variable `WARP_LOCAL_SERVER_LOG` (defau
 What the log shows:
 
 - At `info`: one `agent_request` line when an agent request arrives (conversation id, model, kinds of input, never their text) and one `agent_finished` line when the reply ends (its reason, the number of characters of text, the names of the tools called).
-- As warnings: `turn_failed` for every reply that ended in an error, with the kind of failure, the provider, and the HTTP status the provider answered or the cause (such as "connection refused"); `unhandled` for requests the server does not know; `rejected` for requests it refused: a wrong or missing token (at most once a minute), a request from a web page, a host name other than a loopback one when no token is set, or an agent request without the protobuf body type.
-- At `debug`, in addition: the start of the body of a provider's error answer, which can quote your conversation, and the model's attempts to repair invalid tool calls.
+- As warnings: `turn_failed` for every reply that ended in an error, with the kind of failure, the provider, and the HTTP status the provider answered, the cause (such as "connection refused"), or, for an error the provider reported in its own words inside a started reply, only the length of its text (`cause_chars=`); `unhandled` for requests the server does not know; `rejected` for requests it refused: a wrong or missing token (at most once a minute), a request from a web page, a host name other than a loopback one when no token is set, or an agent request without the protobuf body type.
+- At `debug`, in addition: the size of the body of a provider's error answer (never its text, which can quote your conversation), and the model's attempts to repair invalid tool calls.
 
 The model's output, your prompts, files and command output are never logged, at any level, and neither are keys or the token.
 
@@ -318,7 +318,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
    - A message starting with an HTTP status such as `403 Forbidden` or `404 Not Found`, followed by the provider's own words: the provider refused this request, for example because the key may not use this model or the model id is wrong. Check the model ids (step 2).
    - A context-window-exceeded message: the conversation is larger than the model's window. Start a new conversation, or correct `context_window` if the model's real window is larger.
 
-   In every failure case the journal has a `turn_failed` line naming the kind of failure, the provider, and its HTTP status or the cause: `journalctl --user -u warp-local-server -n 100`. The provider's error text itself is logged only at `debug`, because it can quote your conversation.
+   In every failure case the journal has a `turn_failed` line naming the kind of failure, the provider, and its HTTP status or the cause: `journalctl --user -u warp-local-server -n 100`. The provider's own error text is not logged at any level, because it can quote your conversation; the reply area shows it.
 
 7. **Run one command.** Ask: `Run "echo hello from the agent" in the shell.` Success: the terminal shows the proposed command. Press `Return` to run it (or `ctrl+c` to reject it). After it runs, the agent comments on the output, and the log shows an `agent_request` with `tool_call_result`.
 
@@ -326,7 +326,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 9. **Create a Drive object and see it come back.** Open the Warp Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/warp-local-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart warp-local-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
 
-10. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; with `WARP_LOCAL_SERVER_LOG=debug` set (see above) it shows when the model produced tool calls the server had to send back for repair, and the provider's error answers.
+10. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; with `WARP_LOCAL_SERVER_LOG=debug` set (see above) it shows when the model produced tool calls the server had to send back for repair, and the status and size of the provider's error answers.
 
 Automated checks cover the same ground in the build container, against the installed packages, with a scripted provider standing in for a real one. Three things could not be checked there and are what this run proves: the service starting under your real systemd user session (with its state directory and restrictions), the terminal on your real desktop, and a real provider.
 

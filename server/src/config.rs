@@ -11,6 +11,8 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 120;
 const MIN_IDLE_TIMEOUT_SECS: u64 = 5;
+/// An hour: a longer silence is a provider that has gone, not a slow one.
+const MAX_IDLE_TIMEOUT_SECS: u64 = 3600;
 /// Wire ids the terminal sends when the user has not picked a concrete model.
 const AUTO_MODEL_IDS: [&str; 3] = ["auto", "", "cli-agent-auto"];
 
@@ -50,6 +52,29 @@ pub struct ModelConfig {
     pub context_window: u32,
     /// The model accepts images: attached images are sent to it (default false).
     pub vision: bool,
+    /// The request field for a limit on the answer's length.
+    pub max_tokens_field: MaxTokensField,
+}
+
+/// Where a request puts the longest answer it wants, in tokens: most
+/// OpenAI-compatible servers take `max_tokens`; OpenAI's o-series and gpt-5
+/// models refuse it and take `max_completion_tokens`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaxTokensField {
+    #[default]
+    MaxTokens,
+    MaxCompletionTokens,
+}
+
+impl MaxTokensField {
+    /// The JSON field name.
+    pub fn name(self) -> &'static str {
+        match self {
+            MaxTokensField::MaxTokens => "max_tokens",
+            MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -242,6 +267,8 @@ struct RawModel {
     context_window: Option<u32>,
     #[serde(default)]
     vision: bool,
+    #[serde(default)]
+    max_tokens_field: MaxTokensField,
 }
 
 impl Config {
@@ -379,9 +406,10 @@ impl ProviderConfig {
             }
         }
         let idle_timeout_secs = raw.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS);
-        if idle_timeout_secs < MIN_IDLE_TIMEOUT_SECS {
+        if !(MIN_IDLE_TIMEOUT_SECS..=MAX_IDLE_TIMEOUT_SECS).contains(&idle_timeout_secs) {
             return Err(ConfigError::Invalid(format!(
-                "provider {name:?}: idle_timeout_secs must be at least {MIN_IDLE_TIMEOUT_SECS}"
+                "provider {name:?}: idle_timeout_secs must be at least {MIN_IDLE_TIMEOUT_SECS} \
+                 and at most {MAX_IDLE_TIMEOUT_SECS}"
             )));
         }
         if raw.api_key.is_some() && raw.api_key_env.is_some() {
@@ -412,6 +440,7 @@ impl ProviderConfig {
                 display_name: model.display_name,
                 context_window: model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
                 vision: model.vision,
+                max_tokens_field: model.max_tokens_field,
             });
         }
         Ok(ProviderConfig {

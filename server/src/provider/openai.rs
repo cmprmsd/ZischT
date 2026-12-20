@@ -14,7 +14,7 @@ use super::{
     ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Role,
     ToolCallRequest,
 };
-use crate::config::{ConfigError, ProviderConfig};
+use crate::config::{ConfigError, MaxTokensField, ProviderConfig};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const ERROR_BODY_CHARS: usize = 300;
@@ -112,6 +112,15 @@ impl OpenAiProvider {
     fn idle_error(&self) -> ProviderError {
         idle_error(&self.name, self.idle_timeout)
     }
+
+    /// The field model `model_id` takes for a limit on its answer.
+    fn max_tokens_field(&self, model_id: &str) -> MaxTokensField {
+        self.config
+            .models
+            .iter()
+            .find(|model| model.id == model_id)
+            .map_or_else(MaxTokensField::default, |model| model.max_tokens_field)
+    }
 }
 
 fn idle_error(name: &str, limit: Duration) -> ProviderError {
@@ -119,18 +128,22 @@ fn idle_error(name: &str, limit: Duration) -> ProviderError {
 }
 
 /// The request's JSON body. With `usage`, the stream is asked to end with
-/// the call's token counts (`stream_options.include_usage`).
-fn request_body(request: &ChatRequest, usage: bool) -> Value {
+/// the call's token counts (`stream_options.include_usage`). A limit on the
+/// answer goes in `max_tokens_field`, the field the model takes.
+fn request_body(request: &ChatRequest, usage: bool, max_tokens_field: MaxTokensField) -> Value {
     let mut body = json!({
         "model": request.model,
         "stream": true,
-        "messages": request.messages.iter().map(message_json).collect::<Vec<_>>(),
+        "messages": merge_user_turns(&request.messages)
+            .iter()
+            .map(message_json)
+            .collect::<Vec<_>>(),
     });
     if usage {
         body["stream_options"] = json!({"include_usage": true});
     }
     if let Some(max_tokens) = request.max_tokens {
-        body["max_tokens"] = json!(max_tokens);
+        body[max_tokens_field.name()] = json!(max_tokens);
     }
     if !request.tools.is_empty() {
         body["tools"] = request
@@ -149,6 +162,28 @@ fn request_body(request: &ChatRequest, usage: bool) -> Value {
             .collect();
     }
     body
+}
+
+/// `messages` with every run of adjacent user messages made one: their
+/// texts joined by a blank line, their images in order. Chat templates of
+/// some local models (Mistral-Instruct, Gemma, Llama-2-chat on vLLM,
+/// llama.cpp or TGI) reject two user messages in a row, which the history
+/// holds after a closed CLI sub-task's transcript or after a summary.
+/// Done here, as the request is serialised, because the turn keeps one
+/// entry per history user message (`Turn::user_sources`) until then.
+fn merge_user_turns(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut merged: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    for message in messages {
+        match merged.last_mut() {
+            Some(last) if last.role == Role::User && message.role == Role::User => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&message.content);
+                last.images.extend(message.images.iter().cloned());
+            }
+            _ => merged.push(message.clone()),
+        }
+    }
+    merged
 }
 
 fn message_json(message: &ChatMessage) -> Value {
@@ -246,7 +281,7 @@ impl OpenAiProvider {
             .client
             .post(format!("{}/chat/completions", self.base_url))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request_body(request, usage).to_string());
+            .body(request_body(request, usage, self.max_tokens_field(&request.model)).to_string());
         if let Some(key) = key {
             http = http.bearer_auth(key);
         }

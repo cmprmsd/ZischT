@@ -1187,10 +1187,46 @@ async fn a_failed_turn_logs_one_warning_with_its_cause() {
     );
     assert!(lines.iter().all(|line| !line.contains("secret")), "{lines:#?}");
 
+    // A provider's own error text may echo the conversation: its length only.
     let lines = failure_log(ProviderError::Other("environment variable K is not set".to_owned())).await;
     assert!(
-        warn_lines(&lines)[0].contains(" reason=internal_error kind=provider_error provider=local cause=\"environment variable K is not set\""),
+        warn_lines(&lines)[0].contains(" reason=internal_error kind=provider_error provider=local cause_chars=33"),
         "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("environment variable")), "{lines:#?}");
+}
+
+#[tokio::test]
+async fn an_in_stream_provider_error_is_not_logged_at_any_level() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // A provider that answers 200 and then reports an error quoting the
+    // user's words.
+    let echo = "Content rejected: \"ECHO-MARK-55 my private words\"";
+    let (app, _) = scripted(vec![Ok(vec![
+        Ok(ProviderEvent::TextDelta("Partial".to_owned())),
+        Err(ProviderError::Other(echo.to_owned())),
+    ])]);
+    let events = post_agent(
+        &app,
+        request_with(vec![user_query("ECHO-MARK-55 my private words")], vec![], ""),
+    )
+    .await;
+    // The user is still told what the provider said, in-band.
+    assert_eq!(internal_error(&events), echo);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("ECHO-MARK"), "{text}");
+    let warnings: Vec<&str> = text.lines().filter(|line| line.contains(" WARN ")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(
+        warnings[0].contains(&format!("kind=provider_error provider=local cause_chars={}", echo.chars().count())),
+        "{}",
+        warnings[0]
     );
 }
 
