@@ -4,6 +4,9 @@
 Commands:
   poll                         forced GetUpdatedCloudObjects; one line per object
   create-notebook TITLE TEXT   CreateNotebook in the personal drive; prints the uid
+  update-notebook UID TEXT     replace a notebook's text (title kept) with UpdateNotebook,
+                               sending the revision the server holds now (GetCloudObject);
+                               prints whether it was accepted or rejected
   listen SECONDS               open the live-update websocket (graphql-transport-ws),
                                subscribe like the terminal and print every message
 
@@ -107,6 +110,26 @@ def cmd_create_notebook(args, token):
         return 1
     print(f"created {describe('Notebook', output['notebook'])}")
     return 0
+
+
+def cmd_update_notebook(args, token):
+    variables = {"input": {"uid": args.uid}, "requestContext": REQUEST_CONTEXT}
+    answer = graphql(args.server, token, "GetCloudObject", variables)
+    output = answer["data"]["cloudObject"] or {}
+    notebook = output.get("object") or {}
+    if notebook.get("__typename") != "Notebook":
+        print(f"update-notebook: no notebook {args.uid}: {output.get('__typename')} {notebook.get('__typename')}")
+        return 1
+    revision = notebook["metadata"]["revisionTs"]
+    variables = {
+        "input": {"data": args.text, "revisionTs": revision, "title": notebook.get("title"), "uid": args.uid},
+        "requestContext": REQUEST_CONTEXT,
+    }
+    answer = graphql(args.server, token, "UpdateNotebook", variables)
+    update = answer["data"]["updateNotebook"].get("update") or {}
+    kind = update.get("__typename")
+    print(f"update-notebook: {kind} from revision={revision} to revision={update.get('revisionTs')}")
+    return 0 if kind == "ObjectUpdateSuccess" else 1
 
 
 class WebSocket:
@@ -285,11 +308,15 @@ def main(argv):
     create = commands.add_parser("create-notebook")
     create.add_argument("title")
     create.add_argument("text")
+    update = commands.add_parser("update-notebook")
+    update.add_argument("uid")
+    update.add_argument("text")
     listen = commands.add_parser("listen")
     listen.add_argument("seconds", type=float)
     args = parser.parse_args(argv)
     token = read_token(args.token_file)
-    handler = {"poll": cmd_poll, "create-notebook": cmd_create_notebook, "listen": cmd_listen}[args.command]
+    handler = {"poll": cmd_poll, "create-notebook": cmd_create_notebook,
+               "update-notebook": cmd_update_notebook, "listen": cmd_listen}[args.command]
     return handler(args, token)
 
 
