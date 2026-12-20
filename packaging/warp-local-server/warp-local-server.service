@@ -12,8 +12,16 @@ RestartSec=2
 # Exit status 2 is a configuration error: restarting cannot fix it.
 RestartPreventExitStatus=2
 NoNewPrivileges=yes
-# The server writes no files; the configuration under the home directory must
-# stay readable, so ProtectHome is deliberately not set.
+# Shutdown takes at most about 5 s (websockets get their Close, then open
+# requests drain); stop it hard after 10.
+TimeoutStopSec=10
+# The only file the server writes is the Warp Drive database,
+# $STATE_DIRECTORY/drive.sqlite, here ~/.local/state/warp-local-server/.
+# ProtectSystem=strict makes every other path read-only, the home directory
+# included; the state directory is exempt. The configuration under the home
+# directory must stay readable, so ProtectHome is deliberately not set.
+StateDirectory=warp-local-server
+StateDirectoryMode=0700
 ProtectSystem=strict
 PrivateTmp=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

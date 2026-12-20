@@ -13,6 +13,9 @@ default_model = "melious/model-one"
 # Warp Drive objects live in one SQLite file. Default: $STATE_DIRECTORY/drive.sqlite,
 # else $XDG_STATE_HOME/warp-local-server/drive.sqlite,
 # else ~/.local/state/warp-local-server/drive.sqlite.
+# Under the systemd unit that is ~/.local/state/warp-local-server/drive.sqlite, and
+# the unit lets the server write nowhere else: a database set here must live in
+# that directory unless you add a ReadWritePaths= line to the unit (see docs/server.md).
 # [drive]
 # database = "/home/me/.local/state/warp-local-server/drive.sqlite"
 

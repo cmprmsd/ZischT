@@ -207,8 +207,16 @@ directly.
   - revision checks, so two terminals editing the same object get Warp's
     normal conflict handling instead of silent overwrites.
 
-  Objects are stored in one SQLite file next to the config. Everything is
-  owned by the single placebo user. The reference for expected behaviour
+  Objects are stored in one SQLite file in a state directory of its own,
+  not next to the config: the service unit keeps the config directory
+  read-only. The file is `[drive] database` if set, else
+  `$STATE_DIRECTORY/drive.sqlite` (the unit's `StateDirectory=`), else
+  `$XDG_STATE_HOME/warp-local-server/drive.sqlite`, else
+  `~/.local/state/warp-local-server/drive.sqlite`. The catch-up answer
+  reports an object deleted only if the store holds a tombstone for it; a
+  uid the server has never seen is left alone, so a terminal that was used
+  with another server, or whose server database was replaced, keeps its
+  objects. Everything is owned by the single placebo user. The reference for expected behaviour
   is the client code (`app/src/server/server_api/object.rs`,
   `app/src/server/sync_queue.rs`) and upstream's test double
   (`app/src/server/cloud_objects/fake_object_client.rs`).

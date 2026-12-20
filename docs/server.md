@@ -22,6 +22,8 @@ The server package installs these files:
 | `/usr/share/doc/warp-local-server/config.example.toml` | Example configuration. |
 | `/usr/share/doc/warp-local-server/system.md` | The built-in system prompt, for copying and editing. |
 
+The server itself writes one file, the Warp Drive database (see "Warp Drive"), by default `~/.local/state/warp-local-server/drive.sqlite`.
+
 ## Configure the server
 
 Create the configuration directory and copy the example:
@@ -82,7 +84,7 @@ The unit reads this file as literal `NAME=value` lines: no `export`, and quotes 
 warp-local-server --check-config
 ```
 
-For a good config it prints a line like `config ok: 1 providers, 2 models, default melious/model-one` and exits 0. On a mistake it prints what is wrong (an unknown setting, a default model that is not listed, a missing `base_url`) and exits 2. This command checks the file only: it does not read the env file, does not look at the key and does not contact the provider. The key is read when a request is made, so a missing key shows up in the first real run below.
+For a good config it prints a line like `config ok: 1 providers, 2 models, default melious/model-one`, then `drive database: <path>`, and exits 0. The path is the one a server started from your shell would use; under the service it is the same unless `XDG_STATE_HOME` differs between your shell and your systemd user session. On a mistake it prints what is wrong (an unknown setting, a default model that is not listed, a missing `base_url`) and exits 2. This command checks the file only: it does not read the env file, does not look at the key and does not contact the provider. The key is read when a request is made, so a missing key shows up in the first real run below.
 
 ## Start the server
 
@@ -162,9 +164,96 @@ prompts_dir = "/home/you/.config/warp-local-server/prompts"
 
 Restart the service once after adding `prompts_dir`. After that, the file is read again on every request, so edits apply to the next message without a restart. If the file is missing or unreadable, the built-in prompt is used (an unreadable file is logged as a warning). The server appends an "Environment" section (working directory, shell, git state, project rules) after your text.
 
+## Warp Drive
+
+The server stores your Warp Drive: notebooks, workflows, folders, and the objects Warp keeps there for rules, agent profiles, MCP servers, prompts, environment variables and synced settings. The terminal's own Drive panel works as usual against it.
+
+### Where the database is
+
+Everything is in one SQLite file. Under the service it is `~/.local/state/warp-local-server/drive.sqlite` (the unit's state directory, created readable by you only); the database file itself is created with mode 0600. While the server runs, SQLite keeps two companion files beside it, `drive.sqlite-wal` and `drive.sqlite-shm`. `warp-local-server --check-config` prints the path in use.
+
+The service may write only to that state directory: every other path, your home directory included, is read-only for it. To keep the database somewhere else:
+
+1. Stop the service: `systemctl --user stop warp-local-server`.
+2. Move `drive.sqlite` to the new directory, together with `drive.sqlite-wal` and `drive.sqlite-shm` if they exist. Keep the directory readable by you only (`chmod 700`).
+3. Name the file in `config.toml`:
+
+   ```toml
+   [drive]
+   database = "/home/you/drive/drive.sqlite"
+   ```
+
+4. Let the service write there: run `systemctl --user edit warp-local-server` and add
+
+   ```ini
+   [Service]
+   ReadWritePaths=/home/you/drive
+   ```
+
+5. Start it again: `systemctl --user start warp-local-server`, and check the journal for `cannot open the drive database`.
+
+If the server cannot open the database it exits at start with status 2 and names the path in the log.
+
+### Backup
+
+While the server runs, take a consistent copy with the `sqlite3` tool (package `sqlite`):
+
+```sh
+( umask 077; sqlite3 ~/.local/state/warp-local-server/drive.sqlite ".backup $HOME/drive-backup.sqlite" )
+```
+
+While the service is stopped, copying `drive.sqlite` together with its `drive.sqlite-wal` (if present) is enough. A backup holds your Drive content in plain text, environment-variable objects included, so keep it readable by you only. To restore, stop the service, put the copy in place of `drive.sqlite`, delete any `drive.sqlite-wal` and `drive.sqlite-shm` beside it, and start the service. Restoring has not been tested with terminals that saw newer changes than the backup holds; restart the terminals afterwards; an object a terminal changed after the backup was taken may then show the "could not be saved" conflict described below.
+
+The database is not encrypted at rest. Deleted objects leave a small record (their id and kind) in it, and the trash is never emptied automatically.
+
+### Several terminals
+
+Every terminal that uses the same server sees the same Drive. Changes appear in the other terminals live, normally within a second: a terminal keeps a websocket connection open to the server, and the server pushes every change through it. Besides that, a terminal asks for everything that changed when it starts, when it reconnects, and every 10 to 12 minutes.
+
+All terminals are the same user to the server: there are no accounts. Two people who use one server see each other's Drive and can change or delete each other's objects.
+
+Sharing and teams are not available. The terminal does not offer the share dialog; anything that would involve another person is answered with "Not available on this server."
+
+A terminal that was used with another server keeps the objects it has cached from there, but only locally: they are not uploaded to this server, and this server does not delete them either. The same holds after the database was replaced or lost. To bring such an object over, recreate it (for example copy its text into a new notebook).
+
+### Notebooks being edited
+
+When a notebook is open for editing in one terminal, its text changes are not pushed to the other terminals until that terminal stops editing it (it leaves editing mode, closes the pane, or trashes the notebook). Then the others get the current text at once. The reason: a pushed change replaces the text of a notebook that is open in a terminal, and typing that terminal had not saved yet (it saves about every 2 seconds) would be lost without notice. Other terminals still see the notebook's latest saved text when they next ask for changes (see above).
+
+A new notebook shows up in the other terminals at once, but under the part of its title that was typed when it was first saved (often a single letter), and with that first content, until the creating terminal stops editing it.
+
+If two terminals do edit the same notebook, the later save is refused: its pane shows "This notebook could not be saved because changes were made while you were editing. Please copy your work and refresh." with Copy All and Refresh buttons, and stops taking input. Neither text is lost: the server keeps the earlier save, and the pane still shows the refused text to copy.
+
+The protection has limits. Edit a notebook in one terminal at a time to stay clear of them.
+
+- After the server restarts, or once no terminal is connected at all, notebooks that terminals were still editing count as not being edited. Two terminals editing the same one are then unprotected until one of them closes and reopens it.
+- A notebook can stay marked as being edited after its terminal is gone: when the terminal was killed or crashed while editing it, or when a new notebook's pane was closed before its first save had been answered. Its changes then reach the other terminals only when they next ask for changes (within 10 to 12 minutes) or after every terminal has disconnected, not live.
+- Some cases end the protection too early, so that a pushed change can replace an editor's text and drop up to the last 2 seconds of typing: a terminal that only views the notebook while it is trashed, moved or listed as changed, and later closes its pane; a "stop editing" request the terminal had to send twice because the first answer was lost; and closing the pane of a copy of an agent's plan document.
+
+### Connection
+
+The server sends a keep-alive message every 25 seconds over each terminal's websocket and closes a connection that has not answered for 75 seconds; the terminal then reconnects. When the server restarts, it closes every connection cleanly first; the terminals reconnect within about half a minute and then catch up. Changes made in that gap reach them then. Each terminal's own log has one "websocket connection failed ... trying again ... Connection refused" line per restart, which is expected. At most 32 terminals can hold a connection at once; more are refused (logged as `drive_ws refused: too many connections`), and those terminals get changes only when they ask for them.
+
+### On a network
+
+Drive content travels like agent traffic: plain HTTP and an unencrypted websocket. With a LAN address (see "Using the server from another machine") anyone on the path can read your notebooks, workflows and environment-variable objects. Use the SSH tunnel or a VPN described there, or put TLS in front of the server yourself, on any network you do not fully trust. The terminal sends the token on the websocket too.
+
+### Logs
+
+Drive requests are answered without a log line at the default level. The log shows websocket connections closing (`drive_ws closed ...`), refused connections (`drive_ws refused ...`), a wrong token on the websocket (`drive_ws rejected ...`, at most once a minute) and storage errors (`drive_failed op=<name>`). Object content is never logged, at any level.
+
+### Capturing Drive traffic for debugging
+
+Setting the environment variable `WARP_LOCAL_SERVER_CAPTURE_DIR` to a directory makes the server append every GraphQL request's variables and answer to `graphql.jsonl` in that directory: your Drive content in plain text (no request headers, so not the token). The directory is created readable by you only and the file with mode 0600; the server logs a warning at start while the option is on. Neither the package nor the unit sets it, and the unit's restrictions would not let the server write there anyway; run the server by hand for it, and delete the file afterwards:
+
+```sh
+systemctl --user stop warp-local-server
+WARP_LOCAL_SERVER_CAPTURE_DIR="$HOME/drive-capture" warp-local-server
+```
+
 ## Privacy
 
-The server makes no outbound connection except to the `base_url` of the providers you configure. It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
+The server makes no outbound connection except to the `base_url` of the providers you configure. The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on). It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
 
 Web pages cannot use the server: a web page in your browser can send requests to `127.0.0.1`, so the server refuses every request a browser marks as coming from a page (one with an `Origin` or `Sec-Fetch-Site` header) and accepts agent requests only with the terminal's protobuf body type. Without a `token`, it also accepts only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, which stops a web page that points its own domain name at your machine (DNS rebinding).
 
@@ -172,7 +261,7 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 ## What is not there yet
 
-- Warp Drive: the terminal still polls two Drive operations (`GetUpdatedCloudObjects` and `GetWorkspacesMetadataForUser`). The server answers them with 404 on purpose. They appear as `unhandled` warnings in the server log and are expected until Drive is implemented.
+- Rules, agent profiles and MCP servers kept in Warp Drive are stored and shared between terminals, but the agent does not use them yet.
 - MCP tools, input and query suggestions, block titles, Claude Code integration and summarising of long histories are not implemented. When a conversation outgrows the model's context window, the reply ends with a context-window-exceeded message; start a new conversation (there is no summarising yet).
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
@@ -187,7 +276,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 3. **Start the service.** Run `systemctl --user enable --now warp-local-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status warp-local-server` and `journalctl --user -u warp-local-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
 
-4. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows a few `unhandled` warnings for the two Drive operations named above; those are expected. (Other requests the terminal makes at start are answered without a log line at the default level.)
+4. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
 
 5. **Open an agent conversation and pick the model.** Press `ctrl+shift+Return`. In the agent input type `/model`. Success: the picker lists the models from your config. Choose one.
 
@@ -204,6 +293,10 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 8. **Make one file edit.** In an empty scratch directory, ask: `Create a file hello.txt containing one line of greeting text.` Success: the terminal shows the proposed edit as a diff. Press `Return` to accept it. Check with `cat hello.txt`.
 
-9. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; with `WARP_LOCAL_SERVER_LOG=debug` set (see above) it shows when the model produced tool calls the server had to send back for repair, and the provider's error answers.
+9. **Create a Drive object and see it come back.** Open the Warp Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/warp-local-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart warp-local-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
+
+10. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; with `WARP_LOCAL_SERVER_LOG=debug` set (see above) it shows when the model produced tool calls the server had to send back for repair, and the provider's error answers.
+
+Automated checks cover the same ground in the build container, against the installed packages, with a scripted provider standing in for a real one. Three things could not be checked there and are what this run proves: the service starting under your real systemd user session (with its state directory and restrictions), the terminal on your real desktop, and a real provider.
 
 If all of this works, the setup is complete.
