@@ -156,11 +156,7 @@ Counted on the packages built from the 16-patch series (terminal `zischt-0.2026.
    - literals that Task 4 kept with a reason: telemetry event names, log messages, protected company/cloud statements, the accepted leftovers ("Enable Warp Credit Fallback", the two Privacy lines, the About origin line, "(based on Warp)" in `--help`)
 
    `zischt-server`: 11 lines, all protocol or GraphQL names.
-7. **Unexpected (interface text that escaped): 2.** Both are non-Rust resources outside `rebrand.py`'s scope (it covers Rust literals, clap doc comments and skill descriptions):
-   - `app/assets/bundled/bootstrap/legacy_remote_subshell_bootstrap_block_output.txt` ("In remote subshells, Warp runs commands in the background ..."), shown in the legacy remote-subshell success block;
-   - `app/resources/tab_configs/new_tab_config_template.toml` (comments "# Warp Tab Config", "Stored in ~/.warp/tab_configs/", "Ask Oz ..."), written into a new tab config file.
-
-   Not fixed in Task 5 (it changes no behaviour or text). Each needs a rule for a non-Rust file, or a hand patch, in a follow-up.
+7. **Interface text that escaped: 1** (corrected in the final review). `app/resources/tab_configs/new_tab_config_template.toml` (comments "# Warp Tab Config", "Stored in ~/.warp/tab_configs/", "Ask Oz ...") is written into a new tab config file; `default_worktree.toml` beside it names `~/.warp/` paths the same way. Both are now covered by `[[file]]` line rules in `rebrand.py` (final fix wave). `app/assets/bundled/bootstrap/legacy_remote_subshell_bootstrap_block_output.txt` ("In remote subshells, Warp runs commands ...") is embedded with the bundled assets but referenced by no code: class "accepted: unreferenced upstream file", never shown.
 8. **Suites on the installed binaries** (`ZISCHT_BIN=/usr/bin/zischt`, `ZISCHT_SERVER_BIN=/usr/bin/zischt-server`): all pass. `e2e-openai` core edit wait picker down; `e2e-drive` create restart trash live reconnect conflict, and create restart relaunch; `e2e-extras all` (15 phases); `e2e-agent` scripted. Idle netcheck: 0 hostnames, 0 off-machine connections. `e2e-real.sh mock` ran its container part on the packaged files (`/opt/zischt` and `/usr/bin/zischt-server` laid out as its `/target`) with a dummy key:
    - `ask` with `real-ask`: PASS;
    - `shell` with `core` and with `real-layout`: FAIL, as in Task 1 (those scripts do not answer the scenario);

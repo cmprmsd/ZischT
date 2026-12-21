@@ -1,6 +1,6 @@
 # ZischT: setup and first run
 
-ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), without login or any connection to Warp's services, and is not affiliated with Warp. It comes in two packages: the terminal `zischt` and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
+ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), with login removed and no Warp service configured; it connects only to the server you name (documentation links still open Warp's pages in your browser when clicked). It is not affiliated with Warp. It comes in two packages: the terminal `zischt` and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
 
 ## Install
 
@@ -21,11 +21,11 @@ The server package installs these files:
 | `/usr/lib/systemd/user/zischt-server.service` | The systemd user unit. |
 | `/usr/share/doc/zischt-server/config.example.toml` | Example configuration. |
 | `/usr/share/doc/zischt-server/system.md` | The built-in system prompt, for copying and editing. |
-| `/usr/share/licenses/zischt-server/` | `LICENSE` (AGPL-3.0), `NOTICE`, and `THIRD_PARTY_LICENSES.txt` (the crates compiled into the server). |
+| `/usr/share/licenses/zischt-server/` | `LICENSE` (AGPL-3.0), `NOTICE`, and `THIRD_PARTY_LICENSES.txt` (the crates compiled into the server; it omits the private protocol crate `warp_multi_agent_api`, which `NOTICE` covers). |
 
 The server itself writes one file, the Drive database (see "Drive"), by default `~/.local/state/zischt-server/drive.sqlite`.
 
-The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
+The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-AGPL-Warp` (upstream's file, unchanged), `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
 
 ### Coming from a warp-local build
 

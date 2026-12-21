@@ -1,6 +1,6 @@
 # ZischT
 
-ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal, with login and every connection to Warp's services removed. Its companion server, `zischt-server`, speaks the terminal's protocol and runs the agent on any OpenAI-compatible model provider you configure.
+ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal, with login removed and no Warp service configured; it connects only to the server you name. (Documentation links still open Warp's pages in your browser when you click them, and the command-line `login`/`logout` subcommands remain; they need Warp's cloud and do not work in this build.) Its companion server, `zischt-server`, speaks the terminal's protocol and runs the agent on any OpenAI-compatible model provider you configure.
 
 ZischT is not affiliated with, endorsed by or supported by Warp / Denver Technologies, Inc. "Warp" is their trademark and is used here only to state what this software is derived from. See [NOTICE](NOTICE) for the origin and the list of changes.
 
@@ -35,17 +35,19 @@ sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst \
 The complete corresponding source of both packages is this repository:
 
 - the server: `server/`;
-- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/`, applied in order with `git am`;
+- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/` (17 patches), applied in order with `git am`;
 - the packaging and build scripts: `packaging/`, `scripts/`, `docker/`; the logo sources and generators: `branding/`.
 
 The terminal package also carries its patches and the upstream commit id in `/usr/share/doc/zischt/patches/` (`upstream-commit`), so the source matching an installed binary can be rebuilt from Warp's public repository.
 
-Where to get this repository: not published yet; a build made from this checkout has its source in this checkout. When the repository is published, its address goes on this line. That address is also the source offer that section 13 of the AGPL requires for users who interact with `zischt-server` or the terminal over a network.
+Where to get this repository: not published yet; a build made from this checkout has its source in this checkout. When the repository is published, its address goes on this line, and that address will be the place where the source is offered. Section 13 of the AGPL applies to anyone who runs a modified `zischt-server` (or terminal) for users who interact with it over a network: offering those users the corresponding source is that operator's duty.
 
 ## Licence
 
-This repository is licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only); the text is in [LICENSE](LICENSE). This covers our changes to the terminal (the patches), the server, the scripts, the guide and the logo.
+This repository is licensed under the GNU Affero General Public License, version 3 only (AGPL-3.0-only); the text is in [LICENSE](LICENSE). This covers our changes to the terminal (the patches), the server, the scripts, the guide and the logo, except the font data in the font patch (SIL OFL 1.1 / Apache-2.0, see NOTICE).
+
+ZischT changes, zischt-server, scripts and logo: Copyright (C) 2026 the ZischT authors.
 
 - The terminal is a modified version of Warp, Copyright (C) 2020-2026 Denver Technologies, Inc., licensed under the AGPL v3; Warp's UI framework crates `warpui` and `warpui_core` are licensed under the MIT licence (upstream's `LICENSE-MIT`).
 - The logo (`branding/`) is original work for ZischT, licensed under AGPL-3.0-only like the rest of this repository.
-- Third-party components and fonts keep their own licences; [NOTICE](NOTICE) lists them, including the bundled Roboto fonts, which ZischT modifies (one glyph) and which keep the licence notices they came with (SIL Open Font License 1.1 from upstream, Apache License 2.0 in the font files' own metadata).
+- Third-party components and fonts keep their own licences; [NOTICE](NOTICE) lists them, including the bundled Roboto fonts, which ZischT modifies (one glyph; the files' version string says so) and which keep the licence notices they came with (SIL Open Font License 1.1 from upstream, Apache License 2.0 in the font files' own metadata).

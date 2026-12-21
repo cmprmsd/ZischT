@@ -5,7 +5,7 @@ so that the companion server (`server/`) can implement the Drive store. Individu
 mutations (create/update/trash/...) are covered by the sibling notes; here they appear only
 where the sync machinery depends on their answers.
 
-Source tree: `/home/user/Tmp/warp-local/upstream`, HEAD `3aed4eb` (patch 0008) **plus
+Source tree: `upstream/` in the repository, HEAD `3aed4eb` (patch 0008) **plus
 uncommitted edits in 12 files** (`git status --short`; of the files quoted below only
 `app/src/workspaces/user_workspaces/mod.rs`, `app/src/features.rs` and
 `crates/warp_features/src/lib.rs` are among them). All paths are relative to `upstream/`
@@ -220,8 +220,8 @@ versions. Client side it additionally (a) accepts metadata with an *equal* times
 
 ### 2.2 Query text (byte-length verified against the capture; see 1.2)
 
-Full text: `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/drive-sync/out/GetUpdatedCloudObjects.graphql`
-(8291 bytes; generator `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/drive-sync/gen_drive_sync.py`;
+Full text: `<scratch>/drive-sync/out/GetUpdatedCloudObjects.graphql` (`<scratch>`: a temporary working directory of the research session, not kept)
+(8291 bytes; generator `<scratch>/drive-sync/gen_drive_sync.py`;
 the scratchpad is not durable, the structure below is sufficient to regenerate it).
 Structure, with the repeated fragments named once:
 

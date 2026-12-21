@@ -1,6 +1,6 @@
 # plan2 GraphQL / gating / helper-endpoint notes
 
-Source tree: `/home/user/Tmp/warp-local/upstream` (paths below are relative to it unless absolute). Line numbers are for the patched tree (HEAD = patch 0006, `8b1fe03`).
+Source tree: `upstream/` in the repository (paths below are relative to it unless absolute). Line numbers are for the patched tree (HEAD = patch 0006, `8b1fe03`).
 Build under discussion: features `release_bundle,gui,nld_classifier_v2,skip_login` (packaging/warp-local/PKGBUILD:68) plus `default` features of app/Cargo.toml:511-726.
 
 Conventions: **RECONSTRUCTED** = derived from the cynic structs + schema, not captured from the wire. **UNKNOWN** = could not be established from source on disk.
@@ -22,7 +22,7 @@ Answer to an UNKNOWN raised in section D: the local placeholder user **does** pa
 
 ## 0. How the query texts were validated (read this first)
 
-The cynic crate source is **not on disk** (no cargo registry / vendor dir anywhere outside `target/`; Cargo.lock pins `cynic 3.13.0`, Cargo.lock:3995). I reconstructed the query text from memory of cynic 3's printer (2-space indent, `__typename` first inside every `InlineFragments` selection, fields in struct order, snake_case -> camelCase, operation name = root struct name, variables in struct order) and then **checked the reconstruction against the recorded request sizes** in `/home/user/Tmp/warp-local/build/pkg-stub/requests.jsonl` (logstub records `body_bytes`):
+The cynic crate source is **not on disk** (no cargo registry / vendor dir anywhere outside `target/`; Cargo.lock pins `cynic 3.13.0`, Cargo.lock:3995). I reconstructed the query text from memory of cynic 3's printer (2-space indent, `__typename` first inside every `InlineFragments` selection, fields in struct order, snake_case -> camelCase, operation name = root struct name, variables in struct order) and then **checked the reconstruction against the recorded request sizes** in `build/pkg-stub/requests.jsonl` (logstub records `body_bytes`):
 
 | op | observed body_bytes | len(json(query)) + len(opName) | residual |
 |---|---|---|---|
@@ -36,7 +36,7 @@ The cynic crate source is **not on disk** (no cargo registry / vendor dir anywhe
 The residual (JSON wrapper + `requestContext` variables, identical for every op) is the same 220 bytes for all six, so the reconstructed texts are byte-length-exact relative to each other, including the long `UserFacingError` fragment and the argument/variable syntax. What this does **not** prove: the exact trailing whitespace (I assumed cynic's `}\n\n` ending) and the order of same-length siblings. Neither matters to a server that parses GraphQL or dispatches on `?op=` / `operationName`.
 Predicted sizes for ops not yet seen, same machine: `GetFeatureModelChoices` = **5389** bytes, `GetAICreditAvailability` = **1793** bytes. If the stub ever logs these with a different size the reconstruction below is wrong for that op.
 
-Script used: `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/q/gen.py`; raw texts in `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/q/out/<Op>.graphql`.
+Script used: `<scratch>/q/gen.py` (`<scratch>`: a temporary working directory of the research session, not kept); raw texts in `<scratch>/q/out/<Op>.graphql`.
 
 **Practical advice for the server:** dispatch on the `op` URL query parameter (crates/graphql/src/client.rs:124-129) or the body's `operationName`; do not try to execute the query text. Return canned JSON per op.
 
@@ -588,7 +588,7 @@ query GetRequestLimitInfo($requestContext: RequestContext!) {
 
 ### B.4 The six startup operations
 
-Common failure plumbing: non-200 -> `GraphQLError::HttpError { status, body }` (client.rs:206-210) -> `anyhow` error; display `received non-OK response code 404 Not Found`. `report_error!` logs at ERROR when the error `is_actionable()` (4xx other than 408/429 is; 5xx/408/429 are WARN - client.rs:62-76, crates/warp_errors/src/lib.rs:56-68); nothing is sent anywhere (no crash reporting). **None of the six retries on a timer, shows a toast, or gates AI.** Observed log lines are from `/home/user/Tmp/warp-local/build/pkg-stub/warp.log`.
+Common failure plumbing: non-200 -> `GraphQLError::HttpError { status, body }` (client.rs:206-210) -> `anyhow` error; display `received non-OK response code 404 Not Found`. `report_error!` logs at ERROR when the error `is_actionable()` (4xx other than 408/429 is; 5xx/408/429 are WARN - client.rs:62-76, crates/warp_errors/src/lib.rs:56-68); nothing is sent anywhere (no crash reporting). **None of the six retries on a timer, shows a toast, or gates AI.** Observed log lines are from `build/pkg-stub/warp.log`.
 
 #### GetConversationUsage (x2 at start)
 - Call site: `UsageHistoryModel::fetch_next_page` (app/src/settings_view/billing_and_usage/usage_history_model.rs:91-139), `get_conversation_usage_history(Some(30), Some(limit), last_updated_end_timestamp)`, `PAGE_SIZE = 20`. Fired from the constructors of **both** billing pages ("On page init", app/src/settings_view/billing_and_usage_page.rs:339-344 and billing_and_usage_page_v2.rs:397-401), which are built at startup even though the section is hidden -> the 2 requests. Variables: `{"requestContext":{...},"days":30,"limit":20,"lastUpdatedEndTimestamp":null}`.
@@ -953,7 +953,7 @@ query GetAICreditAvailability($requestContext: RequestContext!) {
 
 1. **Introspection / persisted queries / APQ / batching / GET**: none. The only HTTP GraphQL path is `build_graphql_request` (crates/graphql/src/client.rs:109-151): `client.post(&graphql_endpoint).json(&operation)` - one operation per POST, full query text every time, no `extensions`. `grep -rn "IntrospectionQuery\|__schema\|persistedQuery\|sha256Hash\|extensions"` over crates/graphql/src, crates/warp_server_client/src, app/src/server (non-test) returns nothing.
 2. **Websocket subscriptions**: exactly one, `get_warp_drive_updates` (crates/graphql/src/api/subscriptions/{mod.rs,get_warp_drive_updates.rs}; graphql-ws protocol via `graphql-ws-client`, crates/graphql/Cargo.toml:30). Drive only; nothing AI-related uses a subscription.
-3. **Body key names**: `query`, `variables`, `operationName`. cynic source is not on disk, so the `Operation` struct could not be read; evidence instead: (a) repo tests index the posted body with `body["query"]` and match `"variables": {...}` (app/src/server/server_api/ai_tests.rs:168-181, 332-346); (b) logstub extracted `operationName` from every captured body (`/home/user/Tmp/warp-local/tools/logstub/logstub.py:27`, values in requests.jsonl); (c) the 220-byte residual in section 0 equals `{"query":,"variables":,"operationName":""}` (42 bytes) + a 178-byte `requestContext` object, consistent with that key order. Headers: `Authorization: Bearer <token>` (client.rs:133-135), `Content-Type: application/json` (reqwest `.json`), plus any `authenticated_graphql.headers` / ambient headers (crates/warp_server_client/src/base_client.rs:458-497; none expected for a local interactive session) and `X-Warp-Team-Uid`-style header only for team-scoped sends (graphql_helpers.rs:60-76).
+3. **Body key names**: `query`, `variables`, `operationName`. cynic source is not on disk, so the `Operation` struct could not be read; evidence instead: (a) repo tests index the posted body with `body["query"]` and match `"variables": {...}` (app/src/server/server_api/ai_tests.rs:168-181, 332-346); (b) logstub extracted `operationName` from every captured body (`tools/logstub/logstub.py:27`, values in requests.jsonl); (c) the 220-byte residual in section 0 equals `{"query":,"variables":,"operationName":""}` (42 bytes) + a 178-byte `requestContext` object, consistent with that key order. Headers: `Authorization: Bearer <token>` (client.rs:133-135), `Content-Type: application/json` (reqwest `.json`), plus any `authenticated_graphql.headers` / ambient headers (crates/warp_server_client/src/base_client.rs:458-497; none expected for a local interactive session) and `X-Warp-Team-Uid`-style header only for team-scoped sends (graphql_helpers.rs:60-76).
 4. **Response handling differences** (client.rs:154-216 + crates/warp_server_client/src/graphql_helpers.rs:106-196):
    | server answer | client result | logging / effect |
    |---|---|---|
@@ -975,7 +975,7 @@ query GetAICreditAvailability($requestContext: RequestContext!) {
 
 ## B5. Other GraphQL operations on AI interaction
 
-All paths are relative to `/home/user/Tmp/warp-local/upstream`. Line numbers are from the
+All paths are relative to `upstream/` in the repository. Line numbers are from the
 **working tree as it is on disk now**, which is *not* the committed `HEAD` (see B5.0).
 Nothing was built or run; every statement is from reading source. Items I could not
 establish are marked **UNKNOWN** with an experiment.
@@ -1637,7 +1637,7 @@ Skipped parts of `on_user_fetched` (`auth_manager.rs:441-613`) that matter for A
 
 ## D. Helper endpoints
 
-All paths are relative to `/home/user/Tmp/warp-local/upstream`. Source reading only; nothing was built or run.
+All paths are relative to `upstream/` in the repository. Source reading only; nothing was built or run.
 "This build" = `packaging/warp-local/PKGBUILD:68` `_features='release_bundle,gui,nld_classifier_v2,skip_login'` on top of the default cargo feature list, binary `warp-oss` (`app/src/bin/oss.rs`).
 
 Contents: D.0 shared facts, D.1 `/ai/generate_input_suggestions`, D.2 `/ai/generate_am_query_suggestions`, D.3 endpoint inventory, D.4 `/ai/generate_block_title` and `/ai/predict_am_queries` detail, D.5 UNKNOWNs, D.6 surprises.

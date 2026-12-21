@@ -2,9 +2,9 @@
 
 Read-only source research. Nothing was built or run.
 
-- Client: `/home/user/Tmp/warp-local/upstream` (branch `patched-terminal`, pin `4fe8cfc` + 6 patches). Paths below are relative to it unless absolute.
-- Protos: `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/proto/apis/multi_agent/v1/` (checkout `c70916a`, the same rev the client pins in `Cargo.toml:358`). Cited as `request.proto:N` etc.
-- Two third-party crates were not on disk; I downloaded the exact locked versions from crates.io (checksums match `Cargo.lock`) into `/tmp/claude-1000/-home-user-Tmp-warp-local/8503c786-9256-483a-b583-324ae920180d/scratchpad/crates-src/` to read them: `aha-reqwest-eventsource 0.1.0` and `eventsource-stream 0.2.3`.
+- Client: `upstream/` in the repository (branch `patched-terminal`, pin `4fe8cfc` + 6 patches). Paths below are relative to it unless absolute.
+- Protos: `<scratch>/proto/apis/multi_agent/v1/` (`<scratch>`: a temporary working directory of the research session, not kept) (checkout `c70916a`, the same rev the client pins in `Cargo.toml:358`). Cited as `request.proto:N` etc.
+- Two third-party crates were not on disk; I downloaded the exact locked versions from crates.io (checksums match `Cargo.lock`) into `<scratch>/crates-src/` to read them: `aha-reqwest-eventsource 0.1.0` and `eventsource-stream 0.2.3`.
 - Sections 7-10 come from a second pass whose longer working notes are in `docs/research/graphql-notes.md`.
 
 "UNKNOWN" marks things the source does not settle; each says how to find out.

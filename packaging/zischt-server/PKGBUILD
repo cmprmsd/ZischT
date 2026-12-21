@@ -62,7 +62,7 @@ package() {
     # The built-in prompt, for copying into a prompts_dir and editing.
     install -Dm644 prompts/system.md "${pkgdir}/usr/share/doc/${pkgname}/system.md"
 
-    # The AGPL text and the notice, staged next to the sources by
+    # The plain GNU AGPL v3 text and the notice, staged next to the sources by
     # scripts/make-server-package.sh, and the licences of the crates compiled
     # into the binary (cargo-about, offline: prepare() fetched everything).
     local lic="${pkgdir}/usr/share/licenses/${pkgname}"

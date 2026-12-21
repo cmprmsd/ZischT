@@ -1,6 +1,6 @@
 # Drive store: object operations over GraphQL
 
-Source tree: `/home/user/Tmp/warp-local/upstream` (paths below are relative to it unless absolute).
+Source tree: `upstream/` in the repository (paths below are relative to it unless absolute).
 State read: HEAD `3aed4eb` (patch 0008) plus uncommitted working-tree edits in 12 files, none of
 them in the files cited here. Method and conventions follow `docs/research/graphql-notes.md`
 sections 0 and C. **RECONSTRUCTED** = derived from the cynic structs and schema, not captured
@@ -58,7 +58,7 @@ CO = `crates/cloud_objects/src/cloud_object/mod.rs`.
 9. **A different operation follows every successful poll**: `GetCloudEnvironmentsQuery`
    (UM:1075-1078, 1121-1140). Failure only logs a warning. See 1.20.
 10. The first poll of a fresh profile was captured by the stub
-    (`/home/user/Tmp/warp-local/build/pkg-stub/requests.jsonl`, 4 attempts at 12:36:43/46/50/59,
+    (`build/pkg-stub/requests.jsonl`, 4 attempts at 12:36:43/46/50/59,
     `body_bytes` 9026). The reconstructed query below predicts exactly 9026 bytes with
     `forceRefresh:true` and four empty lists, so the shared fragments in section 2 are
     byte-length-exact.

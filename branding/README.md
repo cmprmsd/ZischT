@@ -73,8 +73,10 @@ U+E500 (glyph `warpLogo`) and prints that character in front of the
 agent's "working" status text and the loading shimmers. `patch_font_glyph.py`
 replaces the outline of that one glyph with the ZT glyph (the two polygons
 of `glyph.svg`), keeps its advance width and left bearing, and renames it
-`zischtLogo`. Only the `head`, `loca`, `glyf` and `post` tables change;
-every other glyph is untouched.
+`zischtLogo`. It also appends "; modified for ZischT: glyph U+E500
+replaced" to each file's version string (name ID 5, every platform record;
+once, a second run does not repeat it). Only the `head`, `loca`, `glyf`,
+`post` and `name` tables change; every other glyph is untouched.
 
 It needs fontTools (Debian/Ubuntu package `python3-fonttools`). From the
 repository root, with the upstream originals in a directory `IN` (for
@@ -86,7 +88,7 @@ python3 branding/patch_font_glyph.py OUT IN/Roboto-Regular.ttf IN/Roboto-Medium.
 ```
 
 and copy `OUT/*.ttf` over `upstream/app/assets/bundled/fonts/roboto/` (patch
-0015, "Use the ZischT glyph in the UI font"). The script keeps the
+0016, "Use the ZischT glyph in the UI font"). The script keeps the
 `head` table's modification time, so a second run gives the same bytes.
 
 The fonts are Roboto. Upstream distributes them with the SIL Open Font
@@ -94,9 +96,10 @@ License 1.1 (`LICENSE.txt` next to them in the checkout); the name tables of
 the five Roboto 2.137 files name the Apache License 2.0 ("Copyright 2011
 Google Inc.", "Roboto is a trademark of Google"), and RobotoFlex-Semibold
 names the OFL 1.1. Both licences permit modified versions. The patched files
-are passed on on the same terms upstream passes them on, with every notice
-in them and the `LICENSE.txt` beside them unchanged; `NOTICE` in the
-repository root records the modification. No Reserved Font Name is declared,
+are passed on on the same terms upstream passes them on, with their
+copyright and licence notices and the `LICENSE.txt` beside them unchanged;
+the version string inside each file and `NOTICE` in the repository root
+record the modification. No Reserved Font Name is declared,
 so the files keep their names.
 
 The logo files here are original work for ZischT, licensed under
