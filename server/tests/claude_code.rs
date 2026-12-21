@@ -136,7 +136,21 @@ impl Drop for Fixture {
 
 // ---- The server ----
 
+/// The live-session setting the tests run with:
+/// `ZISCHT_TEST_SESSION_IDLE_SECS` (unset: 600, the default), so the whole
+/// set runs in both modes.
+fn session_idle_secs() -> u64 {
+    std::env::var("ZISCHT_TEST_SESSION_IDLE_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(600)
+}
+
 fn config(command: &str, helpers: &str) -> Config {
+    config_with(command, helpers, session_idle_secs())
+}
+
+fn config_with(command: &str, helpers: &str, session_idle_secs: u64) -> Config {
     let text = format!(
         r#"
 default_model = "cc/sonnet"
@@ -146,6 +160,7 @@ name = "cc"
 kind = "claude-code"
 command = "{command}"
 idle_timeout_secs = 20
+session_idle_secs = {session_idle_secs}
 [[providers.models]]
 id = "sonnet"
 vision = true
@@ -555,4 +570,64 @@ async fn nothing_of_the_conversation_reaches_the_log_at_debug() {
         "{log}"
     );
     assert!(log.contains("mcp_bridge method=initialize protocol=2025-11-25 client=claude-code"), "{log}");
+}
+
+// ---- Live sessions ----
+
+#[tokio::test]
+async fn a_live_session_takes_the_next_round_and_nothing_of_it_reaches_the_log() {
+    let fixture = Fixture::new(json!({"rounds": [
+        [{"text": "ANSWER-MARK checking"},
+         {"tool": "run_shell_command", "input": {"command": "echo RESULT-MARK"}, "id": "toolu_live"},
+         {"stop": "tool_use"},
+         {"call_tool": "run_shell_command", "input": {"command": "echo RESULT-MARK"}, "id": "toolu_live"},
+         {"await_results": true}],
+        [{"text": "ANSWER-MARK it printed it"}, {"stop": "end_turn"}, {"result": "ANSWER-MARK it printed it"}]
+    ]}));
+    log();
+    let config = config_with(&fixture.command(), "[helpers]\nenabled = false\n", 600);
+    let providers = Providers::from_config(&config);
+    let app = serve(config, providers);
+    let first = post_agent(&app, request(vec![query("USER-MARK what does echo print?")], vec![], "cc/sonnet", &TOOLS)).await;
+    let calls = tool_calls(&first);
+    assert_eq!(calls.len(), 1, "{first:?}");
+    assert_eq!(calls[0].tool_call_id, "toolu_live");
+    let pid = fixture.captured()["pid"].as_u64().unwrap();
+
+    let second = post_agent(
+        &app,
+        request(vec![shell_result("toolu_live", "RESULT-MARK out")], vec![first_round("toolu_live")], "cc/sonnet", &TOOLS),
+    )
+    .await;
+    assert_eq!(streamed_text(&second), "ANSWER-MARK it printed it");
+    let captured = fixture.captured();
+    // The same process got the result over the bridge, and no transcript.
+    assert_eq!(captured["pid"].as_u64(), Some(pid));
+    assert_eq!(captured["stdin"].as_array().unwrap().len(), 1);
+    let results = captured["tool_results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["id"], "toolu_live");
+    assert!(results[0]["text"].as_str().unwrap().contains("RESULT-MARK out"), "{results:?}");
+
+    let log = log_text();
+    for mark in MARKS {
+        assert!(!log.contains(mark), "{mark} in the log:\n{log}");
+    }
+    assert!(
+        log.lines().any(|line| line.contains("claude_call provider=cc model=sonnet")
+            && line.contains("outcome=tool_calls")
+            && line.contains("session=new miss=none")),
+        "{log}"
+    );
+    assert!(
+        log.lines().any(|line| line.contains("claude_call provider=cc model=sonnet")
+            && line.contains("outcome=answer")
+            && line.contains("session=reused miss=-")
+            && line.contains("cache_read_tokens=")),
+        "{log}"
+    );
+    assert!(
+        !log.lines().any(|line| line.contains(" INFO ") && line.contains("toolu_live")),
+        "a tool-use id at info:\n{log}"
+    );
 }

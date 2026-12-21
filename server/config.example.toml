@@ -154,6 +154,15 @@ vision = true
 #     that long ends the call.
 # idle_timeout_secs = 120
 #
+#   session_idle_secs (default 600, 0 to 86400): how long the `claude`
+#     process of a conversation is kept waiting for its next call (the
+#     tool results, or your next prompt), so they go to the same process
+#     and the prompt cache covers the conversation. Longer than that, for
+#     example while an approval card waits, it is ended and the next call
+#     replays the conversation into a new one. 0: no live sessions, one
+#     process per model call.
+# session_idle_secs = 600
+#
 #   Models: id is what `claude --model` takes (an alias such as sonnet, opus,
 #   haiku, or a full model name). Claude Code's own system prompt takes part
 #   of the window, so set context_window below the model's real one.

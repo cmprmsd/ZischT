@@ -5,15 +5,15 @@ use crate::config::{MaxTokensField, ModelConfig, ProviderKind};
 use crate::provider::{ChatMessage, ImagePart, Role, ToolCallRequest, ToolSpec};
 
 /// The stand-in for `claude`.
-fn fake() -> PathBuf {
+pub(super) fn fake() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fakeclaude/fakeclaude.py")
 }
 
 /// A scratch directory removed when dropped.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new() -> Scratch {
+    pub(super) fn new() -> Scratch {
         let bytes: [u8; 8] = rand::random();
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let path = std::env::temp_dir().join(format!("zischt-cc-test-{name}"));
@@ -71,7 +71,7 @@ impl Fixture {
     }
 }
 
-fn provider_for(command: &str, env: &[&str], max_processes: usize) -> ClaudeCodeProvider {
+pub(super) fn provider_for(command: &str, env: &[&str], max_processes: usize) -> ClaudeCodeProvider {
     let config = ProviderConfig {
         name: "cc".into(),
         kind: ProviderKind::ClaudeCode,
@@ -99,11 +99,23 @@ fn provider_for(command: &str, env: &[&str], max_processes: usize) -> ClaudeCode
         env: env.iter().map(|s| s.to_string()).collect(),
         max_processes,
         config_dir: None,
+        session_idle: test_session_idle(),
     };
     ClaudeCodeProvider::new(&config, Arc::new(Bridge::new()))
 }
 
-fn tools() -> Vec<ToolSpec> {
+/// The live-session setting of the stage 1 tests: `ZISCHT_TEST_SESSION_IDLE_SECS`
+/// (unset: 600, the default), so the whole set runs in both modes.
+pub(crate) fn test_session_idle() -> Duration {
+    Duration::from_secs(
+        std::env::var("ZISCHT_TEST_SESSION_IDLE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(600),
+    )
+}
+
+pub(super) fn tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "run_shell_command".into(),
@@ -130,26 +142,26 @@ fn request(model: &str, tools: Vec<ToolSpec>) -> ChatRequest {
     }
 }
 
-async fn collect(provider: &ClaudeCodeProvider, request: ChatRequest) -> Result<Vec<Item>, ProviderError> {
+pub(super) async fn collect(provider: &ClaudeCodeProvider, request: ChatRequest) -> Result<Vec<Item>, ProviderError> {
     let stream = provider.stream(request).await?;
     Ok(tokio::time::timeout(Duration::from_secs(30), stream.collect::<Vec<_>>())
         .await
         .expect("the stream ends"))
 }
 
-fn without_usage(items: Vec<Item>) -> Vec<Item> {
+pub(super) fn without_usage(items: Vec<Item>) -> Vec<Item> {
     items
         .into_iter()
         .filter(|item| !matches!(item, Ok(ProviderEvent::Usage { .. })))
         .collect()
 }
 
-fn text(text: &str) -> Item {
+pub(super) fn text(text: &str) -> Item {
     Ok(ProviderEvent::TextDelta(text.into()))
 }
 
 /// Whether process `pid` still runs (a zombie counts as gone).
-fn alive(pid: u64) -> bool {
+pub(super) fn alive(pid: u64) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => {
             let state = stat.rsplit(')').next().unwrap_or("").trim_start().chars().next();
@@ -159,7 +171,7 @@ fn alive(pid: u64) -> bool {
     }
 }
 
-async fn gone_within(pid: u64, limit: Duration) -> bool {
+pub(super) async fn gone_within(pid: u64, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     while Instant::now() < until {
         if !alive(pid) {
@@ -211,10 +223,11 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
         vec![
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "DISABLE_AUTOUPDATER",
             "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "HOME", "LANG",
-            "MCP_TOOL_TIMEOUT", "PATH",
+            "MAX_MCP_OUTPUT_TOKENS", "MCP_TOOL_TIMEOUT", "PATH",
         ]
     );
     assert_eq!(env["MCP_TOOL_TIMEOUT"], "86400000");
+    assert_eq!(env["MAX_MCP_OUTPUT_TOKENS"], "1000000");
     assert_eq!(env["DISABLE_TELEMETRY"], "1");
     assert_eq!(env["ENABLE_TOOL_SEARCH"], "false");
     let with_dir = child_env(&[], Some(Path::new("/s/claude")), server);
@@ -289,7 +302,7 @@ async fn a_text_answer_streams_with_usage_from_a_private_directory_that_is_remov
     assert!(removed_within(&dir, Duration::from_secs(2)).await, "the private directory is removed");
 }
 
-async fn removed_within(path: &Path, limit: Duration) -> bool {
+pub(super) async fn removed_within(path: &Path, limit: Duration) -> bool {
     let until = Instant::now() + limit;
     while path.exists() && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -449,7 +462,7 @@ async fn the_environment_is_exactly_the_allowlist_listed_names_and_fixed_values(
         vec![
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING",
             "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_SCRIPT", "HOME", "LANG",
-            "MCP_TOOL_TIMEOUT", "PATH", "ZISCHT_CC_TEST_LISTED",
+            "MAX_MCP_OUTPUT_TOKENS", "MCP_TOOL_TIMEOUT", "PATH", "ZISCHT_CC_TEST_LISTED",
         ]
     );
     // The private directories went to the source's RUNTIME_DIRECTORY.
@@ -476,7 +489,9 @@ async fn the_working_directory_is_one_per_provider_and_stays_empty() {
     assert_eq!(cwd.parent(), Some(runtime.0.as_path()));
     assert_eq!(cwd, work_dir(&runtime.0, "cc").unwrap());
     assert_eq!(std::fs::metadata(&cwd).unwrap().permissions().mode() & 0o777, 0o700);
-    // After the calls only the working directory is left, empty.
+    // After the calls (and their live sessions, which end with the
+    // provider) only the working directory is left, empty.
+    drop(provider);
     for (_, dir) in &seen {
         assert!(removed_within(Path::new(dir), Duration::from_secs(4)).await);
     }

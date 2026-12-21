@@ -58,7 +58,9 @@ class Bridge(http.server.BaseHTTPRequestHandler):
             Bridge.calls.append(("start", body["params"]["name"], time.monotonic()))
             time.sleep(0.3)
             Bridge.calls.append(("end", body["params"]["name"], time.monotonic()))
-            return self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}})
+            text = "result of %s" % body["params"]["name"]
+            return self.answer(200, {"jsonrpc": "2.0", "id": body["id"],
+                                     "result": {"content": [{"type": "text", "text": text}], "isError": False}})
         self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": "nope"}})
 
 
@@ -157,6 +159,38 @@ class FakeClaudeTest(unittest.TestCase):
         self.assertEqual(lines[-1]["result"], "first")
         _, lines, _ = self.run_fake(BASE, script, stdin)
         self.assertEqual(lines[-1]["result"], "second")
+
+    def test_a_session_waits_for_results_then_takes_the_next_user_message(self):
+        script = {"turns": [
+            {"rounds": [[{"tool": "grep", "id": "t1"}, {"stop": "tool_use"}, {"call_tool": "grep", "id": "t1"},
+                         {"await_results": True}],
+                        [{"text": "found"}, {"stop": "end_turn"}, {"result": "found"}]]},
+            {"rounds": [[{"text": "again"}, {"stop": "end_turn"}, {"result": "second turn"}]]},
+        ]}
+        second = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "more"}]}}) + "\n"
+        code, lines, captured = self.run_fake(self.bridge_args(), script, USER + second)
+        self.assertEqual(code, 0)
+        users = [l for l in lines if l["type"] == "user"]
+        self.assertEqual(users[0]["message"]["content"][0]["tool_use_id"], "t1")
+        self.assertEqual(users[0]["message"]["content"][0]["content"][0]["text"], "result of grep")
+        self.assertEqual([l["result"] for l in lines if l["type"] == "result"], ["found", "second turn"])
+        starts = [l["event"]["message"]["usage"] for l in lines
+                  if l["type"] == "stream_event" and l["event"]["type"] == "message_start"]
+        self.assertEqual(starts[0]["cache_read_input_tokens"], 0)
+        self.assertGreater(starts[1]["cache_read_input_tokens"], 0)
+        self.assertEqual([m["message"]["content"][0]["text"] for m in captured["stdin"]], ["hi", "more"])
+        self.assertEqual(captured["tool_results"], [{"id": "t1", "text": "result of grep", "is_error": False}])
+        # Nothing sent: nothing to wait for.
+        code, _, _ = self.run_fake(BASE, [{"await_results": True}, {"result": "x"}])
+        self.assertEqual(code, 0)
+
+    def test_a_replayed_transcript_starts_at_the_turn_of_its_last_user_heading(self):
+        script = {"turns": [{"rounds": [[{"result": "t0"}]]}, {"rounds": [[{"result": "t1r0"}], [{"result": "t1r1"}]]}]}
+        transcript = ("Preface\n\n## User\n\nhi\n\n## Assistant\n\nok\n\n## User\n\nmore"
+                      "\n\n## Tool result (grep, call c)\n\n```\nx\n```")
+        stdin = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": transcript}]}}) + "\n"
+        _, lines, _ = self.run_fake(BASE, script, stdin)
+        self.assertEqual(lines[-1]["result"], "t1r1")
 
     def test_not_logged_in_prints_the_observed_lines_and_exits_1(self):
         code, lines, _ = self.run_fake(BASE, [{"not_logged_in": True}])

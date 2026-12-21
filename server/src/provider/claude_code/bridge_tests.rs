@@ -240,15 +240,11 @@ async fn a_tool_call_is_handed_over_and_held_until_the_session_ends() {
     });
     let call = tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await.unwrap().unwrap();
     assert_eq!(
-        call,
-        BridgeCall {
-            name: "run_shell_command".into(),
-            arguments: json!({"command": "ls"}),
-            rpc_id: json!(7),
-            tool_use_id: Some("toolu_9".into()),
-        }
+        (call.name.as_str(), &call.arguments, &call.rpc_id, call.tool_use_id.as_deref()),
+        ("run_shell_command", &json!({"command": "ls"}), &json!(7), Some("toolu_9"))
     );
-    // Held: no answer while the session lives.
+    // Dropped without an answer: still held while the session lives.
+    drop(call);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!answer.is_finished());
     let port = session.port();
@@ -452,4 +448,67 @@ async fn tools_list_shows_aliases_and_the_session_maps_them() {
     let (_, body) = rpc(&session, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
     assert_eq!(body["result"]["tools"][0]["name"], alias.as_str());
     assert_eq!(session.aliases(), &[(alias, "files.read".to_owned())]);
+}
+
+/// Sends a `tools/call` for `toolu_<n>` and gives the task reading its answer.
+fn call_in_background(session: &Session, n: u32) -> tokio::task::JoinHandle<Result<Value, ()>> {
+    let request = client()
+        .post(session.url())
+        .bearer_auth(secret(session))
+        .json_body(&json!({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {
+            "name": "run_shell_command", "arguments": {"command": "ls"},
+            "_meta": {"claudecode/toolUseId": format!("toolu_{n}")}}}))
+        .send();
+    tokio::spawn(async move {
+        let response = request.await.map_err(|_| ())?;
+        let bytes = response.bytes().await.map_err(|_| ())?;
+        serde_json::from_slice(&bytes).map_err(|_| ())
+    })
+}
+
+#[tokio::test]
+async fn an_answered_call_gets_its_result_and_a_refused_one_an_error() {
+    let bridge = Bridge::new();
+    let mut session = bridge.session(&tools()).await.unwrap();
+    let first = call_in_background(&session, 1);
+    let call = tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await.unwrap().unwrap();
+    assert!(call.answer("total 0\n".to_owned()));
+    let body = tokio::time::timeout(Duration::from_secs(5), first).await.unwrap().unwrap().unwrap();
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["result"], json!({"content": [{"type": "text", "text": "total 0\n"}], "isError": false}));
+
+    let second = call_in_background(&session, 2);
+    let call = tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await.unwrap().unwrap();
+    call.refuse("not a pending tool call");
+    let body = tokio::time::timeout(Duration::from_secs(5), second).await.unwrap().unwrap().unwrap();
+    assert_eq!((body["id"].clone(), body["error"]["code"].clone()), (json!(2), json!(-32602)));
+    assert!(body.get("result").is_none());
+
+    // Answered calls no longer count as held: many more fit.
+    for n in 3..(3 + 70) {
+        let task = call_in_background(&session, n);
+        let call = tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await.unwrap().unwrap();
+        assert!(call.answer(String::new()));
+        let body = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
+        assert!(body.get("result").is_some(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_result_reaches_only_the_session_whose_call_it_answers() {
+    let bridge = Bridge::new();
+    let mut one = bridge.session(&tools()).await.unwrap();
+    let mut two = bridge.session(&tools()).await.unwrap();
+    let from_one = call_in_background(&one, 1);
+    let from_two = call_in_background(&two, 1);
+    let call_one = tokio::time::timeout(Duration::from_secs(5), one.calls.recv()).await.unwrap().unwrap();
+    let call_two = tokio::time::timeout(Duration::from_secs(5), two.calls.recv()).await.unwrap().unwrap();
+    assert!(call_two.answer("for two".to_owned()));
+    let body = tokio::time::timeout(Duration::from_secs(5), from_two).await.unwrap().unwrap().unwrap();
+    assert_eq!(body["result"]["content"][0]["text"], "for two");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!from_one.is_finished(), "session one's call was answered by session two's result");
+    drop(call_one);
+    drop(one);
+    assert!(tokio::time::timeout(Duration::from_secs(5), from_one).await.unwrap().unwrap().is_err());
 }

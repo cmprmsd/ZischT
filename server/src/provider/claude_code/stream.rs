@@ -521,6 +521,17 @@ impl Parser {
     pub fn usage(&self) -> Option<ProviderEvent> {
         self.usage.event()
     }
+
+    /// The cache counts of the usage so far: tokens read from the prompt
+    /// cache, tokens written to it.
+    pub fn cache_tokens(&self) -> (Option<u64>, Option<u64>) {
+        (self.usage.cache_read, self.usage.cache_creation)
+    }
+
+    /// The id of the model message read last ("" before the first).
+    pub fn message_id(&self) -> &str {
+        &self.current_message
+    }
 }
 
 /// The error of a `result` line with `is_error`. Its text is the CLI's or

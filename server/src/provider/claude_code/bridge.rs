@@ -3,8 +3,8 @@
 //! listener, never the main one. Each model call registers a session with
 //! a random path id and a random bearer secret; the session lists the
 //! call's tools and receives the model's `tools/call`s, which it holds
-//! open (the terminal runs the tools, not this server) until the session
-//! ends.
+//! open (the terminal runs the tools, not this server) until the provider
+//! answers one (a live session got its result) or the session ends.
 //!
 //! Observed client: claude-code 2.1.353. It probes `server/discover`, falls
 //! back to `initialize`, sends `notifications/initialized`, opens a `GET`
@@ -35,7 +35,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 use crate::http::{log_field, token_matches};
@@ -92,17 +92,44 @@ pub fn tool_aliases(names: &[&str]) -> Vec<String> {
         .collect()
 }
 
-/// A `tools/call` the model made through the bridge.
-#[derive(Clone, Debug, PartialEq)]
+/// A `tools/call` the model made through the bridge. Its request is held
+/// until [`BridgeCall::answer`] or [`BridgeCall::refuse`]; dropped without
+/// either, it stays held until its session ends (and then fails).
+#[derive(Debug)]
 pub struct BridgeCall {
     /// The tool name as the bridge listed it (no `mcp__zischt__` prefix):
     /// an alias where the terminal's name is not one the client takes.
     pub name: String,
     pub arguments: Value,
-    /// The JSON-RPC id of the request (stage 2 answers it).
+    /// The JSON-RPC id of the request.
     pub rpc_id: Value,
     /// The model's tool-use id, when the client sends it in `_meta`.
     pub tool_use_id: Option<String>,
+    reply: Option<oneshot::Sender<Reply>>,
+}
+
+/// How a held `tools/call` is answered.
+#[derive(Debug)]
+enum Reply {
+    /// The tool's result text.
+    Result(String),
+    /// A JSON-RPC error.
+    Error(i64, &'static str),
+}
+
+impl BridgeCall {
+    /// Answers the call with the tool's result; false when its request is
+    /// gone (the client closed it).
+    pub fn answer(mut self, text: String) -> bool {
+        self.reply.take().is_some_and(|reply| reply.send(Reply::Result(text)).is_ok())
+    }
+
+    /// Answers the call with a JSON-RPC error.
+    pub fn refuse(mut self, message: &'static str) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Reply::Error(-32602, message));
+        }
+    }
 }
 
 /// One registered session.
@@ -646,15 +673,41 @@ async fn hold_call(sessions: &Sessions, id: &str, found: Found, rpc_id: Value, p
         return rpc_error(StatusCode::OK, rpc_id, -32000, "too many tool calls");
     }
     tracing::debug!("mcp_bridge method=tools/call held");
+    let (reply, mut replied) = oneshot::channel();
     let _ = found.calls.send(BridgeCall {
         name,
         arguments,
-        rpc_id,
+        rpc_id: rpc_id.clone(),
         tool_use_id,
+        reply: Some(reply),
     });
     let mut ended = found.ended;
-    // Err once the session's sender is dropped.
-    while ended.changed().await.is_ok() {}
+    let mut waiting = true;
+    loop {
+        tokio::select! {
+            answer = &mut replied, if waiting => match answer {
+                Ok(answer) => {
+                    if let Some(entry) = sessions.lock().expect("bridge sessions").get_mut(id) {
+                        entry.held = entry.held.saturating_sub(1);
+                    }
+                    return match answer {
+                        Reply::Result(text) => {
+                            tracing::debug!("mcp_bridge method=tools/call answered");
+                            rpc_result(rpc_id, json!({"content": [{"type": "text", "text": text}], "isError": false}))
+                        }
+                        Reply::Error(code, message) => {
+                            tracing::debug!("mcp_bridge method=tools/call refused");
+                            rpc_error(StatusCode::OK, rpc_id, code, message)
+                        }
+                    };
+                }
+                // Dropped unanswered: held until the session ends.
+                Err(_) => waiting = false,
+            },
+            // Err once the session's sender is dropped.
+            changed = ended.changed() => if changed.is_err() { break },
+        }
+    }
     let failing = futures::stream::once(async {
         Err::<Bytes, std::io::Error>(std::io::Error::other("the call ended"))
     });

@@ -2,8 +2,8 @@
 """Stand-in for the `claude` command-line client in zischt-server's tests.
 
 Takes the argv zischt-server gives `claude` and refuses anything else (an
-unknown flag, a prompt on argv, a missing file). Reads the one stream-json
-user message from stdin, performs the MCP handshake against the bridge named
+unknown flag, a prompt on argv, a missing file). Reads stream-json user
+messages from stdin, performs the MCP handshake against the bridge named
 in `--mcp-config` the way claude-code 2.1.353 was seen to (server/discover,
 then initialize, notifications/initialized, a GET for events, tools/list),
 and prints stream-json lines in the shapes recorded in the plan's "Facts",
@@ -13,7 +13,7 @@ Environment (pass the names through the provider's `env`):
   FAKECLAUDE_SCRIPT   JSON file: a list of steps (see STEPS below).
   FAKECLAUDE_RUNS     optional: a JSON line per run is appended here (the
                       message text, the tools listed, argv).
-  FAKECLAUDE_CAPTURE  file this writes what it received to (JSON): argv,
+  FAKECLAUDE_CAPTURE  file ("{pid}" in it: the process id) this writes what it received to (JSON): argv,
                       environment variable names, working directory and its
                       files with their modes (it should hold none), the
                       directory of the files it was given and their modes,
@@ -21,8 +21,20 @@ Environment (pass the names through the provider's `env`):
                       the tools listed, the pids of itself and of a child
                       it started.
 
-The script is a list of steps, or {"rounds": [steps, ...]}: round n plays
-a conversation that holds n tool results.
+The script is a list of steps, {"rounds": [steps, ...]} (one user turn),
+or {"turns": [{"rounds": [...]}, ...]}. Round n of a turn plays the turn
+after n tool results. A process started with a replayed transcript starts
+at the turn of its last "## User" heading and the round of the tool results
+after it.
+
+Sessions, as the real client behaves with stdin left open: an
+{"await_results": true} step waits until every tools/call sent so far was
+answered, prints the observed `user` lines with the tool results, and goes
+on with the round for the new count of results in the same process. When
+the steps run out the stand-in reads stdin again: at its end it exits 0;
+another user message starts the next turn at round 0. Later model messages
+of a process report the earlier ones as cache_read_input_tokens. Every
+stdin message and every tool result received is recorded in the capture.
 
 STEPS, each an object with one of these keys:
   {"text": "..."}                      a text block (partial events + assistant line)
@@ -33,6 +45,7 @@ STEPS, each an object with one of these keys:
                                        the real client, calls go one after another: the
                                        next is sent when the one before is answered
   {"parallel_calls": true}             later call_tool steps each go at once, in a thread
+  {"await_results": true}              see Sessions above
   {"result": "..."}                    a successful result line
   {"error_result": "..."}              a result line with is_error
   {"not_logged_in": true}              the observed not-logged-in lines, then exit 1
@@ -40,13 +53,15 @@ STEPS, each an object with one of these keys:
   {"line": {...}} / {"raw": "..."}     a JSON line / a raw line as given
   {"garbage": N}                       N lines that are not JSON
   {"big_line": BYTES}                  one line of BYTES bytes
+  {"flood": BYTES}                     at least BYTES of short JSON lines nobody asked for
   {"stderr": "..."}                    text on stderr
   {"spawn_child": true}                start `sleep 300` (same process group)
   {"ignore_term": true}                SIGTERM is ignored from here on
   {"trap_term": true}                  on SIGTERM: note "terminated" in the capture, exit 0
   {"sleep": SECONDS}
   {"exit": CODE}                       exit now
-Without an exit step, the script ends with exit 0.
+  {"call_tool": NAME, ..., "meta": false}  a tools/call without _meta (older clients)
+Without an exit step, the steps end by reading stdin (see Sessions).
 """
 import json
 import os
@@ -100,6 +115,7 @@ def write_capture():
     path = os.environ.get("FAKECLAUDE_CAPTURE")
     if not path:
         return
+    path = path.replace("{pid}", str(os.getpid()))
     with capture_lock:
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
@@ -234,16 +250,28 @@ class Mcp:
             raise RuntimeError("tools/list failed")
         return answer["result"]["tools"], log
 
-    def call_tool(self, name, arguments, tool_use_id):
-        params = {"name": name, "arguments": arguments, "_meta": {"claudecode/toolUseId": tool_use_id, "progressToken": self.next_id}}
+    def call_tool(self, name, arguments, tool_use_id, meta=True):
+        params = {"name": name, "arguments": arguments}
+        if meta:
+            params["_meta"] = {"claudecode/toolUseId": tool_use_id, "progressToken": self.next_id}
+        result = None
         try:
             status, _, answer = self.rpc("tools/call", params)
             outcome = ["answered", status]
+            if answer and "result" in answer:
+                content = answer["result"].get("content") or [{}]
+                result = {"id": tool_use_id, "text": content[0].get("text", ""),
+                          "is_error": answer["result"].get("isError", False)}
+            elif answer and "error" in answer:
+                outcome = ["error", answer["error"].get("code")]
         except Exception as error:  # the bridge drops the held call
             outcome = ["dropped", type(error).__name__]
         with capture_lock:
             capture.setdefault("tool_call_outcomes", []).append(outcome)
+            if result is not None:
+                capture.setdefault("tool_results", []).append(result)
         write_capture()
+        return result
 
 
 class Output:
@@ -327,6 +355,9 @@ class Output:
         self.event({"type": "message_stop"})
         self.message = None
         emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})
+        # The next message of this process reads this one from the cache.
+        self.usage = dict(self.usage, cache_read_input_tokens=self.usage["cache_read_input_tokens"]
+                          + self.usage["input_tokens"] + self.usage["cache_creation_input_tokens"])
 
 
 def main():
@@ -358,12 +389,9 @@ def main():
             capture["mcp_config"] = json.load(f)
     write_capture()
 
-    lines = sys.stdin.read().splitlines()
-    messages = [json.loads(line) for line in lines if line.strip()]
-    capture["stdin"] = messages
-    write_capture()
-    if len(messages) != 1 or messages[0].get("type") != "user":
-        fail("stdin must hold exactly one user message", 1)
+    first = read_message()
+    if first is None:
+        fail("stdin must hold a user message", 1)
 
     tools = []
     status = "connected"
@@ -385,40 +413,62 @@ def main():
     emit({"type": "system", "subtype": "status", "status": "requesting"})
 
     script_path = os.environ.get("FAKECLAUDE_SCRIPT")
-    steps = []
+    script = []
     if script_path:
         with open(script_path) as f:
-            steps = json.load(f)
-    # {"rounds": [steps, steps, ...]}: round n answers a conversation holding
-    # n tool results (the last round repeats), so one script plays a whole
-    # agent turn across its fresh processes.
-    text = "".join(block.get("text", "") for block in messages[0]["message"]["content"] if block.get("type") == "text")
-    if isinstance(steps, dict):
-        rounds = steps["rounds"]
-        steps = rounds[min(text.count("\n## Tool result ("), len(rounds) - 1)]
+            script = json.load(f)
+    if isinstance(script, list):
+        turns = [[script]]
+    elif "turns" in script:
+        turns = [turn["rounds"] for turn in script["turns"]]
+    else:
+        turns = [script["rounds"]]
+
+    def steps_for(turn, round_):
+        rounds = turns[min(turn, len(turns) - 1)]
+        return rounds[min(round_, len(rounds) - 1)]
+
+    text = message_text(first)
+    # A replayed transcript: the turn of its last user heading, the round of
+    # the tool results after it.
+    users = text.count("\n## User\n")
+    turn = max(users - 1, 0)
+    round_ = text[text.rfind("\n## User\n"):].count("\n## Tool result (") if users else text.count("\n## Tool result (")
     runs = os.environ.get("FAKECLAUDE_RUNS")
     if runs:
         with open(runs, "a") as f:
             f.write(json.dumps({"round_text_has_tool_result": "## Tool result (" in text,
                                 "text": text, "tools": [t[len(PREFIX):] for t in tools],
-                                "argv": sys.argv[1:]}) + "\n")
+                                "argv": sys.argv[1:], "system": capture.get("append_text", ""),
+                                "pid": os.getpid()}) + "\n")
     out = Output("--include-partial-messages" in flags, model)
     calls = queue.Queue()
-    parallel = False
+    answered = queue.Queue()
+    sent = [0]
+    state = {"parallel": False, "worker": None}
 
     def call_worker():
         while True:
             args = calls.get()
-            mcp.call_tool(*args)
-
-    worker = None
+            answered.put(mcp.call_tool(*args))
 
     def on_term(signum, frame):
         capture["terminated"] = True
         write_capture()
         os._exit(0)
 
-    for step in steps:
+    steps = list(steps_for(turn, round_))
+    while True:
+        if not steps:
+            message = read_message()
+            if message is None:
+                sys.exit(0)
+            turn += 1
+            round_ = 0
+            steps = list(steps_for(turn, round_))
+            emit({"type": "system", "subtype": "status", "status": "requesting"})
+            continue
+        step = steps.pop(0)
         if "text" in step:
             out.text(step["text"])
         elif "thinking" in step:
@@ -433,16 +483,35 @@ def main():
             with capture_lock:
                 capture.setdefault("tool_calls_sent", []).append(step["call_tool"])
             write_capture()
-            args = (step["call_tool"], step.get("input", {}), step.get("id", "toolu_fake"))
-            if parallel:
-                threading.Thread(target=mcp.call_tool, args=args, daemon=True).start()
+            args = (step["call_tool"], step.get("input", {}), step.get("id", "toolu_fake"), step.get("meta", True))
+            sent[0] += 1
+            if state["parallel"]:
+                threading.Thread(target=lambda a=args: answered.put(mcp.call_tool(*a)), daemon=True).start()
             else:
-                if worker is None:
-                    worker = threading.Thread(target=call_worker, daemon=True)
-                    worker.start()
+                if state["worker"] is None:
+                    state["worker"] = threading.Thread(target=call_worker, daemon=True)
+                    state["worker"].start()
                 calls.put(args)
+        elif "await_results" in step:
+            if sent[0] == 0:
+                continue
+            results = []
+            while sent[0] > 0:
+                results.append(answered.get())
+                sent[0] -= 1
+            got = [r for r in results if r is not None]
+            for r in got:
+                emit({"type": "user", "message": {"role": "user", "content": [
+                    {"tool_use_id": r["id"], "type": "tool_result",
+                     "content": [{"type": "text", "text": r["text"]}]}]},
+                    "parent_tool_use_id": None, "session_id": "fake"})
+            if len(got) < len(results):
+                sys.exit(4)  # a call came back without a result: the bridge dropped it
+            emit({"type": "system", "subtype": "status", "status": "requesting"})
+            round_ += len(got)
+            steps = list(steps_for(turn, round_))
         elif "parallel_calls" in step:
-            parallel = True
+            state["parallel"] = True
         elif "ignore_term" in step:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         elif "trap_term" in step:
@@ -479,6 +548,15 @@ def main():
             for i in range(step["garbage"]):
                 sys.stdout.write("garbage line %d {\n" % i)
             sys.stdout.flush()
+        elif "flood" in step:
+            pad = "x" * 1000
+            line = json.dumps({"type": "system", "subtype": "noise", "pad": pad}) + "\n"
+            for _ in range(step["flood"] // len(line) + 1):
+                sys.stdout.write(line)
+            sys.stdout.flush()
+            with capture_lock:
+                capture["flooded"] = step["flood"]
+            write_capture()
         elif "big_line" in step:
             sys.stdout.write("x" * step["big_line"] + "\n")
             sys.stdout.flush()
@@ -495,7 +573,27 @@ def main():
             sys.exit(step["exit"])
         else:
             fail("unknown step %r" % sorted(step.keys()), 1)
-    sys.exit(0)
+
+
+def message_text(message):
+    return "".join(block.get("text", "") for block in message["message"]["content"] if block.get("type") == "text")
+
+
+def read_message():
+    """The next stream-json user message on stdin, recorded; None at its end."""
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return None
+        if not line.strip():
+            continue
+        message = json.loads(line)
+        if message.get("type") != "user":
+            fail("stdin may hold only user messages", 1)
+        with capture_lock:
+            capture.setdefault("stdin", []).append(message)
+        write_capture()
+        return message
 
 
 if __name__ == "__main__":

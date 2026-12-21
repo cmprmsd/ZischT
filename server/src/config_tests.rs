@@ -460,6 +460,7 @@ fn a_claude_code_provider_gets_its_defaults() {
     assert!(provider.env.is_empty());
     assert_eq!(provider.max_processes, 4);
     assert_eq!(provider.config_dir, None);
+    assert_eq!(provider.session_idle, Duration::from_secs(600));
     assert_eq!(provider.idle_timeout, Duration::from_secs(120));
     assert_eq!(provider.base_url, "");
 }
@@ -510,6 +511,7 @@ fn claude_code_settings_are_errors_for_other_kinds() {
         ("env = []", "env"),
         ("max_processes = 2", "max_processes"),
         ("config_dir = \"/tmp/c\"", "config_dir"),
+        ("session_idle_secs = 5", "session_idle_secs"),
     ] {
         let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
         let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
@@ -635,4 +637,15 @@ fn helpers_on_a_claude_code_model_are_named_for_the_warning() {
     let off = format!("{CLAUDE}\n[helpers]\nenabled = false\n");
     assert_eq!(Config::from_toml(&off).unwrap().claude_code_helpers(), None);
     assert_eq!(Config::from_toml(MINIMAL).unwrap().claude_code_helpers(), None);
+}
+
+#[test]
+fn session_idle_secs_is_0_to_86400_and_0_switches_sessions_off() {
+    for (value, secs) in [("0", 0), ("1", 1), ("86400", 86_400)] {
+        let config = Config::from_toml(&claude_with(&format!("session_idle_secs = {value}"))).unwrap();
+        assert_eq!(config.providers[0].session_idle, Duration::from_secs(secs));
+    }
+    let err = Config::from_toml(&claude_with("session_idle_secs = 86401")).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("session_idle_secs must be at most 86400"), "{err}");
+    assert_eq!(Config::from_toml(MINIMAL).unwrap().providers[0].session_idle, Duration::ZERO);
 }

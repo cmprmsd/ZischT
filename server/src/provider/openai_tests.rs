@@ -133,6 +133,7 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
         env: Vec::new(),
         max_processes: 4,
         config_dir: None,
+        session_idle: Duration::ZERO,
     }
 }
 

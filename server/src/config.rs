@@ -21,10 +21,15 @@ const AUTO_MODEL_IDS: [&str; 3] = ["auto", "", "cli-agent-auto"];
 /// The program a `claude-code` provider starts by default.
 const DEFAULT_CLAUDE_COMMAND: &str = "claude";
 const DEFAULT_MAX_PROCESSES: usize = 4;
+/// How long a `claude-code` session may wait for the next call by default.
+const DEFAULT_SESSION_IDLE_SECS: u64 = 600;
+const MAX_SESSION_IDLE_SECS: u64 = 86_400;
 const MAX_MAX_PROCESSES: usize = 32;
 /// Variables the server sets for `claude` itself; `env` must not name them.
-pub const CLAUDE_FIXED_ENV: [(&str, &str); 6] = [
+pub const CLAUDE_FIXED_ENV: [(&str, &str); 7] = [
     ("MCP_TOOL_TIMEOUT", "86400000"),
+    // A long tool result is bounded by the server, not cut by the client.
+    ("MAX_MCP_OUTPUT_TOKENS", "1000000"),
     // The model sees the terminal's tool definitions directly, not through
     // the client's tool search.
     ("ENABLE_TOOL_SEARCH", "false"),
@@ -122,6 +127,10 @@ pub struct ProviderConfig {
     /// `CLAUDE_CONFIG_DIR` (absolute; created 0700). `None`: the client's
     /// default, `~/.claude` of the server's user.
     pub config_dir: Option<PathBuf>,
+    /// `claude-code` only: how long a live session (a `claude` process kept
+    /// for the conversation's next call) may wait; zero: no sessions, one
+    /// process per call.
+    pub session_idle: Duration,
 }
 
 /// Where the Drive store lives.
@@ -249,6 +258,7 @@ impl fmt::Debug for ProviderConfig {
             .field("env", &self.env)
             .field("max_processes", &self.max_processes)
             .field("config_dir", &self.config_dir)
+            .field("session_idle", &self.session_idle)
             .finish()
     }
 }
@@ -298,6 +308,7 @@ struct RawProvider {
     env: Option<Vec<String>>,
     max_processes: Option<usize>,
     config_dir: Option<PathBuf>,
+    session_idle_secs: Option<u64>,
     #[serde(default)]
     models: Vec<RawModel>,
 }
@@ -464,6 +475,7 @@ impl ProviderConfig {
                 ("env", raw.env.is_some()),
                 ("max_processes", raw.max_processes.is_some()),
                 ("config_dir", raw.config_dir.is_some()),
+                ("session_idle_secs", raw.session_idle_secs.is_some()),
             ] {
                 if set {
                     return Err(ConfigError::Invalid(format!(
@@ -508,6 +520,13 @@ impl ProviderConfig {
                 )));
             }
             env.push(var);
+        }
+        let session_idle_secs = raw.session_idle_secs.unwrap_or(DEFAULT_SESSION_IDLE_SECS);
+        if session_idle_secs > MAX_SESSION_IDLE_SECS {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?}: session_idle_secs must be at most {MAX_SESSION_IDLE_SECS} \
+                 (0 switches live sessions off)"
+            )));
         }
         if let Some(dir) = &raw.config_dir {
             if !dir.is_absolute() || dir.parent().is_none() {
@@ -613,6 +632,7 @@ impl ProviderConfig {
             env,
             max_processes,
             config_dir: raw.config_dir,
+            session_idle: if claude { Duration::from_secs(session_idle_secs) } else { Duration::ZERO },
         })
     }
 

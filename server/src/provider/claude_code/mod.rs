@@ -1,26 +1,38 @@
-//! Claude Code as a provider: every model call starts the official `claude`
+//! Claude Code as a provider: model calls run through the official `claude`
 //! command-line client (headless, streaming JSON) with its own tools off
-//! and the request's tools offered through the MCP bridge. Stage 1 is
-//! stateless: one process per call, ended as soon as the model has asked
-//! for tools or has answered; the next call (with the tool results in the
-//! history) starts a fresh one.
+//! and the request's tools offered through the MCP bridge.
+//!
+//! Live sessions (`session_idle_secs` > 0, requests with tools): the
+//! process of a conversation is kept between calls. A call that ends with
+//! tool calls leaves the process waiting on its held `tools/call`s; the
+//! next request, if it is exactly that conversation plus their results
+//! (`session::match_request`), hands each result to the bridge as the
+//! answer of its call, and the model goes on in the same process. After a
+//! final answer the process waits for the next user message on its open
+//! stdin. Between calls a drain task owns the process (`live`). Anything
+//! else is a miss: a fresh process gets the conversation replayed as a
+//! transcript and becomes the session. Without sessions (stage 1) every
+//! call starts a fresh process, ended once the model has asked for tools
+//! or answered.
 //!
 //! What `claude` gets: the argv of [`argv`] (never conversation text, a
 //! prompt or a secret), the environment of [`child_env`] (an allowlist),
 //! the provider's fixed empty working directory (so the client's
 //! per-directory state does not grow per call), the system text and the
-//! mcp-config in a private per-call directory, and the conversation as one
-//! stream-json user message on stdin. It runs in its own process group.
+//! mcp-config in a private per-process directory, and the conversation as
+//! stream-json user messages on stdin. It runs in its own process group.
 //!
-//! Ending: after a final answer it gets a second to exit by itself; any
-//! other end (tool calls, an error, a timeout, a dropped stream) sends
-//! SIGTERM to the group, and SIGKILL a second later if the leader is still
-//! there. The terminal's stream ends first; the reaping goes on in the
-//! call's task, which keeps the process slot, the bridge session and the
-//! per-call directory until the process is gone.
+//! Ending (one routine, [`end_process`]): SIGTERM to the group, and SIGKILL
+//! a second later if the leader is still there; without a session, after
+//! a final answer it first gets a second to exit by itself. The terminal's
+//! stream ends first; the reaping goes on in the owning task, which keeps
+//! the process slot, the bridge session and the private directory until
+//! the process is gone.
 
 pub mod bridge;
+mod live;
 pub mod render;
+pub mod session;
 pub mod stream;
 
 use std::collections::{BTreeMap, HashSet};
@@ -99,6 +111,9 @@ pub struct ClaudeCodeProvider {
     bridge: Arc<Bridge>,
     limits: Limits,
     env_source: EnvSource,
+    /// How long a live session may wait; zero: none (stage 1).
+    session_idle: Duration,
+    kept: Arc<live::Kept>,
 }
 
 impl std::fmt::Debug for ClaudeCodeProvider {
@@ -110,6 +125,7 @@ impl std::fmt::Debug for ClaudeCodeProvider {
             .field("config_dir", &self.config_dir)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_processes", &self.max_processes)
+            .field("session_idle", &self.session_idle)
             .finish_non_exhaustive()
     }
 }
@@ -128,7 +144,20 @@ impl ClaudeCodeProvider {
             bridge,
             limits: Limits::default(),
             env_source: Arc::new(|name: &str| std::env::var_os(name)),
+            session_idle: config.session_idle,
+            kept: Arc::new(live::Kept::new()),
         }
+    }
+
+    /// The same provider keeping live sessions for `idle` (zero: none).
+    pub fn with_session_idle(mut self, idle: Duration) -> Self {
+        self.session_idle = idle;
+        self
+    }
+
+    /// Live sessions now (tests).
+    pub fn live_sessions(&self) -> usize {
+        self.kept.len()
     }
 
     /// The same provider with another limit on silence (tests).
@@ -454,6 +483,12 @@ struct Record {
     started: Instant,
     tool_calls: usize,
     usage: Option<(u32, u32)>,
+    /// Tokens read from and written to the prompt cache.
+    cache: (Option<u64>, Option<u64>),
+    /// `new`, `reused` or `off`.
+    session: &'static str,
+    /// Why no live session was continued.
+    miss: Option<&'static str>,
     outcome: Option<&'static str>,
 }
 
@@ -469,15 +504,20 @@ impl Drop for Record {
             Some((prompt, completion)) => (prompt.to_string(), completion.to_string()),
             None => ("-".to_owned(), "-".to_owned()),
         };
+        let count = |n: Option<u64>| n.map_or_else(|| "-".to_owned(), |n| n.to_string());
+        let (cache_read, cache_creation) = (count(self.cache.0), count(self.cache.1));
         tracing::info!(
             "claude_call provider={} model={} tools={} outcome={} duration_ms={} tool_calls={} \
-             prompt_tokens={prompt} completion_tokens={completion}",
+             prompt_tokens={prompt} completion_tokens={completion} session={} miss={} \
+             cache_read_tokens={cache_read} cache_creation_tokens={cache_creation}",
             log_field(&self.provider),
             log_field(&self.model),
             self.tools,
             self.outcome.unwrap_or("cancelled"),
             self.started.elapsed().as_millis(),
             self.tool_calls,
+            self.session,
+            self.miss.unwrap_or("-"),
         );
     }
 }
@@ -506,31 +546,52 @@ impl Provider for ClaudeCodeProvider {
             started: Instant::now(),
             tool_calls: 0,
             usage: None,
+            cache: (None, None),
+            session: "off",
+            miss: None,
             outcome: None,
         };
-        let permit = match tokio::time::timeout(self.idle_timeout, Arc::clone(&self.slots).acquire_owned()).await {
-            Ok(Ok(permit)) => permit,
-            _ => {
-                record.finish("busy");
-                return Err(ProviderError::Unavailable(format!(
-                    "all {} claude processes of {} stayed busy for {} s",
-                    self.max_processes,
-                    self.name,
-                    self.idle_timeout.as_secs()
-                )));
+        // Requests without tools (helpers, summaries) never use a session.
+        let live = !self.session_idle.is_zero() && !request.tools.is_empty();
+        let mut keep = None;
+        if live {
+            let system = render::system_text(&request.messages);
+            let facts = session::RequestFacts::of(&request.model, &request.messages, &request.tools, &system);
+            match self.kept.find(&facts) {
+                live::Found::Reuse(reuse) => {
+                    let mut forget = live::Forget {
+                        kept: &self.kept,
+                        key: reuse.key,
+                        armed: true,
+                    };
+                    if let Some(proc) = reuse.take().await {
+                        record.session = "reused";
+                        let run = self.continued(proc, &reuse, &facts, &request);
+                        forget.armed = false;
+                        return Ok(self.spawn_drive(run, record, Some(reuse.key)));
+                    }
+                    // It ended in the meantime.
+                    drop(forget);
+                    record.miss = Some(session::Miss::None.word());
+                }
+                live::Found::Miss(kind) => record.miss = Some(kind.word()),
             }
+            record.session = "new";
+            keep = Some(live::Slot::new(&facts));
+        }
+        let Some(permit) = self.permit().await else {
+            record.finish("busy");
+            return Err(ProviderError::Unavailable(format!(
+                "all {} claude processes of {} stayed busy for {} s",
+                self.max_processes,
+                self.name,
+                self.idle_timeout.as_secs()
+            )));
         };
-        match self.start(&request, permit).await {
+        match self.start(&request, permit, live).await {
             Ok(run) => {
-                let (sender, receiver) = mpsc::channel::<Item>(64);
-                // Not aborted with the stream: the task notices the dropped
-                // stream, then ends the process the orderly way.
-                tokio::spawn(run.drive(sender, record));
-                Ok(futures::stream::unfold(receiver, |mut receiver| async move {
-                    let item = receiver.recv().await?;
-                    Some((item, receiver))
-                })
-                .boxed())
+                let key = keep.map(|slot| self.kept.insert(slot));
+                Ok(self.spawn_drive(run, record, key))
             }
             Err(error) => {
                 record.finish(error_kind(&error));
@@ -543,6 +604,87 @@ impl Provider for ClaudeCodeProvider {
 impl ClaudeCodeProvider {
     fn server_error(&self, what: &str, error: std::io::Error) -> ProviderError {
         ProviderError::Server(format!("provider {:?}: {what}: {error}", self.name))
+    }
+
+    /// A process slot: free at once, or freed by ending the least recently
+    /// used live session that no call owns, or waited for up to the idle
+    /// timeout.
+    async fn permit(&self) -> Option<OwnedSemaphorePermit> {
+        let deadline = tokio::time::Instant::now() + self.idle_timeout;
+        loop {
+            if let Ok(permit) = Arc::clone(&self.slots).try_acquire_owned() {
+                return Some(permit);
+            }
+            self.kept.evict_least_recent();
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(250));
+            if let Ok(Ok(permit)) = tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await {
+                return Some(permit);
+            }
+        }
+    }
+
+    /// Starts the task that runs `run` and gives the terminal its stream.
+    fn spawn_drive(&self, run: Run, record: Record, key: Option<u64>) -> ProviderStream {
+        let (sender, receiver) = mpsc::channel::<Item>(64);
+        let keep = key.map(|key| Keep {
+            key,
+            kept: Arc::clone(&self.kept),
+            idle: self.session_idle,
+        });
+        // Not aborted with the stream: the task notices the dropped stream,
+        // then ends the process the orderly way.
+        tokio::spawn(run.drive(sender, record, keep));
+        futures::stream::unfold(receiver, |mut receiver| async move {
+            let item = receiver.recv().await?;
+            Some((item, receiver))
+        })
+        .boxed()
+    }
+
+    /// A live session taken over for `request`: its results put where the
+    /// bridge answers the client from, or its new user message written.
+    fn continued(&self, mut proc: Proc, reuse: &live::Reuse, facts: &session::RequestFacts, request: &ChatRequest) -> Run {
+        let rest = &facts.conversation[reuse.from..];
+        let mut note = reuse.environment.as_deref().map(session::environment_note);
+        match reuse.kind {
+            session::Continue::ToolResults => {
+                // The pending calls in the model's order: the first result
+                // the client reads carries the note.
+                for entry in proc.pending.iter_mut() {
+                    let content = rest
+                        .iter()
+                        .find(|message| message.tool_call_id.as_deref() == Some(entry.id.as_str()))
+                        .map(|message| message.content.clone())
+                        .unwrap_or_default();
+                    entry.result = Some(match note.take() {
+                        Some(note) => content + &note,
+                        None => content,
+                    });
+                }
+                proc.flush();
+            }
+            session::Continue::UserTurn => {
+                let mut message = (*rest[rest.len() - 1]).clone();
+                if let Some(note) = note.take() {
+                    message.content.push_str(&note);
+                }
+                let line = render::user_line(&[message], self.vision.contains(&request.model)) + "\n";
+                if let Some(input) = &proc.input {
+                    let _ = input.send(line);
+                }
+            }
+        }
+        let offered = proc.aliases.clone();
+        Run {
+            proc,
+            parser: Parser::new(&self.name, offered, self.limits),
+            name: self.name.clone(),
+            idle_timeout: self.idle_timeout,
+        }
     }
 
     /// A failed start, naming what was missing: exec and chdir both say
@@ -565,8 +707,9 @@ impl ClaudeCodeProvider {
         self.server_error(&format!("cannot start {}", self.command), error)
     }
 
-    /// Prepares the call's directories, files and bridge session and starts `claude`.
-    async fn start(&self, request: &ChatRequest, permit: OwnedSemaphorePermit) -> Result<Run, ProviderError> {
+    /// Prepares the call's directories, files and bridge session and starts
+    /// `claude`. With `keep_open`, stdin stays open for a live session.
+    async fn start(&self, request: &ChatRequest, permit: OwnedSemaphorePermit, keep_open: bool) -> Result<Run, ProviderError> {
         let lookup = |name: &str| (self.env_source)(name);
         let base = private_base(lookup);
         let cwd = work_dir(&base, &self.name)
@@ -582,12 +725,12 @@ impl ClaudeCodeProvider {
         } else {
             Some(dir.write(SYSTEM_FILE, &system).map_err(|e| self.server_error("cannot write the system text", e))?)
         };
-        let session = if request.tools.is_empty() {
+        let bridge = if request.tools.is_empty() {
             None
         } else {
             Some(self.bridge.session(&request.tools).await?)
         };
-        let mcp_file = match &session {
+        let mcp_file = match &bridge {
             Some(session) => Some(
                 dir.write(MCP_CONFIG_FILE, &session.mcp_config())
                     .map_err(|e| self.server_error("cannot write the MCP configuration", e))?,
@@ -617,10 +760,16 @@ impl ClaudeCodeProvider {
             pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
         };
         let line = render::user_line(&request.messages, self.vision.contains(&request.model)) + "\n";
+        let (input, mut lines_in) = mpsc::unbounded_channel::<String>();
+        let _ = input.send(line);
         let stdin = child.stdin.take().map(|mut stdin| {
             AbortOnDrop(tokio::spawn(async move {
                 // A claude that exits early closes the pipe: nothing to do.
-                let _ = stdin.write_all(line.as_bytes()).await;
+                while let Some(line) = lines_in.recv().await {
+                    if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                        return;
+                    }
+                }
                 let _ = stdin.shutdown().await;
             }))
         });
@@ -639,36 +788,156 @@ impl ClaudeCodeProvider {
             }))
         });
         let stdout = child.stdout.take().ok_or_else(|| ProviderError::Server(format!("provider {:?}: no stdout from claude", self.name)))?;
-        let offered = session.as_ref().map(|s| s.aliases().to_vec()).unwrap_or_default();
+        let aliases = bridge.as_ref().map(|s| s.aliases().to_vec()).unwrap_or_default();
         Ok(Run {
-            group,
-            child,
-            _stdin: stdin,
-            stderr,
-            lines: Lines::new(stdout, self.limits.line_bytes),
-            session,
-            _dir: dir,
-            _permit: permit,
-            parser: Parser::new(&self.name, offered, self.limits),
+            parser: Parser::new(&self.name, aliases.clone(), self.limits),
+            proc: Proc {
+                group,
+                child,
+                // Without a live session stdin is closed after the line.
+                input: keep_open.then_some(input),
+                _stdin: stdin,
+                stderr,
+                lines: Lines::new(stdout, self.limits.line_bytes),
+                bridge,
+                aliases,
+                _dir: dir,
+                _permit: permit,
+                pending: Vec::new(),
+                held: Vec::new(),
+                last_message: String::new(),
+                born: Instant::now(),
+                calls: 0,
+            },
             name: self.name.clone(),
             idle_timeout: self.idle_timeout,
         })
     }
 }
 
-/// One running `claude`. Dropped (after the process is ended, or with the
-/// runtime) it kills what is left of the group, ends the bridge session
-/// (releasing a held call), removes the per-call directory and frees the
-/// process slot, in that order.
-struct Run {
+/// A tool call the model asked for in a live session's last call.
+#[derive(Debug)]
+struct PendingCall {
+    id: String,
+    /// The name the bridge listed for its tool.
+    alias: String,
+    arguments: serde_json::Value,
+    /// Its `tools/call` reached the bridge.
+    arrived: bool,
+    /// The terminal's result, until it is handed to the client.
+    result: Option<String>,
+}
+
+/// One running `claude` and what belongs to it. Dropped (after the process
+/// is ended, or with the runtime) it kills what is left of the group, ends
+/// the bridge session (releasing a held call), removes the per-call
+/// directory and frees the process slot, in that order.
+struct Proc {
     group: Group,
     child: Child,
+    /// Lines for stdin; `None`: stdin is closed after the first.
+    input: Option<mpsc::UnboundedSender<String>>,
     _stdin: Option<AbortOnDrop<()>>,
     stderr: Option<AbortOnDrop<usize>>,
     lines: Lines<tokio::process::ChildStdout>,
-    session: Option<Session>,
+    bridge: Option<Session>,
+    aliases: Vec<(String, String)>,
     _dir: CallDir,
     _permit: OwnedSemaphorePermit,
+    /// The tool calls of the last call; their results are held here only
+    /// until the client's `tools/call` for each is answered.
+    pending: Vec<PendingCall>,
+    /// `tools/call`s held open: the position in `pending` once known.
+    held: Vec<(Option<usize>, bridge::BridgeCall)>,
+    /// The model message read last (a live session's drain knows a new one).
+    last_message: String,
+    born: Instant,
+    /// Calls this process served.
+    calls: u32,
+}
+
+/// What a `tools/call` is to a live session.
+enum Claim {
+    /// One of the pending calls, not seen before.
+    Pending(usize),
+    /// A pending call whose `tools/call` came already.
+    Again,
+    /// Not a pending call.
+    Unknown,
+}
+
+impl Proc {
+    /// Which pending call `call` is: by its tool-use id, or, without one,
+    /// by tool and arguments among those not yet seen, in order.
+    fn claim(&self, call: &bridge::BridgeCall) -> Claim {
+        let matches = |entry: &PendingCall| match &call.tool_use_id {
+            Some(id) => entry.id == *id,
+            None => entry.alias == call.name && entry.arguments == call.arguments,
+        };
+        if let Some(position) = self.pending.iter().position(|entry| !entry.arrived && matches(entry)) {
+            return Claim::Pending(position);
+        }
+        if self.pending.iter().any(|entry| entry.arrived && matches(entry)) {
+            Claim::Again
+        } else {
+            Claim::Unknown
+        }
+    }
+
+    /// Answers every held call whose result is in.
+    fn flush(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        for (position, call) in held {
+            match position.and_then(|p| self.pending.get_mut(p)).and_then(|entry| entry.result.take()) {
+                Some(result) => {
+                    tracing::debug!("claude_session delivered tool_use_id={}", log_field(call.tool_use_id.as_deref().unwrap_or("-")));
+                    call.answer(result);
+                }
+                None => self.held.push((position, call)),
+            }
+        }
+    }
+
+    /// The tool calls of a call that ended with them become the pending
+    /// ones; the `tools/call`s already held are matched to them.
+    fn expect(&mut self, calls: &[super::ToolCallRequest]) {
+        self.pending = calls
+            .iter()
+            .map(|call| PendingCall {
+                id: call.id.clone(),
+                alias: self
+                    .aliases
+                    .iter()
+                    .find(|(_, original)| *original == call.name)
+                    .map(|(alias, _)| alias.clone())
+                    .unwrap_or_default(),
+                arguments: serde_json::from_str(&call.arguments).unwrap_or(serde_json::Value::Null),
+                arrived: false,
+                result: None,
+            })
+            .collect();
+        let held = std::mem::take(&mut self.held);
+        for (_, call) in held {
+            if let Claim::Pending(position) = self.claim(&call) {
+                self.pending[position].arrived = true;
+                self.held.push((Some(position), call));
+            } else {
+                self.held.push((None, call));
+            }
+        }
+    }
+}
+
+/// A live session a call runs in, and where it is parked afterwards.
+struct Keep {
+    key: u64,
+    kept: Arc<live::Kept>,
+    idle: Duration,
+}
+
+/// One call: a process and the parser of this call's output.
+struct Run {
+    proc: Proc,
     parser: Parser,
     name: String,
     idle_timeout: Duration,
@@ -677,15 +946,17 @@ struct Run {
 /// How a call that did not fail ended.
 enum End {
     Answer,
-    ToolCalls(usize),
+    ToolCalls(Vec<super::ToolCallRequest>),
     /// The stream was dropped.
     Dropped,
 }
 
 impl Run {
     /// Runs the call to its end, sending its events; ends the terminal's
-    /// stream, then ends and reaps `claude`.
-    async fn drive(mut self, sender: mpsc::Sender<Item>, mut record: Record) {
+    /// stream. Without a live session (`keep`), or when the call failed or
+    /// was dropped, it then ends and reaps `claude`; otherwise the process
+    /// is parked for the conversation's next call.
+    async fn drive(mut self, sender: mpsc::Sender<Item>, mut record: Record, keep: Option<Keep>) {
         let outcome = self.read(&sender).await;
         if let Some(ProviderEvent::Usage {
             prompt_tokens,
@@ -694,12 +965,23 @@ impl Run {
         {
             record.usage = Some((prompt_tokens, completion_tokens));
         }
+        record.cache = self.parser.cache_tokens();
         let answered = matches!(outcome, Ok(End::Answer));
+        let reason = match &outcome {
+            Ok(End::Dropped) => "cancelled",
+            _ => "error",
+        };
+        let mut parked: Option<session::State> = None;
         match outcome {
-            Ok(End::Answer) => record.finish("answer"),
-            Ok(End::ToolCalls(count)) => {
-                record.tool_calls = count;
+            Ok(End::Answer) => {
+                record.finish("answer");
+                parked = Some(session::State::Idle);
+            }
+            Ok(End::ToolCalls(calls)) => {
+                record.tool_calls = calls.len();
                 record.finish("tool_calls");
+                self.proc.expect(&calls);
+                parked = Some(session::State::Pending(calls));
             }
             Ok(End::Dropped) => {}
             Err(error) => {
@@ -707,27 +989,75 @@ impl Run {
                 let _ = sender.send(Err(error)).await;
             }
         }
+        let bad = self.parser.bad_lines();
+        if bad > 0 {
+            tracing::debug!("claude skipped_lines provider={} count={bad}", log_field(&self.name));
+        }
+        if let (Some(keep), Some(state)) = (&keep, parked) {
+            // Parked before the terminal's stream ends, so the next request
+            // finds it waiting.
+            self.proc.calls += 1;
+            self.proc.last_message = self.parser.message_id().to_owned();
+            if matches!(state, session::State::Idle) {
+                self.proc.pending.clear();
+            }
+            self.proc.pending.iter_mut().for_each(|entry| entry.result = None);
+            live::park(Arc::clone(&keep.kept), keep.key, state, self.proc, keep.idle, self.name);
+            drop(sender);
+            drop(record);
+            return;
+        }
         // The terminal's stream ends here; the process slot stays taken
         // until the process is gone.
         drop(sender);
         drop(record);
-        let wait_first = if answered { NATURAL_EXIT } else { Duration::ZERO };
-        let ending = end_process(&mut self.child, &mut self.group, wait_first).await;
+        if let Some(keep) = &keep {
+            keep.kept.remove(keep.key);
+            self.proc.calls += 1;
+        }
+        let wait_first = if answered && keep.is_none() { NATURAL_EXIT } else { Duration::ZERO };
+        let ending = end_process(&mut self.proc.child, &mut self.proc.group, wait_first).await;
         tracing::debug!("claude ended provider={} how={}", log_field(&self.name), ending.word());
-        if let Some(mut stderr) = self.stderr.take() {
+        if keep.is_some() {
+            live::log_end(&self.name, reason, &self.proc);
+        }
+        if let Some(mut stderr) = self.proc.stderr.take() {
             let bytes = tokio::time::timeout(REAP_WAIT, &mut stderr.0).await;
             if let Ok(Ok(bytes)) = bytes {
                 tracing::debug!("claude stderr provider={} bytes={bytes}", log_field(&self.name));
             }
         }
-        let bad = self.parser.bad_lines();
-        if bad > 0 {
-            tracing::debug!("claude skipped_lines provider={} count={bad}", log_field(&self.name));
-        }
     }
 
     async fn send(sender: &mpsc::Sender<Item>, event: ProviderEvent) -> bool {
         sender.send(Ok(event)).await.is_ok()
+    }
+
+    /// A `tools/call` that came during the call: answered at once when it
+    /// is a pending call of a live session whose result is in; refused
+    /// (and the call fails) when it repeats one; else a new tool call of
+    /// the model, which may end the call (true).
+    fn route(&mut self, call: bridge::BridgeCall) -> Result<bool, ProviderError> {
+        match self.proc.claim(&call) {
+            Claim::Pending(position) => {
+                self.proc.pending[position].arrived = true;
+                self.proc.held.push((Some(position), call));
+                self.proc.flush();
+                Ok(false)
+            }
+            Claim::Again => {
+                call.refuse("this tool call was answered already");
+                Err(ProviderError::Server(format!(
+                    "provider {:?}: claude asked again for a tool call it had the result of",
+                    self.name
+                )))
+            }
+            Claim::Unknown => {
+                self.parser.bridge_call(call.tool_use_id.as_deref(), &call.name, call.arguments.clone())?;
+                self.proc.held.push((None, call));
+                Ok(true)
+            }
+        }
     }
 
     async fn read(&mut self, sender: &mpsc::Sender<Item>) -> Result<End, ProviderError> {
@@ -738,7 +1068,7 @@ impl Run {
         let mut drain: Option<tokio::time::Instant> = None;
         loop {
             let steps = tokio::select! {
-                read = tokio::time::timeout(self.idle_timeout, self.lines.next()) => {
+                read = tokio::time::timeout(self.idle_timeout, self.proc.lines.next()) => {
                     // Output keeps coming: the stream may yet show the calls.
                     if grace.is_some() {
                         grace = Some(tokio::time::Instant::now() + BRIDGE_GRACE);
@@ -758,19 +1088,20 @@ impl Run {
                         Ok(Ok(Some(Line::Text(line)))) => self.parser.line(&line),
                     }
                 },
-                Some(call) = next_call(&mut self.session) => {
-                    self.parser.bridge_call(call.tool_use_id.as_deref(), &call.name, call.arguments)?;
-                    grace.get_or_insert_with(|| tokio::time::Instant::now() + BRIDGE_GRACE);
+                Some(call) = next_call(&mut self.proc.bridge) => {
+                    if self.route(call)? {
+                        grace.get_or_insert_with(|| tokio::time::Instant::now() + BRIDGE_GRACE);
+                    }
                     continue;
                 }
                 () = sleep_until(grace), if grace.is_some() => vec![Step::ToolUse],
-                status = self.child.wait(), if exited.is_none() => {
+                status = self.proc.child.wait(), if exited.is_none() => {
                     if let Ok(status) = status {
                         exited = Some(status);
                     }
                     // What the leader left running goes now; what is in the
                     // pipe stays readable.
-                    self.group.kill();
+                    self.proc.group.kill();
                     drain = Some(tokio::time::Instant::now() + EXIT_DRAIN);
                     continue;
                 }
@@ -810,9 +1141,8 @@ impl Run {
                 self.name
             )));
         }
-        let count = calls.len();
-        for call in calls {
-            if !Self::send(sender, ProviderEvent::ToolCall(call)).await {
+        for call in &calls {
+            if !Self::send(sender, ProviderEvent::ToolCall(call.clone())).await {
                 return Ok(End::Dropped);
             }
         }
@@ -821,14 +1151,14 @@ impl Run {
                 return Ok(End::Dropped);
             }
         }
-        Ok(End::ToolCalls(count))
+        Ok(End::ToolCalls(calls))
     }
 
     /// `claude` closed its output without a `result` line.
     async fn exit_error(&mut self, exited: Option<std::process::ExitStatus>) -> ProviderError {
         let status = match exited {
             Some(status) => Ok(Ok(status)),
-            None => tokio::time::timeout(self.idle_timeout, self.child.wait()).await,
+            None => tokio::time::timeout(self.idle_timeout, self.proc.child.wait()).await,
         };
         match status {
             Ok(Ok(status)) => match (status.code(), std::os::unix::process::ExitStatusExt::signal(&status)) {

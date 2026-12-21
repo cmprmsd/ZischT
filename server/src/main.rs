@@ -74,6 +74,15 @@ async fn main() -> ExitCode {
                     provider.name, provider.command
                 ),
             }
+            if provider.session_idle.is_zero() {
+                println!("provider {:?}: live sessions off (one claude process per model call)", provider.name);
+            } else {
+                println!(
+                    "provider {:?}: live sessions kept up to {} s between calls",
+                    provider.name,
+                    provider.session_idle.as_secs()
+                );
+            }
         }
         if let Some(model) = config.claude_code_helpers() {
             println!(
