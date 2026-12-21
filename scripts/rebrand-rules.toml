@@ -1,0 +1,861 @@
+# Rules for scripts/rebrand.py: how the interface text of upstream/ is made
+# to say ZischT. Read top to bottom: what counts as a target word, which
+# files are out of scope, which spans are never touched, the phrase
+# replacements, the context rules (first match wins), per-string rules, and
+# exact code snippets.
+#
+# Patterns are Python regular expressions. They run over a literal's text in
+# which every escape sequence (\n, \", \u{..}, a \-newline continuation) has
+# been turned into non-word characters of the same length, so "\nWarp" starts
+# a word. Literal content in [[string]] rules is the SOURCE text between the
+# quotes (escapes as written in the file).
+
+[target]
+# A word that may present Warp (or Oz) as ours. Not: identifiers such as
+# WarpDrive or warp_core, header names (X-Warp-...), paths, @Oz, non-Oz.
+pattern = '''(?<![\w./\\#@$-])(?:Warp(?:ify|ified|ifies|ifying|ification|ing)?|Oz)(?![\w]|-[A-Z])'''
+
+[scope]
+rust_roots = ["app", "crates"]
+# clap derives --help text from these files' doc comments (only those on a
+# type deriving Parser/Subcommand/Args/ValueEnum, or on its fields/variants).
+clap_doc_comment_files = ["crates/warp_cli/src/**"]
+# Bundled skills: the front-matter description is listed in the slash menu.
+skill_description_files = ["resources/bundled/skills/*/SKILL.md"]
+
+[test_files]
+patterns = ['(_tests?|/tests?)\.rs$', '/tests/', '/test_util/', '/testing/', '/integration_testing/',
+            '/benches/', '/examples/']
+
+[[skip_file]]
+glob = "app/assets/bundled/bootstrap/**"
+reason = "shell bootstrap scripts (decision 3: shell integration names)"
+[[skip_file]]
+glob = "crates/warp_tui/**"
+reason = "crate not linked into the zischt binary (warp-tui binaries are not built)"
+[[skip_file]]
+glob = "crates/integration/**"
+reason = "crate not linked into the zischt binary (integration test harness)"
+[[skip_file]]
+glob = "crates/serve-wasm/**"
+reason = "crate not linked into the zischt binary (wasm dev server)"
+[[skip_file]]
+glob = "crates/managed_secrets_wasm/**"
+reason = "crate not linked into the zischt binary (wasm)"
+[[skip_file]]
+glob = "crates/virtual_fs/**"
+reason = "crate not linked into the zischt binary"
+[[skip_file]]
+glob = "app/src/bin/integration.rs"
+reason = "integration test binary, not built"
+[[skip_file]]
+glob = "crates/warp_multi_agent_api/**"
+reason = "protocol crate (decision 3)"
+[[skip_file]]
+glob = "crates/graphql/**"
+reason = "GraphQL schema and operations (decision 3)"
+
+# Spans inside a literal that are never rewritten, even when the rest of the
+# literal is.
+[[protect]]
+pattern = '''\S*://\S*'''
+reason = "URL"
+[[protect]]
+pattern = '''(?i)\S*warp\.dev\S*'''
+reason = "warp.dev address"
+[[protect]]
+pattern = '''WARP\.md|AGENTS\.md|\.warp\b\S*'''
+reason = "project file names the terminal reads (decision 3)"
+[[protect]]
+pattern = '''\bWarpTerminal\b|\bTERM_PROGRAM\b'''
+reason = "shell integration value (decision 3)"
+[[protect]]
+pattern = '''`[^`\n]*`'''
+reason = "code span: a command, file or identifier"
+
+[[protect]]
+pattern = '''\bWarp plugin\b'''
+reason = "the plugin named Warp in Claude Code/OpenCode's marketplaces: a real third-party artefact"
+[[protect]]
+pattern = '''\bWarp [Dd]ocs\b|\bWarp [Dd]ocumentation\b'''
+reason = "Warp's documentation site (links stay; Decision 4)"
+[[protect]]
+pattern = '''\boperated by Warp\b|\bbased on Warp\b(?!['’])|\bnot affiliated with Warp\b|Denver Technologies'''
+reason = "statement of origin or fact about Warp the company"
+
+[[protect]]
+pattern = '''\bWarp [Pp]lugins?\b|\bWarp extension\b|\bWarp TUI\b'''
+reason = "a real third-party artefact named after Warp (Claude Code/OpenCode/Codex plugin, Gemini CLI extension) or Warp's own TUI program"
+[[protect]]
+pattern = '''\bWarp(?:'s|’s) (?:product|engineering) team\b|\bHow Warp uses Warp\b|\bagree to Warp(?:'s|’s)|\bWarp(?:'s|’s) (?:privacy policy|use of data|benchmarks|infrastructure|servers?|identity token|OIDC issuer|provided models)\b|\bWarp servers?\b|\bWarp will not use it for analytics\b'''
+reason = "Warp the company: its teams, terms, policies, servers, benchmarks and infrastructure"
+[[protect]]
+pattern = '''\bHelp improve Warp\b|\bimprove Warp(?:'s|’s) AI\b'''
+reason = "telemetry for Warp the company (disabled in this build)"
+[[protect]]
+pattern = '''\bWarp(?:'s|’s) (?:[A-Za-z]+ (?:and [A-Za-z]+ )?)?plans?\b|\byour Warp plan\b|\bWarp (?:Build|Business|Pro|Turbo|Lightspeed)\b|\bWarp credits?\b|\bWarp API [Kk]eys?\b|\bWarp dev\b|\bWarp-hosted\b|\bWarp(?:'s|’s) hosted\b|\bWarp-managed\b|\bWarp identity\b|\bWarp workload identity\b|\bWarp package repository\b'''
+reason = "Warp's commercial cloud: plans, credits, API keys, hosted services and identities (not offered by this build)"
+
+# ---------------------------------------------------------------------------
+# Phrase replacements, in order. Each runs over the text left by the ones
+# before it; text a rule produced is not matched again. Every pattern starts
+# with the same look-behind as the target word.
+
+# Feature brands (decision 4)
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp [Dd]rive\b'''
+replace = 'Drive'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp AI\b'''
+replace = 'AI'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp(?:'s|’s) [Aa]gent\b'''
+replace = 'the agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp Agent\b'''
+replace = 'Agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp agent\b'''
+replace = 'agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Welcome to Warp\b'''
+replace = 'Welcome to ZischT'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Get Warping\b'''
+replace = 'Get started'
+# Warpify: the feature that adds shell integration to SSH sessions and
+# subshells. Chosen wording: "shell integration" (noun), "integrate"
+# (verb), "integrated" (adjective).
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpify script\b'''
+replace = 'Shell integration script'
+[[phrase]]
+pattern = '''\ba Warpified\b'''
+replace = 'an integrated'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpification\b'''
+replace = 'shell integration'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpified\b'''
+replace = 'integrated'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpifying\b'''
+replace = 'integrating'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpifies\b'''
+replace = 'integrates'
+[[phrase]]
+pattern = '''(?:^|(?<=[.!?:]\s)|(?<=\x01))Warpify\b'''
+replace = 'Integrate'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warpify\b'''
+replace = 'integrate'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warping\b'''
+replace = 'Working'
+# Oz: Warp's name for its agent and its cloud agent platform
+[[phrase]]
+pattern = '''\ban Oz cloud agent'''
+replace = 'a cloud agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz (?=(?:Slack|TypeScript|Python|REST|API)\b)'''
+replace = ''
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz(?:'s|’s) (?=TypeScript\b)'''
+replace = 'the '
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz platform\b'''
+replace = 'agent platform'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz command\b'''
+replace = 'agent CLI command'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz cloud agent'''
+replace = 'cloud agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz cloud\b'''
+replace = 'the cloud'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz web app\b'''
+replace = 'web app'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz CLI\b'''
+replace = 'agent CLI'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz agent'''
+replace = 'agent'
+[[phrase]]
+pattern = '''\b(by|with|that|Have|for) Oz\b'''
+replace = '\1 the agent'
+[[phrase]]
+pattern = '''\bwithin Oz\b'''
+replace = 'within the agent platform'
+[[phrase]]
+pattern = '''\bin Oz\b'''
+replace = 'in ZischT'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz(?:'s|’s)'''
+replace = "the agent's"
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz\b'''
+replace = 'Agent'
+# The product
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp anything\b'''
+replace = 'Ask anything'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp(?![\w]|-[A-Z])'''
+replace = 'ZischT'
+
+# ---------------------------------------------------------------------------
+# Context rules: first match wins. Fields (all given must match): file
+# (glob), test (bool), call (innermost enclosing call/macro), calls (any
+# enclosing call/macro, attribute "#name", "fn name", "impl ..."), fn, impl,
+# decl ("field x", "let x", "const X", "static X"), prev/next (the 4/3
+# tokens before/after, literals shown as "…"), text (the literal).
+
+[[context]]
+name = "build script"
+file = "app/build.rs"
+action = "keep"
+reason = "build script: Windows resource metadata (Windows builds out of scope)"
+
+[[context]]
+name = "shell integration code"
+file = "crates/warp_terminal/src/shell/*"
+action = "keep"
+reason = "shell integration commands and markers (decision 3)"
+[[context]]
+name = "shell integration executor"
+file = "app/src/terminal/model/session/*"
+action = "keep"
+reason = "shell integration commands and markers (decision 3)"
+
+[[context]]
+name = "Warp announcement"
+file = ["app/src/workspace/view/openwarp_launch_modal/*", "app/src/workspace/view/orchestration_launch_modal/*", "app/src/workspace/view/agent_cli_launch_modal/*"]
+action = "keep"
+reason = "Warp's product announcement: statements about Warp the company and its cloud platform"
+[[context]]
+name = "Warp announcement (files)"
+file = ["app/src/workspace/view/launch_modal/oz_launch.rs", "app/src/workspace/view/build_plan_migration_modal.rs", "app/src/workspace/view/free_ai_removal_modal.rs"]
+action = "keep"
+reason = "Warp's product announcement: statements about Warp the company and its cloud platform"
+
+[[context]]
+name = "test"
+test = true
+action = "keep"
+reason = "test code (a test that asserts a rewritten string gets a [[string]] rule)"
+
+[[context]]
+name = "log"
+calls = '^((log|tracing|::log)::)?(trace|debug|info|warn|error|log)!$|^safe_(trace|debug|info|warn|error)!$|^report_(error|if_error)!$|^(log_|warn_|debug_)\w*!$'
+action = "keep"
+reason = "log message (not interface)"
+
+[[context]]
+name = "panic"
+calls = '^(panic|unreachable|todo|unimplemented|assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne)!$|^\.expect$|^\.expect_err$|^expect$|^allow$'
+action = "keep"
+reason = "panic/assertion/lint text (developer diagnostics)"
+
+[[context]]
+name = "user config template"
+file = "app/src/user_config/mod.rs"
+text = '^# Warp Launch Configuration'
+action = "rewrite"
+reason = "comment header of a file written for the user (the docs URL in it is protected)"
+
+[[context]]
+name = "url"
+text = '(?i)://|warp\.dev'
+action = "keep"
+reason = "contains a URL or warp.dev address (a URL literal is not rewritten)"
+
+[[context]]
+name = "attribute"
+calls = '^#(serde|strum|cynic|graphql|cfg|cfg_attr|allow|expect|deprecated|doc|derive|schemars|diesel|sea_orm|test|tokio)$'
+action = "keep"
+reason = "attribute (serialization/compile-time name or lint text)"
+
+[[context]]
+name = "telemetry"
+impl = 'Telemetry'
+action = "keep"
+reason = "telemetry event name/description (not shown; event names are a protocol)"
+
+[[context]]
+name = "match pattern"
+next = '^(=>|\||if\b)'
+action = "keep"
+reason = "match pattern: a value compared against input or persisted data"
+
+[[context]]
+name = "comparison"
+prev = '(==|!=)$'
+action = "keep"
+reason = "compared value"
+[[context]]
+name = "comparison after"
+next = '^(==|!=)'
+action = "keep"
+reason = "compared value"
+[[context]]
+name = "searched value"
+call = '^\.(starts_with|ends_with|contains|strip_prefix|strip_suffix|eq|find|rfind|split|replace|matches|trim_start_matches|trim_end_matches)$'
+action = "keep"
+reason = "compared value"
+
+[[context]]
+name = "settings slug"
+fn = '^(slug|from_slug|ui_name|id|key|storage_key|toml_key|event_name)$'
+action = "keep"
+reason = "identifier (persisted, matched or a view type name)"
+
+[[context]]
+name = "clap attribute"
+call = '^command$|^arg$|^clap$|^value$|^#(command|arg|clap|value)$'
+prev = '\b(about|long_about|help|long_help|display_name|after_help|before_help|after_long_help) =$'
+action = "rewrite"
+reason = "clap help text"
+[[context]]
+name = "clap name"
+calls = '^#?(command|arg|clap|value)$'
+action = "keep"
+reason = "clap identifier (command name, flag, env variable)"
+
+[[context]]
+name = "lookup by name"
+call = '^\.(set_selected_by_name|get|get_mut|remove|insert|entry|with_id|request)$|^Self::register_path$'
+action = "keep"
+reason = "identifier (looked up or sent as a name)"
+
+[[context]]
+name = "single token"
+text = '^\S*$'
+action = "unclassified"
+
+# --- interface contexts --------------------------------------------------
+[[context]]
+name = "ui constructor"
+calls = '''(?x)^(
+    Text::new(_inline)? | TuiText::new | \.span | FormattedTextFragment::\w+ | FormattedTextElement::\w+
+  | \.with_tooltip | \.tool_tip(_on_element)? | ActionButton::new | MenuItemFields::new | Menu::new | CustomMenuItem::new
+  | Dialog::new | DismissibleToast::\w+ | \w*show_\w*toast | \.link | link_menu_item | \.paragraph | \.with_detail
+  | \.with_subtitle | \.with_title | \.with_body | \.with_header | \.with_label | \.with_text | \.with_centered_text_label
+  | \.wrappable_text | \.set_placeholder_text | \.with_placeholder\w* | \.with_custom_description
+  | EditableBinding::new | FixedBinding::\w+ | CommandBinding::new | BindingDescription::new
+  | AccessibilityContent::\w+ | CloudModeTip::new | TipItem::new | FeatureItem::new | TextAndIcon::new
+  | ToggleSettingActionPair::new | SettingActionPairDescriptions::new | DropdownItem::new | RadioButtonItem::\w+
+  | PageTitle::new | Workflow::new | DestructiveMCPConfirmationDialogDisplayOptions::new
+  | (Self::)?render_\w+ | \.render_\w+ | (Self::|\w+::)?build_\w+ | create_section_header
+  | define_settings_group! | implement_setting_for_enum! | settings::macros::implement_setting_for_enum!
+  | \.handle_cli_command_result | \.handle_plugin_operation | ControlError::new | TaskStatusUpdate::\w+
+  | FailedOutputPresentation::\w+ | \.fail_\w+ | install_symlink | uninstall_symlink | item
+)$'''
+action = "rewrite"
+reason = "argument of an interface text constructor"
+
+[[context]]
+name = "text field"
+decl = '^field (title|description|label|tooltip|tool_tip|text|message|subtitle|body|header|heading|placeholder|placeholder_text|detail|details|display_name|help|about|content|summary|caption|button_text|cta|copy|hint|explanation|reason|error_message|primary_text|secondary_text|footer)$'
+action = "rewrite"
+reason = "interface text field"
+
+[[context]]
+name = "text function"
+fn = '''(?x)^( display_name | title | description | label | tooltip | modal_title | content | banner_text | message | copy
+  | user_facing\w* | placeholder\w* | render\w* | \w*_text | \w*_message | \w*_label | \w*_title | \w*_description
+  | \w*_copy | \w*_tooltip | summary | \w*_summary | header\w* | subtitle | body | \w*_body | heading | fmt | caption )$'''
+action = "rewrite"
+reason = "returned by an interface text function"
+
+[[context]]
+name = "text constant"
+decl = '(?i)^(const|static|let) \w*(text|title|description|desc|message|msg|label|tooltip|copy|body|header|subtitle|placeholder|prompt|detail|hint|summary|paragraph|caption|banner)\w*$'
+action = "rewrite"
+reason = "interface text constant"
+
+[[context]]
+name = "error message"
+calls = '^(anyhow::)?(anyhow|bail|ensure)!$|^\.(context|with_context|map_err|ok_or|ok_or_else)$|^#error$|^error$'
+action = "rewrite"
+reason = "error message shown to the user"
+
+[[context]]
+name = "cli output"
+calls = '^(e?println|e?print|writeln|write)!$'
+action = "rewrite"
+reason = "text printed to the user"
+
+[[context]]
+name = "clap doc"
+call = '^clap doc$'
+action = "rewrite"
+reason = "clap --help text"
+[[context]]
+name = "skill description"
+call = '^skill description$'
+action = "rewrite"
+reason = "skill description (slash menu)"
+
+[[context]]
+name = "prose (reviewed)"
+text = '\s'
+action = "rewrite"
+reason = "a phrase in another context; every one read in the review"
+
+# ---------------------------------------------------------------------------
+# Per-string rules: file + the literal's exact source text. `action` keeps or
+# rewrites it by the phrase rules; `new` replaces it outright. A literal that
+# already equals a rule's `new` counts as done (idempotence).
+
+# Single-token literals (each read by hand)
+[[string]]
+file = "app/build.rs"
+old = 'Warp'
+action = "keep"
+reason = "Windows resource metadata fallback (Windows builds out of scope)"
+[[string]]
+file = "app/src/ai/agent_sdk/driver/git_credentials.rs"
+old = 'Warp'
+action = "keep"
+reason = "git author name of Warp's cloud agent (pairs with agent@warp.dev; cloud only)"
+[[string]]
+file = "app/src/ai/blocklist/block/view_impl/common.rs"
+old = 'Warping...'
+action = "rewrite"
+reason = "agent status text"
+[[string]]
+file = "app/src/ai/blocklist/block/view_impl/common_tests.rs"
+old = 'Warping with Claude Sonnet 4.5...'
+action = "rewrite"
+reason = "test asserts the rewritten status text"
+[[string]]
+file = "app/src/ai/mcp/mod.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "display name of this app's own MCP configuration"
+[[string]]
+file = "app/src/app_menus.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "application menu title"
+[[string]]
+file = "app/src/app_services/windows/single_instance_manager.rs"
+old = 'Warp{:?}_URI_CHANNEL'
+action = "keep"
+reason = "Windows named-pipe identifier"
+[[string]]
+file = "app/src/app_services/windows/single_instance_manager.rs"
+old = 'Local\\Warp{:?}_SingleInstance'
+action = "keep"
+reason = "Windows mutex identifier"
+[[string]]
+file = "app/src/autoupdate/linux.rs"
+old = 'Warp-Handle-DistUpgrade'
+action = "keep"
+reason = "identifier in a generated update command (autoupdate is off)"
+[[string]]
+file = "app/src/autoupdate/linux.rs"
+old = 'Warp-Finish-Update'
+action = "keep"
+reason = "identifier in a generated update command (autoupdate is off)"
+[[string]]
+file = "app/src/autoupdate/mac.rs"
+old = 'Warp'
+action = "keep"
+reason = "file name prefix of Warp's release artefacts"
+[[string]]
+file = "app/src/autoupdate/windows.rs"
+old = 'Warp'
+action = "keep"
+reason = "file name prefix of Warp's release artefacts"
+[[string]]
+file = "app/src/root_view.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "window title"
+[[string]]
+file = "app/src/settings_view/appearance_page.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "input type radio button label (the app's own input)"
+[[string]]
+file = "app/src/settings_view/features/external_editor.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "editor choice label; the DropdownItem and its set_selected_by_name lookup are rewritten together"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'Warpify'
+new = 'Shell integration'
+reason = "settings page title"
+[[string]]
+file = "app/src/terminal/view/ambient_agent/host_selector.rs"
+old = 'Warp'
+action = "keep"
+reason = "Warp's hosted cloud (company service; cloud agents disabled)"
+[[string]]
+file = "app/src/uri/browser_url_handler.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "default title of the browser hand-off page"
+[[string]]
+file = "app/src/workflows/local_workflows.rs"
+old = 'Warp'
+action = "keep"
+reason = "author of a dogfood workflow written by Warp (true)"
+[[string]]
+file = "crates/mcp/src/oauth.rs"
+old = 'Warp'
+action = "rewrite"
+reason = "OAuth client name shown on a third party's consent screen: must not claim to be Warp"
+[[string]]
+file = "crates/warp_core/src/paths.rs"
+old = 'Warp-Terminal'
+action = "keep"
+reason = "directory name of other channels"
+[[string]]
+file = "crates/warp_core/src/paths.rs"
+old = 'Warp-Oss'
+action = "keep"
+reason = "directory name of other channels"
+[[string]]
+file = "crates/warp_terminal/src/model/grid/ansi_handler.rs"
+old = '\x1bP>|Warp({version})\x1b\\'
+action = "keep"
+reason = "XTVERSION reply: terminal identification to programs, like TERM_PROGRAM (decision 3)"
+
+# Grammar and sense (each read in the review of the generated diff)
+[[string]]
+file = "app/src/ai/agent_management/cloud_setup_guide_view.rs"
+old = 'Visit Oz'
+new = 'Open the web app'
+reason = "button that opens Warp's web app: 'Visit Agent' makes no sense"
+[[string]]
+file = "app/src/ai/agent_management/cloud_setup_guide_view.rs"
+old = 'Oz documentation'
+new = 'Cloud agent documentation'
+reason = "link text"
+[[string]]
+file = "app/src/ai/agent_management/cloud_setup_guide_view.rs"
+old = 'Start Oz cloud agents directly in Warp from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the Oz SDK or CLI.'
+new = 'Start cloud agents directly in ZischT from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the SDK or CLI.'
+reason = "'the Agent SDK' is not a thing"
+[[string]]
+file = "app/src/ai/agent_sdk/driver/environment.rs"
+old = 'could not resolve the running Warp/Oz executable'
+new = 'could not resolve the running ZischT executable'
+reason = "Warp/Oz names one executable"
+[[string]]
+file = "app/src/ai/agent_sdk/driver/output.rs"
+old = 'Open in Oz: {run_url}\n'
+new = 'Open in the web app: {run_url}\n'
+reason = "Oz here is Warp's web app"
+[[string]]
+file = "app/src/ai/blocklist/agent_view/orchestration_pill_bar.rs"
+old = 'View in Oz'
+new = 'View in web app'
+reason = "Oz here is Warp's web app"
+[[string]]
+file = "app/src/ai/conversation_details_panel.rs"
+old = 'View in Oz'
+new = 'View in web app'
+reason = "Oz here is Warp's web app"
+[[string]]
+file = "app/src/ai/conversation_details_panel.rs"
+old = 'View run in Oz web'
+new = 'View run in web app'
+reason = "Oz here is Warp's web app"
+[[string]]
+file = "app/src/ai/conversation_details_panel.rs"
+old = 'Open in Oz'
+new = 'Open in web app'
+reason = "Oz here is Warp's web app"
+[[string]]
+file = "app/src/ai/ambient_agents/task.rs"
+old = 'Oz Web'
+new = 'Web app'
+reason = "source of a task: Warp's web app"
+[[string]]
+file = "app/src/ai/agent_tips.rs"
+old = 'Warpify a remote SSH session to enable the Warp Agent inside that environment.'
+new = 'Enable shell integration in a remote SSH session to use the Agent there.'
+reason = "wording for the Warpify action"
+[[string]]
+file = "app/src/search/slash_command_menu/static_commands/commands.rs"
+old = 'Create an Oz environment (Docker image + repos) via guided setup'
+new = 'Create a cloud environment (Docker image + repos) via guided setup'
+reason = "'an Agent environment'; Oz environments are cloud environments"
+[[string]]
+file = "app/src/terminal/view/block_banner/warpify.rs"
+old = 'Warpify subshell'
+new = 'Enable shell integration'
+reason = "action label for Warpify"
+[[string]]
+file = "app/src/terminal/view/init.rs"
+old = 'Warpify subshell'
+new = 'Enable shell integration'
+reason = "action label for Warpify (command palette)"
+[[string]]
+file = "app/src/terminal/view/use_agent_footer/warpify_footer.rs"
+old = 'Warpify subshell'
+new = 'Enable shell integration'
+reason = "action label for Warpify"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'Warpify your interactive SSH sessions.'
+new = 'Enable shell integration in your interactive SSH sessions.'
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'Warpify SSH Sessions'
+new = 'Enable shell integration in SSH sessions'
+reason = "toggle label"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = '''Configure whether Warp attempts to “Warpify” (add support for blocks, \
+                    input modes, etc) certain shells. '''
+new = '''Configure whether ZischT adds shell integration (support for blocks, \
+                    input modes, etc) to certain shells. '''
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/terminal/view.rs"
+old = 'You can press {} to Warpify this {} for more Warp features.'
+new = 'You can press {} to enable shell integration in this {} for more ZischT features.'
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/terminal/view.rs"
+old = 'You can Warpify this {lowercase_title} for more Warp features.'
+new = 'You can enable shell integration in this {lowercase_title} for more ZischT features.'
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/terminal/view.rs"
+old = 'Opened Warpify Settings'
+new = 'Opened Shell integration settings'
+reason = "accessibility text naming the settings page"
+[[string]]
+file = "app/src/terminal/view/ssh_remote_server_choice_view.rs"
+old = 'Manage Warpify settings'
+new = 'Manage shell integration settings'
+reason = "link naming the settings page"
+[[string]]
+file = "app/src/terminal/warpify/render.rs"
+old = 'Never Warpify this host'
+new = 'Never enable shell integration for this host'
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/terminal/warpify/success_block.rs"
+old = 'Run the following to automatically Warpify in the future:'
+new = 'Run the following to enable shell integration automatically in the future:'
+reason = "wording for Warpify"
+[[string]]
+file = "app/src/workspace/mod.rs"
+old = 'Open Settings: Warpify'
+new = 'Open Settings: Shell integration'
+reason = "command palette entry naming the settings page"
+[[string]]
+file = "app/src/workspace/mod.rs"
+old = 'Configure Warpify...'
+new = 'Configure shell integration...'
+reason = "command palette entry"
+[[string]]
+file = "app/src/workspace/view.rs"
+old = 'Introducing Oz'
+action = "keep"
+reason = "title of Warp's Oz launch modal (Warp's announcement; see the oz_launch.rs context)"
+[[string]]
+file = "app/src/settings_view/privacy_page.rs"
+old = '''At any time, you may choose to delete your Warp account permanently. \
+    You will no longer be able to use Warp.'''
+action = "keep"
+reason = "the account is held by Warp the company"
+[[string]]
+file = "resources/bundled/skills/oz-platform/SKILL.md"
+old = "Use Warp's REST API and command line to run, configure, and inspect Oz cloud agents"
+action = "keep"
+reason = "describes Warp's cloud platform (true)"
+[[string]]
+file = "resources/bundled/skills/factory-mcp/SKILL.md"
+old = 'Use the Warp Factory MCP to hand work to a software factory and collaborate with it — bundle local work and send it to the cloud, find factory tasks from a Slack thread / Linear ticket / description, and pull a task down to test or iterate locally and hand it back'
+action = "keep"
+reason = "Warp's hosted Factory service (true)"
+[[string]]
+file = "resources/bundled/skills/factory-files/SKILL.md"
+old = 'Create and edit file-based Warp software factory definitions, in a repository tree rooted at a factory.yaml. Use when authoring or changing that factory.yaml, Agent, Automation, Scorer, Benchmark, Runner, or Webhook files under that root, or its factory and agent skill trees, and when fixing Factory file diagnostics. Do not use for agent-definition Markdown that belongs to another tool, for a tree with no factory.yaml, or to operate a live factory or hand work to one through Factory MCP.'
+action = "keep"
+reason = "Warp's software factory product (true)"
+[[string]]
+file = "resources/bundled/skills/tui-migrate-setup/SKILL.md"
+old = 'Migrates the supported subset of an existing Warp GUI setup into Warp Agent CLI without exposing credentials or application state. Use in Warp Agent CLI when a user wants to copy or move compatible settings or global file-based MCP servers from the desktop app, set up Warp Agent CLI from an existing GUI installation, or understand which Warp data is already shared.'
+action = "keep"
+reason = "migration between Warp's own products (true)"
+
+# About page: the origin statement (Step 2 of the plan)
+[[string]]
+file = "app/src/settings_view/about_page.rs"
+old = 'Copyright 2026 Warp'
+new = 'ZischT, based on Warp (© Denver Technologies, Inc.), licensed under AGPL-3.0. Not affiliated with Warp.'
+reason = "origin and licence statement"
+
+# --help / --version (Step 3 of the plan)
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = 'Oz'
+new = 'ZischT'
+reason = "clap display_name: what --version prints"
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = '''The orchestration platform for cloud agents
+
+The Oz CLI is a tool for running, managing, and orchestrating coding agents at scale.
+Use the CLI to:
+* Launch and inspect cloud agents
+* Schedule cloud agents to run in the future
+* Manage the environments that cloud agents run in
+* Upload secrets to Oz's secure storage'''
+new = 'ZischT: a terminal with a built-in agent that talks only to your own server (based on Warp)'
+reason = "clap about: the banner of -h"
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = ' Normal argument parser for the shared Warp executable across all channels.'
+new = ' ZischT: a terminal with a built-in agent that talks only to your own server (based on Warp).'
+reason = "clap long_about (developer rustdoc that --help printed)"
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = ' Oz commands are subcommands of this parser, so invoking an `oz` symlink does'
+new = " Run without a command to open the terminal. Most commands below come from Warp's"
+reason = "clap long_about"
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = ' not require a mode flag. Warp Control uses its separate [`local_control::ControlArgs`]'
+new = " command-line interface and need Warp's cloud, so they do not work in this build."
+reason = "clap long_about"
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = ' parser, selected before this parser sees the arguments.'
+new = ' The terminal itself starts when no command is given.'
+reason = "clap long_about (last line of the paragraph)"
+
+# ---------------------------------------------------------------------------
+# Code snippets: only where a label comes from a Debug name and no literal
+# exists to rewrite. `old` must occur exactly once; a file already holding
+# `new` is left alone.
+[[code]]
+file = "app/src/settings_view/mod.rs"
+old = '''            SettingsSection::AgentProfiles => write!(f, "Profiles"),
+'''
+new = '''            SettingsSection::Warpify => write!(f, "Shell integration"),
+            SettingsSection::AgentProfiles => write!(f, "Profiles"),
+'''
+reason = "sidebar label of the Warpify page came from its Debug name"
+
+# Tests that assert a rewritten string: their literal follows
+[[string]]
+file = "app/src/ai/agent/mod_tests.rs"
+old = 'Warp lost connection while receiving the agent response. This is usually temporary.\n\nDebug info: '
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/ai/blocklist/block/status_bar_tests.rs"
+old = 'Warping with Claude Sonnet 4.5...'
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/context_chips/display_chip_tests.rs"
+old = '''The branch is already checked out in another worktree, but Warp couldn't find its path.'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/settings/schema_generation_tests.rs"
+old = '''Warp Settings'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/settings_view/mod_tests.rs"
+old = '''Warp Agent'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/terminal/cli_agent_sessions/plugin_manager/codex_tests.rs"
+old = '''Enable Warp Notifications for Codex'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/terminal/view/ambient_agent/first_time_setup_tests.rs"
+old = '''You have 1 free credit to use on Oz cloud agents.'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/onboarding/src/slides/offer_slide_tests.rs"
+old = '''Use the Warp Agent locally and in the cloud'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/onboarding/src/slides/offer_slide_tests.rs"
+old = '''Use Warp with AI'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/onboarding/src/slides/offer_slide_tests.rs"
+old = '''Warp Agent works locally or in the cloud with frontier and OSS models. Proactively fix terminal errors, implement changes, and ship verified code.'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/warp_cli/src/lib_tests.rs"
+old = '''Use Warp's built-in MAA infrastructure'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/warp_cli/src/local_control_tests.rs"
+old = '''no local Warp control instances'''
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+
+# Lower-case "warp" (not a target word: it is mostly identifiers) where it
+# is visible: the command palette title-cases these labels.
+[[string]]
+file = "app/src/settings_view/features_page.rs"
+old = 'warp completions'
+new = 'built-in completions'
+reason = "palette toggle label (shown as 'Disable Warp Completions')"
+[[string]]
+file = "app/src/terminal/view/init.rs"
+old = 'Initiate project for warp'
+new = 'Initiate project for ZischT'
+reason = "command palette entry"
+[[string]]
+file = "crates/warp_cli/src/agent.rs"
+old = ' Run a new Warp Agent.'
+new = ' Run a new agent.'
+reason = "clap help: 'Run a new Agent'"
+
+# Settings search terms (not shown; matched against what the user types):
+# the new names are added, the old ones kept so both find the page.
+[[string]]
+file = "app/src/settings_view/about_page.rs"
+old = 'about warp version'
+new = 'about zischt warp version licence license'
+reason = "settings search terms"
+[[string]]
+file = "app/src/settings_view/warp_drive_page.rs"
+old = 'warp drive sign up'
+new = 'drive warp drive sign up'
+reason = "settings search terms"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'ssh subshell warpify session'
+new = 'ssh subshell shell integration warpify session'
+reason = "settings search terms"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'warpify subshell'
+new = 'shell integration warpify subshell'
+reason = "settings search terms"
+[[string]]
+file = "app/src/settings_view/warpify_page.rs"
+old = 'warpify ssh'
+new = 'shell integration warpify ssh'
+reason = "settings search terms"

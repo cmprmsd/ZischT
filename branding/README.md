@@ -64,3 +64,33 @@ Tinted files are therefore drawn in white, in one colour.
 | `channels/oss/icon/no-padding/512x512.png`, `icon.ico` | app icon (bundle metadata; Windows resource) | mark |
 | `assets/bundled/png/{local,dev,blue}.png` | macOS dock icons of other channels | mark |
 | `assets/async/png/...` launch and marketing pictures, onboarding screenshots of the left panel | modals, onboarding | neutral ZischT pictures / drawn stand-ins of the same size |
+
+## The glyph in the UI font
+
+Upstream drew its mark into the six bundled Roboto files
+(`app/assets/bundled/fonts/roboto/*.ttf`) at the private-use codepoint
+U+E500 (glyph `warpLogo`) and prints that character in front of the
+agent's "working" status text and the loading shimmers. `patch_font_glyph.py`
+replaces the outline of that one glyph with the ZT glyph (the two polygons
+of `glyph.svg`), keeps its advance width and left bearing, and renames it
+`zischtLogo`. Only the `head`, `loca`, `glyf` and `post` tables change;
+every other glyph is untouched.
+
+It needs fontTools (Debian/Ubuntu package `python3-fonttools`). From the
+repository root, with the upstream originals in a directory `IN` (for
+example extracted with `git -C upstream show <pin>:app/assets/bundled/fonts/roboto/<file>`):
+
+```
+python3 branding/patch_font_glyph.py OUT IN/Roboto-Regular.ttf IN/Roboto-Medium.ttf \
+    IN/Roboto-Bold.ttf IN/Roboto-Italic.ttf IN/Roboto-BoldItalic.ttf IN/RobotoFlex-Semibold.ttf
+```
+
+and copy `OUT/*.ttf` over `upstream/app/assets/bundled/fonts/roboto/` (patch
+0015, "Use the ZischT glyph in the UI font"). A second run gives the same
+files except for the `head` table's modification time, which fontTools sets
+when it saves.
+
+The fonts are Roboto under the SIL Open Font License 1.1 (`LICENSE.txt` next
+to them in the checkout). The licence permits modified versions; the patched
+files remain under OFL-1.1 with their copyright notice. Roboto declares no
+Reserved Font Name, so the files keep their names.

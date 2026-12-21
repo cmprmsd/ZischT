@@ -20,7 +20,7 @@ focus_window() {
     sleep 0.5
 }
 
-# True when the left panel shows the "Warp Drive" heading (bright text where
+# True when the left panel shows the "Drive" heading (bright text where
 # the heading is drawn; a closed panel leaves that area dark).
 drive_panel_shown() {
     local max

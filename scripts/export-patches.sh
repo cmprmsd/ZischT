@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
 # Regenerate patches/ from the commits on upstream's `local` branch above the pin.
+#
+# After an upstream update (new pin), the series is rebuilt like this:
+#   1. apply 0001…0015 to the new pin on a fresh `local` (git am --3way) and
+#      resolve conflicts by hand. 0001…0013 are hand-written; 0014 (logo
+#      files) comes from branding/build.py and 0015 (the glyph U+E500 in the
+#      bundled Roboto fonts) from branding/patch_font_glyph.py: if upstream
+#      changed those files, run the generator again instead (branding/README.md);
+#   2. do NOT apply 0016 "Say ZischT in the interface": it is generated.
+#      Run scripts/rebrand.py instead, read build/rebrand/unrewritten.txt
+#      (must be empty: classify each new literal in scripts/rebrand-rules.toml)
+#      and the "matched nothing" warnings (rules whose literal upstream
+#      changed), read the new entries of build/rebrand/rewritten.txt, then
+#      commit as ZischT <zischt@localhost> with the same message;
+#   3. scripts/rebrand.py --check must then pass, and this script exports.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/upstream.lock")"
@@ -14,7 +28,9 @@ git -C "$root/upstream" format-patch -q --zero-commit --no-signature -N \
 # A binary file change carries the new content and, as a second hunk, the
 # old content (for reverse application). git am needs only the first, and
 # the old contents of the replaced logo pictures would make the series some
-# 20 MB larger, so the second hunk is dropped.
+# 20 MB larger, so the second hunk is dropped. This relies on no line outside
+# a binary hunk starting with "literal " or "delta " right after one (base85
+# data lines contain no space).
 for f in "$root"/patches/*.patch; do
     awk '
         state == 0 { print; if ($0 == "GIT binary patch") state = 1; next }
