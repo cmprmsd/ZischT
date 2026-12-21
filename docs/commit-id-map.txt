@@ -1,0 +1,134 @@
+# Commit ids before and after the history rewrite of 2026-12-21
+# (author set to the publishing identity, commits signed, attribution lines removed; file contents unchanged).
+# Plans, findings and the guide written before that date cite the ids in the left column.
+# old-id new-id subject
+6af14e0 71c9c0b Add design for Warp without Warp's servers
+eb788e5 278d533 Add implementation plan for the patched terminal and Arch package
+9d6e1cc f295283 Ignore executor workspace
+0f91ab1 b583eea Add upstream pin, patch workflow and build container
+2f1771c e7f7bad Add headless run harness
+7db40bb 5431fdf Add network check script and logging stub server
+c0bb8b1 c33d012 Add patches 0001-0003 and the package recipe (not yet built)
+bea47f4 b6b49d5 Add preliminary outbound-calls audit from source reading
+de19ba4 fbc53c0 Add patch 0004 (no telemetry or version checks without a destination) and UI tour scripts
+6d10aaf 4517d2c Record observed server requests and make the UI tour work without a window manager
+2868f79 b7b3d81 Add patch 0005: hide account, plan, team and referral entries; local user identity
+3863556 c2aca41 Run the local-user test in the package check; ignore Python caches
+0b3ee0e a4c6801 Update the outbound-calls audit with observed results
+e02beda 7e5dc63 Add patch 0006: review fixes (websocket address, token exposure, trailing-dot host)
+5e4b933 25a8471 Add the shell token probe used for the package check
+009381f 6ff452b Record the two AI requests seen when a command is typed
+4d1b15d 4351c30 Add patch 0007: Drive start-up, own config folder, remaining entry points; package fixes
+532bd3b fb1843a Add plan 2 (companion server with a basic agent) and the protocol research it rests on
+967f90a 9c39068 server: scaffold and configuration
+189c681 f068996 server: protocol front with canned GraphQL answers and model list
+8bd6250 74185e4 server: agent turn over a scripted provider
+5da4b77 59c4b48 End-to-end agent check with the scripted provider
+733b7ba 861405a server: stateless history conversion and input echoes
+a1ad14b 7736792 server: tool catalogue for the six core tools
+aa0aa5f f634b58 server: OpenAI-compatible streaming provider
+9be38a1 21f0bda server: provider client refuses redirects and bounds error bodies
+cde3c75 a268301 server: system prompt, context guard, in-band errors and tool-call repair
+3c36a42 3c64be3 Add patch 0008: model list fetch and LAN connectivity
+15c1b7f b0cdcae Scripted OpenAI-compatible mock provider for end-to-end checks
+68388aa 10cc6a7 End-to-end checks on the OpenAI-compatible path
+82787b4 75a0019 Package the companion server with a systemd user unit and setup guide
+b8c9d75 ca75154 docs: keep secrets out of shell history and world-readable files in the server guide
+8f8d1d3 0e641cd Harden the agent server's request handling and provider path
+8ed5b13 2debaba Tighten config checks, log hygiene and turn edge cases
+528e801 31bedd1 Make the mock provider strict and update the unit and the guide
+536753e ecb6792 Correct the NetworkManager state names in patch 0008
+e0b3ac3 304e0c6 Add patch 0009: session sharing stays off, no cloud or credit wording
+b833106 3366e75 Add plan 3 (Drive store) and the Drive protocol research it rests on
+0cb0ea4 e3d9231 Add the Drive store core: SQLite objects, one monotonic clock, uids
+befeff9 9971dfb Answer the Drive poll and the sync-queue operations from the store
+4116b4b f9876ba Add the opt-in GraphQL capture and log websocket upgrade headers
+8b5d16a ed14b04 Prove the Drive store in the real terminal and record the findings
+37e81ca 3b26fc6 Keep the capture file private and say when e2e-drive checks are skipped
+2c97f63 80b2788 Answer trash, move, delete, edit access, actions and sharing refusals
+8620e3c 50574a8 Prove trash, restore and delete in the real terminal and record the findings
+b7aeabc ae65dcc Serve the Drive live-update websocket with a change hub and graceful shutdown
+7a592f8 9e04a7c Push committed Drive changes to every live-update subscriber
+d133f65 1e99039 Prove live updates, conflicts and reconnects with two real terminals
+4eb4cc7 47f14ab Count notebook edit holds so one give-up cannot release another terminal's
+7c1a9ad eee3e45 Count a created notebook's hold for its creator, so its give-up balances it
+a5c9dc4 c6123d9 Count the creator's hold only for notebooks created in a notebook pane
+aae8680 db201ce Add client patch 0010: no Drive share dialog in the login-free build
+6dc7a51 baaa49b Give the server a state directory, document Warp Drive, bump both packages
+c08addc 9d0c14c Apply the final review's server fixes
+c5ea05a cc20209 Document that a poll can still reset a second notebook editor
+3749946 4fd908a Answer GetAICreditAvailability: available, no Warp credit source
+9bf3d25 2816c03 Keep each object's newest 100 actions; make existing -wal and -shm files private
+3225109 c5b4c65 Websocket: separate pool for sockets before connection_init; drop pushes after a delete
+cdd9f4a edfedc1 Record that GetAICreditAvailability is answered now (finding 12)
+130cb9a 7257d63 Test that a silent socket alone does not clear holds; deleted-uid expiry on tokio time
+9c62481 d3da4d1 Add plan 4 (agent tools and extras) and the research it rests on
+5587a65 08d6ee0 Real-model baseline: e2e-real.sh against Melious, findings for three models
+4262dc8 f1e3f60 e2e-real: run isolated from the repository; key only for the server
+8e21e8a 12a1552 Agent: render what the request carries into the user turn
+155e56b bc1136a e2e-real: terminal runs as an unprivileged second user; self-test first
+8724d15 21f536f Attachments: bound every item, fence attached data, safer images
+1258622 26ac7c3 Agent: the user's Warp Drive rules reach the system message
+5939fdc 9bee715 Agent: offer the user's MCP tools and run them through the terminal
+c2eba49 b04cfd8 Drive rules: fit small windows, skip a rule that does not fit
+bffa2bf e36165d Agent: send input to running commands; answer queries typed while one runs
+8ec373d 7d3f794 Agent: plans and todos
+0b2a99e 82a333d send_input_to_command: send lines raw with a carriage return
+743c03c 1e8df22 Agent: questions to the user
+18a32e4 264a141 Plan 4: add Task 5b (approval card for input to a running command)
+0160c97 6e14abe Client patch 0011: approval card for input to a running command
+d6f8b83 a5efbed Plan 4: add Task 5c (CLI sub-task for prompts typed while a command runs)
+9b310ad aaf83b1 Agent: answer a prompt typed while a command runs in a CLI sub-task
+28918a9 d63cb68 Task 5b fix round 1: whole input on the card, plain text only in block mode
+13a8953 3bfc414 Task 5c fix round 1: close a CLI sub-task with its transcript
+349c7b8 ec9afab Plan 4: add Task 5d ("Always allow" starts unticked, client patch 0012)
+c9ba763 7f37c7f Client patch 0012: "Always allow" starts unticked on the write card
+56d1943 ae3d8c0 Agent: token usage for the context ring; /compact and auto-compaction
+02eaf9a 77dfb4f e2e-extras cli: clear the approvals record per run; strict settings check
+45fdd7f 271abaa One-shot helpers: next command, prompt suggestion, # search, autofill, commit text, rename, title
+74186b6 4f9ef99 Task 8 fix round 1: older summaries, todo list after a summary, one estimate
+045dc19 36d80dc Task 9 fix round 1: automatic and PR-text helpers off by default, hidden format characters, docs of what is sent
+2aaf743 156197e Provider boundary: merge adjacent user messages, max_tokens_field, no provider error text in the log
+e30236b 5920a79 Agent context: bounded left-out rule names, unique MCP names, resource listing within the MCP share, todos after a summary, CLI sub-task routing
+ef5d7bf ff196dd Tools: 1024-byte inputs, one-line line mode, plan title and search checks, ask_user "no answer"
+24a3626 fa8815e e2e: input-long within 1024 bytes, merged user turns in expectations, e2e-real cleanup checks; plan findings
+58e983d f567a4a ask_user: take option objects by their label
+eaf1710 c3fe939 Real-model tuning: ask before a destructive choice, stay in the directory; harder e2e-real scenarios
+36f5aae 5932f3e Plan: findings from Task 10 (real-model tuning)
+c3b9c07 ecd4822 Server: last decided fixes before the guide
+c70d900 fb0c3d5 Example config: every setting with its default, checked by the loader
+18c61d1 7fa42ad Client patch 0012: a new blocked write starts with "Always allow" unticked
+855fe12 e99d648 Guide, spec and endpoint audit for the agent extras
+2c7cb65 27b60f1 ask_user: an option object's description follows its label; hidden format characters stripped
+f10b550 efbbcd3 e2e-real: offline judges with a self-check, a working directory of prepared files only; Task 10 findings corrected
+9015c33 50f6595 Server: repair kinds from a typed error, the last repair round logged, every tool type classified
+4335ace f459b03 Client patch 0012: one click ticks a new card's "Always allow"; cli-tick phase; input-long waits
+e349db4 10be338 Guide and spec: every unavailable tool type, debug logging, both reset steps, real-run caveats
+cfa06ac fb4fe4a Guide: release 5's tick guard is a precaution; take-over button only in the command view; note on the final real-model rounds
+b07f96b f039858 e2e-real judges: no modal excuses, auxiliaries seen, the choice asked about; failing cases for every judge
+0cb23c4 9cdf37b Server: every tool spec counts against the window; context_window at least 2048
+8ed8a0b 2ca6b58 Server: project rule files bounded, fenced and dropped for a small window
+84cdab3 2e16b20 Server: a summary stays in fit, is sized to the window, never re-summarised alone
+b4d3257 391e604 Server: say why a provider is unreachable; stream_options off for good only when named
+0171577 e7f77b3 Server: arriving results in closed transcripts, provider ids escaped, larger review bodies
+07181f6 cb04f4d Server: AtomicU32::try_update for the usage-off count (fetch_update is deprecated)
+9edbb32 e4cd13e e2e-real: read what the model left without the key and never through a link
+05adb5a 342202a Server tests: rebuild tracing's interest cache in the forged-id log test
+acfbb14 3afb845 Client patch 0012 also covers the read card's "Always allow"; warp-local release 6
+7444c84 7104474 run-headless: wait for the shell to be ready before the UI steps
+c941ab0 7cb0e0d Plan: findings from the final review
+63a9c10 2b5084b Summaries: a floor for their size, marker-only ones fail; a summary that must go goes first
+b8a3d2d 8d09e51 netcheck and e2e-real: strace with --seccomp-bpf; key-file deletion NUL-separated
+c367c23 49496de Server package 0.3.0
+6ea9b30 7d466ca Terminal package check(): run the channel-state tests in a process of their own
+3637d51 d70a6da Plan and guide: findings from Task 11, the real run of 2026-12-21
+0763e65 0e8cff1 Plan: rename the product to ZischT, with its own logo, notice and licence files
+497169d 42e1b0c Plan: logo C confirmed; no zt command (an AUR terminal has that name)
+0204b3f 1350f3b Server: call it zischt-server (crate zischt_server, 0.4.0, AGPL-3.0-only)
+8f2461a 6af8e40 Scripts and tools: ZischT names; terminal-side names from scripts/names.sh
+c620cb9 94ce247 Guide: ZischT and zischt-server, with a section for warp-local builds
+d1177b1 7695647 Review follow-ups for Task 1: own process for the log-forging test, anchored terminal-file pattern, small texts
+e9f1c34 9c716d4 Terminal: call it ZischT (patch 0013), package zischt, scripts and guide follow
+5d2caa3 8af9a12 Review follow-ups for Task 2
+db48c4d 4afab14 Logo: the ZischT mark, its generator, patch 0014 and hicolor icons
+299ca9a ad440fb Patches: re-exported without attribution lines in the commit messages
