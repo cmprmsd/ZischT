@@ -316,11 +316,17 @@ Each step is usable by itself.
    (next command, prompt suggestion, `#` command search, workflow autofill,
    commit and pull request text, conversation titles, rename); prompt and
    tool wording tuned on glm-5.3 and deepseek-v4.1-flash, every real
-   scenario passing twice on both. Reported unavailable (never offered to
-   the model, or answered with "nothing"): sub-agents and orchestration,
-   agent-to-agent messages, computer use, recording, artifacts, codebase
-   search and indexing, fetching another conversation, skills, voice
-   input, passive suggestions, shared-block titles, cloud conversations.
+   scenario passing twice on both. Never offered to the model (every other
+   protocol tool type, listed in the server's `NOT_OFFERED` and checked
+   against the protocol by a test): codebase search, the old file glob,
+   suggested plans, prompts and new conversations, opening code review
+   and review comments, project setup, handing a running command to the
+   user, sub-agents as a model tool, orchestration (run agents, wait for
+   events, agent-to-agent messages), computer use, recording, artifact
+   uploads, fetching another conversation, skills. The server has no web
+   search tool, so the profile's web search switch does nothing. Answered
+   with "nothing" or not wired: voice input, passive suggestions,
+   shared-block titles, cloud conversations.
 5. **Claude Code provider.**
 
 ### Decisions made while building step 4
