@@ -90,6 +90,10 @@ _cargo_env() {
     export RUSTFLAGS="-C link-arg=-fuse-ld=mold -C symbol-mangling-version=v0 --remap-path-prefix=${srcdir}=/build"
     export CFLAGS+=" -ffile-prefix-map=${srcdir}=/build"
     export CXXFLAGS+=" -ffile-prefix-map=${srcdir}=/build"
+    # Shown on the About page and by --version (patch 0015). GIT_RELEASE_TAG
+    # stays unset: it would switch on update checks and other release-only
+    # behaviour.
+    export ZISCHT_VERSION="${pkgver}-${pkgrel}"
 }
 
 prepare() {
@@ -174,14 +178,17 @@ exec ${opt_dir}/zischt "\${flags[@]}" "\$@"
 LAUNCHER
     chmod 755 "${pkgdir}/usr/bin/${pkgname}"
 
-    # Licences. LICENSE (the AGPL text, a copy of upstream's LICENSE-AGPL)
-    # and NOTICE come from the repository; LICENSE-MIT covers upstream's UI
+    # Licences. LICENSE (the plain GNU AGPL v3 text) and NOTICE come from
+    # the repository; upstream's LICENSE-AGPL (the same text below Denver
+    # Technologies' copyright line) is installed unchanged as
+    # LICENSE-AGPL-Warp; LICENSE-MIT covers upstream's UI
     # framework crates. The fonts are embedded in the binary, so their
     # licence files are installed here too (they are also appended to
     # upstream's THIRD_PARTY_LICENSES.txt).
     local lic="${pkgdir}/usr/share/licenses/${pkgname}"
     install -Dm644 "${srcdir}/LICENSE" "${lic}/LICENSE"
     install -Dm644 "${srcdir}/NOTICE" "${lic}/NOTICE"
+    install -Dm644 LICENSE-AGPL "${lic}/LICENSE-AGPL-Warp"
     install -Dm644 LICENSE-MIT "${lic}/LICENSE-MIT"
     install -Dm644 app/assets/bundled/fonts/roboto/LICENSE.txt "${lic}/OFL-Roboto.txt"
     install -Dm644 app/assets/bundled/fonts/hack/LICENSE.md "${lic}/LICENSE-Hack.md"

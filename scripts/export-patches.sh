@@ -2,12 +2,13 @@
 # Regenerate patches/ from the commits on upstream's `local` branch above the pin.
 #
 # After an upstream update (new pin), the series is rebuilt like this:
-#   1. apply 0001…0015 to the new pin on a fresh `local` (git am --3way) and
-#      resolve conflicts by hand. 0001…0013 are hand-written; 0014 (logo
-#      files) comes from branding/build.py and 0015 (the glyph U+E500 in the
-#      bundled Roboto fonts) from branding/patch_font_glyph.py: if upstream
-#      changed those files, run the generator again instead (branding/README.md);
-#   2. do NOT apply 0016 "Say ZischT in the interface": it is generated.
+#   1. apply 0001…0016 to the new pin on a fresh `local` (git am --3way) and
+#      resolve conflicts by hand. 0001…0013 and 0015 (the package version on
+#      the About page and in --version) are hand-written; 0014 (logo files)
+#      comes from branding/build.py and 0016 (the glyph U+E500 in the bundled
+#      Roboto fonts) from branding/patch_font_glyph.py: if upstream changed
+#      those files, run the generator again instead (branding/README.md);
+#   2. do NOT apply 0017 "Say ZischT in the interface": it is generated.
 #      Run scripts/rebrand.py instead, read build/rebrand/unrewritten.txt
 #      (must be empty: classify each new literal in scripts/rebrand-rules.toml),
 #      the "matched nothing" warnings (rules whose literal upstream changed),
@@ -17,9 +18,9 @@
 #      build/rebrand/rewritten.txt, then commit as ZischT <zischt@localhost>
 #      with the same message;
 #   3. the regeneration check must then pass:
-#        scripts/rebrand.py --check --from <font commit (0015)> --strict
-#      (it rebuilds the text from the commit below 0016 and fails on any
-#      difference, unclassified literal, dead [[string]] rule or stale test
+#        scripts/rebrand.py --check --from <font commit (0016)> --strict
+#      (it rebuilds the text from the commit below 0017 and fails on any
+#      difference, unclassified literal, dead [[string]] or [[file]] rule or stale test
 #      literal; plain --check on the finished tree only confirms that nothing
 #      is left to rewrite), and this script exports.
 set -euo pipefail

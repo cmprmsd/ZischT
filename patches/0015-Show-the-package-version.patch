@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Mon, 21 Dec 2026 15:50:59 +0100
+Subject: [PATCH] Show the package version
+
+Builds without a release tag showed the placeholder v#.##.### on the About
+page and <unknown> for --version. Both display sites now fall back to
+ZISCHT_VERSION, read at compile time with option_env!; the package sets it
+to its pkgver-pkgrel and scripts/build-terminal.sh to a development value.
+
+Nothing else reads it: GIT_RELEASE_TAG stays unset, so the release-only
+behaviour it unlocks (update checks, changelog, version headers, remote
+server download paths) stays off.
+---
+ app/src/settings_view/about_page.rs | 6 +++++-
+ crates/warp_cli/src/lib.rs          | 9 ++++++---
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/settings_view/about_page.rs b/app/src/settings_view/about_page.rs
+index 5655238..ddc44f4 100644
+--- a/app/src/settings_view/about_page.rs
++++ b/app/src/settings_view/about_page.rs
+@@ -72,7 +72,11 @@ impl SettingsWidget for AboutPageWidget {
+             "bundled/svg/warp-logo-with-dark-title.svg"
+         };
+ 
+-        let version = ChannelState::app_version().unwrap_or("v#.##.###");
++        // Builds without a release tag show the package version (ZISCHT_VERSION, set at build
++        // time by the package or the build script) instead of the placeholder.
++        let version = ChannelState::app_version()
++            .or(option_env!("ZISCHT_VERSION"))
++            .unwrap_or("v#.##.###");
+ 
+         let version_text = ui_builder
+             .span(version.to_string())
+diff --git a/crates/warp_cli/src/lib.rs b/crates/warp_cli/src/lib.rs
+index 24e0e9d..72168f8 100644
+--- a/crates/warp_cli/src/lib.rs
++++ b/crates/warp_cli/src/lib.rs
+@@ -845,10 +845,13 @@ pub fn binary_name() -> Option<String> {
+ /// The version string shown for `--version` / `-V`.
+ ///
+ /// Sourced from [`ChannelState::app_version`], which is populated from the
+-/// `GIT_RELEASE_TAG` env var at compile time. Falls back to a placeholder for
+-/// untagged builds (e.g. local `cargo run`).
++/// `GIT_RELEASE_TAG` env var at compile time. Untagged builds show the
++/// package version from `ZISCHT_VERSION` (set at compile time by the package or
++/// the build script), else a placeholder (e.g. local `cargo run`).
+ pub fn version_string() -> &'static str {
+-    ChannelState::app_version().unwrap_or("<unknown>")
++    ChannelState::app_version()
++        .or(option_env!("ZISCHT_VERSION"))
++        .unwrap_or("<unknown>")
+ }
+ 
+ #[cfg(test)]

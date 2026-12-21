@@ -5,15 +5,18 @@ Upstream patched its own mark into every bundled Roboto file at U+E500; the
 terminal prints that codepoint in front of the agent's "working" status text.
 This script overwrites the outline of that one glyph with the ZT glyph (the
 same two polygons as branding/glyph.svg), keeps its advance width and box, and
-renames it from warpLogo to zischtLogo. Nothing else in the font changes;
-the head table's modification time is kept too, so the output is the same
-bytes on every run.
+renames it from warpLogo to zischtLogo, and appends a change notice to the
+version string (name ID 5, every platform record): "; modified for ZischT:
+glyph U+E500 replaced" (once; a second run does not append it again).
+Nothing else in the font changes; the head table's modification time is kept
+too, so the output is the same bytes on every run.
 
 The fonts are Roboto. Upstream ships them with the SIL Open Font License 1.1
 (the LICENSE.txt next to them); the name tables of the five Roboto 2.137 files
 say Apache License 2.0 (RobotoFlex says OFL 1.1). Both licences allow modified
-versions; the name tables and copyright notices are kept unchanged, and
-NOTICE in the repository root records the change. No Reserved Font Name is
+versions; the copyright notices and licence entries of the name tables are
+kept unchanged, the version string says the file was modified, and NOTICE
+in the repository root records the change. No Reserved Font Name is
 declared, so the files keep their names.
 
 Needs the fontTools package (Debian: python3-fonttools). Usage:
@@ -27,6 +30,7 @@ from fontTools.ttLib import TTFont
 
 CODEPOINT = 0xE500
 NEW_NAME = "zischtLogo"
+CHANGE_NOTE = "; modified for ZischT: glyph U+E500 replaced"
 # branding/glyph.svg, 24 x 24 view box, y pointing down.
 POLYGONS = [
     [(3.29, 4.38), (23.4, 4.38), (22.83, 7.63), (14.58, 7.63), (5.67, 16.37),
@@ -76,6 +80,11 @@ def patch(path, out_dir):
     glyf[NEW_NAME] = new
     new.recalcBounds(glyf)
     hmtx[NEW_NAME] = (advance, new.xMin)
+    for record in font["name"].names:
+        if record.nameID == 5:
+            text = record.toUnicode()
+            if CHANGE_NOTE not in text:
+                record.string = text + CHANGE_NOTE
     out = os.path.join(out_dir, os.path.basename(path))
     font.save(out)
     return old_name, (new.xMin, new.yMin, new.xMax, new.yMax)

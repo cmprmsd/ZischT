@@ -108,6 +108,9 @@ pattern = '''(?x)
   | \bcloud\ handoff\ will\ also\ use\ Warp\b | \b[Ss]hared\ (?:by|from)\ Warp\b
   | \bWarp-assisted\b | \bWarp\ [Ee]nvironments\b | \bdirectly\ in\ Warp\b
   | \bthe\ Warp\ upgrade\ page\b | \bWarp\ on\ Web\b | \bWarp\ [Dd]esktop\b
+  | \bsharing\ Warp\ with\ friends\b | \bWarp\ routes\ eligible\ requests\b
+  | \bWarp\ is\ temporarily\ overloaded\b
+  | \bWarp(?:'s|’s)?\ SSH\ [Ee]xtension\b | \bWarp(?:'s|’s)\ extension\b
 '''
 reason = "Warp the company's cloud: accounts, users, sign-in, hosted models and infrastructure, referrals, billing, shared objects, cloud environments, the upgrade page, Warp on Web (none of it offered by this build; the text stays true by naming Warp)"
 
@@ -1254,8 +1257,8 @@ reason = "prose (reviewed)"
 [[string]]
 file = "app/src/terminal/view/ambient_agent/harness_selector.rs"
 old = "This conversation is with the Warp Agent, so the cloud handoff will also use Warp"
-action = "rewrite"
-reason = "prose (reviewed)"
+new = "This conversation is with the agent, so the cloud handoff will also use Warp"
+reason = "prose (reviewed): the agent mid-sentence, the handoff is Warp's cloud"
 [[string]]
 file = "app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs"
 old = "You can now share drive objects, in Warp or on the web, with anyone - Warp user or not. Click Share in the Warp Drive menu or the pane header to share via link or email."
@@ -1557,3 +1560,31 @@ reason = "message of a failed assertion or expect, not compared"
 file = "app/src/workspace/view_tests.rs"
 fragment = "Warp Drive to"
 reason = "message of a failed assertion or expect, not compared"
+
+# ---------------------------------------------------------------------------
+# Named non-Rust resources: exact whole lines ([[file]] rules). These two
+# templates are written into the user's files ("Create new tab config", the
+# default worktree config); the directories they name are the ones this build
+# uses on Linux (warp_core::paths::data_dir() is ~/.local/share/zischt, and
+# tab_configs, default_tab_configs and worktrees live under it). The docs link
+# stays (decision: links to docs.warp.dev remain).
+[[file]]
+file = "app/resources/tab_configs/new_tab_config_template.toml"
+old = "# Warp Tab Config"
+new = "# ZischT Tab Config"
+[[file]]
+file = "app/resources/tab_configs/new_tab_config_template.toml"
+old = "# Stored in ~/.warp/tab_configs/ — rename this file and edit anytime!"
+new = "# Stored in ~/.local/share/zischt/tab_configs/ — rename this file and edit anytime!"
+[[file]]
+file = "app/resources/tab_configs/new_tab_config_template.toml"
+old = "# Tip: Ask Oz to update this tab config for you using /skills -> /update-tab-config!"
+new = "# Tip: Ask the agent to update this tab config for you using /skills -> /update-tab-config!"
+[[file]]
+file = "app/resources/tab_configs/default_worktree.toml"
+old = "# Stored in ~/.warp/default_tab_configs/ — you can customize this file!"
+new = "# Stored in ~/.local/share/zischt/default_tab_configs/ — you can customize this file!"
+[[file]]
+file = "app/resources/tab_configs/default_worktree.toml"
+old = "# worktrees under ~/.warp/worktrees/<repo-name>/<worktree-name> for your"
+new = "# worktrees under ~/.local/share/zischt/worktrees/<repo-name>/<worktree-name> for your"

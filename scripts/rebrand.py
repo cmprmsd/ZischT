@@ -13,7 +13,9 @@ What it touches
     rules name, only on clap-derived types);
   * the `description:` line of bundled skill files (shown in the slash menu);
   * a handful of exact code snippets ([[code]] rules), where a label comes
-    from a Debug name and no literal exists to rewrite.
+    from a Debug name and no literal exists to rewrite;
+  * exact whole lines of named non-Rust resources ([[file]] rules) whose text
+    is shown or written for the user (tab-config templates).
 Nothing else: comments, identifiers and the rest of each file are kept byte
 for byte.
 
@@ -23,8 +25,9 @@ Usage
                                                 from what the rules produce
                                                 (from REV's files when given,
                                                 else from the tree itself)
-  --strict                                      also exit 1 on [[string]]
-                                                rules that matched nothing and
+  --strict                                      also exit 1 on [[string]] and
+                                                [[file]] rules that matched
+                                                nothing and
                                                 on test files still holding a
                                                 rewritten text in its old
                                                 wording (stale-tests.txt)
@@ -33,7 +36,7 @@ Usage
       scripts/rebrand.py --check --from <font commit> --strict
   (the font commit is the one below "Say ZischT in the interface").
   Reports go to build/rebrand/ (rewritten.txt, excluded.txt,
-  unrewritten.txt, stale-tests.txt, summary.txt).
+  unrewritten.txt, stale-tests.txt, file-lines.txt, summary.txt).
 
 Python 3.11+ standard library only. Deterministic and idempotent.
 """
@@ -403,6 +406,9 @@ class Rules:
                 self.strings[(s['file'], done)].append(dict(s, is_new=True, rule=s))
         self.string_files = {f for f, _ in self.strings}
         self.code = data.get('code', [])
+        # [[file]]: named non-Rust resources whose text is shown or written
+        # for the user; each rule replaces one exact whole line.
+        self.file_lines = [dict(f, used=0) for f in data.get('file', [])]
         self.test_fragment_ok = {(t['file'], t['fragment']): t['reason']
                                  for t in data.get('test_fragment_ok', [])}
 
@@ -797,6 +803,22 @@ def stale_test_fragments(rules, stats, outputs):
     return hits
 
 
+def process_file_lines(rules, rel, src):
+    """Apply the [[file]] rules of one file: each replaces an exact whole
+    line. A line already in its new form counts as done (and uses the rule)."""
+    lines = src.split('\n')
+    done = []
+    for r in (r for r in rules.file_lines if r['file'] == rel):
+        for i, line in enumerate(lines):
+            if line == r['old']:
+                lines[i] = r['new']
+                r['used'] += 1
+                done.append((i + 1, r['old'], r['new']))
+            elif line == r['new']:
+                r['used'] += 1
+    return '\n'.join(lines), done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--root', default=os.path.join(REPO, 'upstream'))
@@ -852,6 +874,15 @@ def main():
     for rel in skills:
         if not rules.skip_reason(rel):
             outputs[rel] = process_skill(rules, rel, outputs[rel], stats)
+    file_lines_done = []
+    for rel in sorted({r['file'] for r in rules.file_lines}):
+        if rel not in outputs:
+            try:
+                inputs[rel] = outputs[rel] = original(rel)
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                continue   # the rules for it count as dead below
+        outputs[rel], done = process_file_lines(rules, rel, outputs[rel])
+        file_lines_done += [(rel, *d) for d in done]
 
     changed = []
     for rel, new in outputs.items():
@@ -870,14 +901,23 @@ def main():
             f.write(f'{rel}:{line}\t{frag!r}\t(rewritten at {src})\n')
     unused = [s for v in rules.strings.values() for s in v if not s.get('is_new') and s['used'] == 0]
     unused_ctx = [c['name'] for c in rules.contexts if c['used'] == 0]
+    unused_files = [r for r in rules.file_lines if r['used'] == 0]
+    with open(os.path.join(args.report, 'file-lines.txt'), 'w') as f:
+        for rel, line, old, new in file_lines_done:
+            f.write(f'{rel}:{line}\t{old!r}\t->\t{new!r}\n')
     print(f'rebrand: {len(stats.rewritten)} literals rewritten, '
           f'{len(stats.excluded)} excluded, {len(stats.unrewritten)} unclassified, '
-          f'{len(stats.code)} code rules; {len(changed)} files '
+          f'{len(stats.code)} code rules, {len(rules.file_lines) - len(unused_files)} file-line '
+          f'rules; {len(changed)} files '
           f'{"differ" if args.check else "changed"}')
     if unused:
         print(f'rebrand: {len(unused)} [[string]] rules matched nothing:', file=sys.stderr)
         for s in unused:
             print(f'  {s["file"]}: {s["old"][:80]!r}', file=sys.stderr)
+    if unused_files:
+        print(f'rebrand: {len(unused_files)} [[file]] rules matched nothing:', file=sys.stderr)
+        for r in unused_files:
+            print(f'  {r["file"]}: {r["old"][:80]!r}', file=sys.stderr)
     if unused_ctx:
         print(f'rebrand: [[context]] rules that matched nothing (for information): '
               f'{", ".join(unused_ctx)}', file=sys.stderr)
@@ -886,7 +926,7 @@ def main():
               f'wording ({os.path.join(args.report, "stale-tests.txt")}):', file=sys.stderr)
         for rel, line, frag, src in stale:
             print(f'  {rel}:{line}: {frag[:80]!r}', file=sys.stderr)
-    failed = bool(stats.unrewritten) or (args.strict and bool(unused or stale))
+    failed = bool(stats.unrewritten) or (args.strict and bool(unused or stale or unused_files))
     if args.check:
         for rel in changed:
             print(f'  differs: {rel}')
