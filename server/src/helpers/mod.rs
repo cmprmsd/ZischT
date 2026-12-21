@@ -111,6 +111,7 @@ pub async fn complete(
         ],
         tools: Vec::new(),
         max_tokens: Some(max_tokens),
+        continuity: Default::default(),
     };
     let started = Instant::now();
     let call = async {

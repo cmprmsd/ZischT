@@ -895,6 +895,15 @@ async fn system_message_and_history_reach_the_provider() {
     assert!(chat.messages[0]
         .content
         .contains("Working directory: /work/project"));
+    // The environment section is handed over by position, and the
+    // conversation (with its task) is named.
+    let range = chat.continuity.environment.clone().expect("an environment section");
+    let section = &chat.messages[0].content[range];
+    assert!(section.starts_with("\n## Environment\n\n- "), "{section:?}");
+    assert!(section.contains("Working directory: /work/project"));
+    assert!(!section["\n## Environment\n\n".len()..].contains("## "), "only the section: {section:?}");
+    let conversation = chat.continuity.conversation.as_deref().expect("a conversation");
+    assert!(conversation.starts_with("C\u{1f}"), "{conversation:?}");
     let contents: Vec<&str> = chat.messages[1..]
         .iter()
         .map(|m| m.content.as_str())

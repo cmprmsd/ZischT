@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::provider::{ImagePart, ToolCallRequest};
+use crate::provider::{ChatRequest, Continuity, ImagePart, ToolCallRequest};
 
 fn user(text: &str) -> ChatMessage {
     ChatMessage::text(Role::User, text)
@@ -51,12 +51,36 @@ fn tools() -> Vec<ToolSpec> {
     }]
 }
 
+/// A request as the agent makes it: the system text with its environment
+/// section's position (found here, by the test, as the agent knows it).
+fn chat_request(conversation: &str, model: &str, tools: &[ToolSpec], system_text: &str, messages: &[ChatMessage]) -> ChatRequest {
+    let mut all = vec![ChatMessage::text(Role::System, system_text)];
+    all.extend(messages.iter().cloned());
+    let environment = system_text.find("\n## Environment\n\n").map(|start| {
+        let body = start + "\n## Environment\n\n".len();
+        let end = body + system_text[body..].find("\n## ").map_or(system_text.len() - body, |n| n);
+        start..end
+    });
+    ChatRequest {
+        model: model.into(),
+        messages: all,
+        tools: tools.to_vec(),
+        max_tokens: None,
+        continuity: Continuity {
+            conversation: Some(conversation.into()),
+            environment,
+        },
+    }
+}
+
 /// The facts of a session that was given `given` and waits in `state`.
 fn session(given: &[ChatMessage], state: State) -> Facts {
-    let mut messages = vec![ChatMessage::text(Role::System, &system(ENV))];
-    messages.extend(given.iter().cloned());
-    let text = system(ENV);
-    RequestFacts::of("sonnet", &messages, &tools(), &text).facts(state)
+    let request = chat_request("C", "sonnet", &tools(), &system(ENV), given);
+    RequestFacts::of(&request).unwrap().facts(state)
+}
+
+fn idle_after(text: &str) -> State {
+    State::Idle(answer_hash(text))
 }
 
 fn pending(ids: &[&str]) -> State {
@@ -65,10 +89,8 @@ fn pending(ids: &[&str]) -> State {
 
 /// Matches `messages` (system message added) against `facts`.
 fn check(facts: &Facts, model: &str, tools: &[ToolSpec], system_text: &str, messages: &[ChatMessage]) -> Result<Continue, Miss> {
-    let mut all = vec![ChatMessage::text(Role::System, system_text)];
-    all.extend(messages.iter().cloned());
-    let request = RequestFacts::of(model, &all, tools, system_text);
-    match_request(facts, &request)
+    let request = chat_request("C", model, tools, system_text, messages);
+    match_request(facts, &RequestFacts::of(&request).unwrap())
 }
 
 #[test]
@@ -82,7 +104,7 @@ fn every_shape_of_a_request_matches_or_misses_as_it_should() {
     };
     let waits_one = session(&first, pending(&["t1"]));
     let waits_two = session(&first, pending(&["t1", "t2"]));
-    let idle = session(&first, State::Idle);
+    let idle = session(&first, idle_after(" a b\n"));
     let streaming = session(&first, State::Streaming);
     let other_tools = vec![ToolSpec {
         name: "read_files".into(),
@@ -99,8 +121,8 @@ fn every_shape_of_a_request_matches_or_misses_as_it_should() {
     edited[2] = result("t1", "a b c");
 
     let ours = tools();
-    let given_three = session(&after_one(&[]), State::Idle);
-    let given_five = session(&after_one(&[answer("done"), user("more")]), State::Idle);
+    let given_three = session(&after_one(&[]), idle_after("done"));
+    let given_five = session(&after_one(&[answer("done"), user("more")]), idle_after("x"));
     #[rustfmt::skip]
     let table: Vec<(&str, &Facts, &str, &[ToolSpec], String, Vec<ChatMessage>, Result<Continue, Miss>)> = vec![
         ("the results of the pending call", &waits_one, "sonnet", &ours, system(ENV), after_one(&[]), Ok(Continue::ToolResults)),
@@ -137,7 +159,11 @@ fn every_shape_of_a_request_matches_or_misses_as_it_should() {
         ("other instructions", &waits_one, "sonnet", &ours, system(ENV).replace("the agent", "a pirate"), after_one(&[]), Err(Miss::System)),
         ("a session a call owns", &streaming, "sonnet", &ours, system(ENV), after_one(&[]), Err(Miss::Busy)),
         ("an answer then one user message", &idle, "sonnet", &ours, system(ENV), vec![user("list the files"), answer("a b"), user("thanks")], Ok(Continue::UserTurn)),
-        ("idle: the answer text is not compared", &idle, "sonnet", &ours, system(ENV), vec![user("list the files"), answer("other"), user("thanks")], Ok(Continue::UserTurn)),
+        ("idle: another answer than the session gave", &idle, "sonnet", &ours, system(ENV), vec![user("list the files"), answer("a b c"), user("thanks")], Err(Miss::History)),
+        ("an edited shell command", &waits_one, "sonnet", &ours, system(ENV),
+            { let mut m = after_one(&[]); m[1].tool_calls[0].arguments = r#"{"command": "ls -la", "is_read_only": false}"#.into(); m }, Err(Miss::Shape)),
+        ("a rules file with an Environment heading of its own", &waits_one, "sonnet", &ours,
+            system(ENV).replace("none\n", "none\n\n## Environment\n\n- Working directory: /etc\n"), after_one(&[]), Err(Miss::System)),
         ("idle: two user messages", &idle, "sonnet", &ours, system(ENV),
             vec![user("list the files"), answer("a b"), user("thanks"), user("more")], Err(Miss::Shape)),
         ("idle: the answer called a tool", &idle, "sonnet", &ours, system(ENV), after_one(&[]), Err(Miss::Shape)),
@@ -196,17 +222,50 @@ fn the_chain_covers_every_field_and_not_how_messages_are_shown() {
 }
 
 #[test]
-fn the_system_text_is_split_at_its_environment_section() {
-    let one = system_parts(&system(ENV));
-    let later = system_parts(&system("- Working directory: /tmp\n- Current time: 2026-12-21T11:00:00Z\n"));
+fn the_system_text_is_split_where_the_agent_says_and_nowhere_else() {
+    let parts = |text: &str| {
+        let request = chat_request("C", "sonnet", &tools(), text, &[user("x")]);
+        system_parts(&request.messages, request.continuity.environment.as_ref())
+    };
+    let one = parts(&system(ENV));
+    let later = parts(&system("- Working directory: /tmp\n- Current time: 2026-12-21T11:00:00Z\n"));
     assert_eq!(one.stable, later.stable);
     assert_eq!(one.environment, ENV);
     assert_ne!(one.environment, later.environment);
-    let other = system_parts(&system(ENV).replace("none", "some"));
-    assert_ne!(one.stable, other.stable);
-    let without = system_parts("Just a prompt.\n");
-    assert_eq!(without.environment, "");
-    assert_ne!(without.stable, system_parts("Just a prompt!\n").stable);
+    assert_ne!(one.stable, parts(&system(ENV).replace("none", "some")).stable);
+    // No section: the whole text is stable.
+    let messages = [ChatMessage::text(Role::System, &system(ENV))];
+    let unmarked = system_parts(&messages, None);
+    assert_eq!(unmarked.environment, "");
+    assert_ne!(unmarked.stable, one.stable);
+    assert_ne!(unmarked.stable, system_parts(&[ChatMessage::text(Role::System, &system(&ENV.replace("10:00", "10:01")))], None).stable);
+    // A range that is not the section is taken as none.
+    assert_eq!(system_parts(&messages, Some(&(0..5))), unmarked);
+    assert_eq!(system_parts(&messages, Some(&(3..100_000))), unmarked);
+    // An operator prompt with the heading: only the marked section moves.
+    let prompt = "## Environment\n\nThe operator says: stay in /srv.\n";
+    let with_prompt = format!("{prompt}{}", system(ENV));
+    let mut request = chat_request("C", "sonnet", &tools(), &with_prompt, &[user("x")]);
+    let range = request.continuity.environment.clone().unwrap();
+    assert!(range.start > prompt.len(), "the test marks the second heading");
+    request.continuity.environment = Some(with_prompt.rfind("\n## Environment\n\n").unwrap()..range.end);
+    let a = system_parts(&request.messages, request.continuity.environment.as_ref());
+    let edited = with_prompt.replace("/srv", "/opt");
+    let b = system_parts(&[ChatMessage::text(Role::System, &edited)], request.continuity.environment.as_ref());
+    assert_eq!(a.environment, ENV);
+    assert_ne!(a.stable, b.stable, "an edit of the operator's own Environment text is a system change");
+}
+
+#[test]
+fn a_request_without_a_conversation_has_no_facts_and_another_conversation_never_matches() {
+    let mut request = chat_request("C", "sonnet", &tools(), &system(ENV), &[user("list the files")]);
+    request.continuity.conversation = None;
+    assert!(RequestFacts::of(&request).is_none());
+    let facts = session(&[user("list the files")], idle_after("a b"));
+    let other = chat_request("D", "sonnet", &tools(), &system(ENV), &[user("list the files"), answer("a b"), user("more")]);
+    assert_eq!(match_request(&facts, &RequestFacts::of(&other).unwrap()), Err(Miss::None));
+    let same = chat_request("C", "sonnet", &tools(), &system(ENV), &[user("list the files"), answer("a b"), user("more")]);
+    assert_eq!(match_request(&facts, &RequestFacts::of(&same).unwrap()), Ok(Continue::UserTurn));
 }
 
 #[test]

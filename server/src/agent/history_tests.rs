@@ -146,7 +146,8 @@ fn history_shell_result(id: &str, output: &str) -> message::Message {
     history_result(
         id,
         message::tool_call_result::Result::RunShellCommand(RunShellCommandResult {
-            command: "c".into(),
+            // Results of older terminals name no command.
+            command: String::new(),
             result: Some(finished(output)),
             ..Default::default()
         }),
@@ -158,6 +159,31 @@ fn roles(turn: &Turn) -> Vec<Role> {
 }
 
 const CANCELLED: &str = "The user rejected or cancelled this tool call.";
+
+#[test]
+fn a_command_edited_before_it_ran_is_reported_as_it_ran() {
+    let ran = |id: &str, command: &str| {
+        history_result(
+            id,
+            message::tool_call_result::Result::RunShellCommand(RunShellCommandResult {
+                command: command.into(),
+                result: Some(finished("out")),
+                ..Default::default()
+            }),
+        )
+    };
+    let request = with_history(
+        resume(),
+        vec![history_query("a"), history_call("K", "ls"), ran("K", "ls -la")],
+    );
+    let turn = read(&request);
+    let arguments: serde_json::Value = serde_json::from_str(&turn.history[1].tool_calls[0].arguments).unwrap();
+    assert_eq!(arguments["command"], "ls -la");
+    assert_eq!(arguments["is_read_only"], false, "the other arguments stay");
+    let unedited = read(&with_history(resume(), vec![history_query("a"), history_call("K", "ls"), ran("K", "ls")]));
+    let plain = read(&with_history(resume(), vec![history_query("a"), history_call("K", "ls"), history_shell_result("K", "out")]));
+    assert_eq!(unedited.history[1].tool_calls, plain.history[1].tool_calls);
+}
 
 #[test]
 fn history_maps_message_kinds() {

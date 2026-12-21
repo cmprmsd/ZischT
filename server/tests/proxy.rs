@@ -66,6 +66,7 @@ async fn proxy_variables_are_ignored() {
         }],
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     };
     let events: Vec<_> = provider.stream(request).await.unwrap().collect().await;
 

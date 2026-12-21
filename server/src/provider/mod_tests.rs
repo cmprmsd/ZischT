@@ -23,6 +23,7 @@ fn request() -> ChatRequest {
         }],
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     }
 }
 

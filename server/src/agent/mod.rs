@@ -714,13 +714,16 @@ async fn respond(
     let project_within = context::ProjectFiles::Within(
         rules::allowance(offer.messages_window).min(context::PROJECT_RULES_CHARS),
     );
+    // Where the newest system message holds its environment section.
+    let environment_range = std::sync::Mutex::new(None);
     let chat_messages = |rules_section: Option<&str>, project: context::ProjectFiles| {
-        let mut system = context::system_message_with(
+        let (mut system, range) = context::system_message_parts(
             config.prompts_dir.as_deref(),
             turn.context.as_ref(),
             project,
             rules_section,
         );
+        *environment_range.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = range;
         if let Some(section) = mcp.system_section() {
             system.push('\n');
             system.push_str(&section);
@@ -884,11 +887,24 @@ async fn respond(
         )));
     }
     history::lead_into_new_messages(&mut messages);
+    // The section is passed by position, checked here, never searched for.
+    let environment = environment_range.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|range| {
+        messages.first().is_some_and(|first| {
+            first.role == Role::System
+                && first.content.get(range.clone()).is_some_and(|section| section.starts_with(context::ENVIRONMENT_HEADING))
+        })
+    });
+    let conversation = (!turn.conversation_id.is_empty())
+        .then(|| format!("{}\u{1f}{}", turn.conversation_id, turn.task_id));
     let mut chat = ChatRequest {
         model: model.id.clone(),
         messages,
         tools: specs,
         max_tokens: None,
+        continuity: crate::provider::Continuity {
+            conversation,
+            environment,
+        },
     };
 
     let mut todo_lists = turn.todos.clone();

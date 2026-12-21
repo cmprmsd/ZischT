@@ -27,7 +27,7 @@ use crate::http::log_field;
 /// What a parked session's drain is told.
 pub(super) enum Control {
     /// Hand the process to a call.
-    Take(oneshot::Sender<Proc>),
+    Take(oneshot::Sender<Handed>),
     /// End the session.
     End(&'static str),
 }
@@ -75,22 +75,37 @@ impl Reuse {
     pub(super) async fn take(&self) -> Option<Proc> {
         let (reply, taken) = oneshot::channel();
         self.control.send(Control::Take(reply)).ok()?;
-        taken.await.ok()
+        taken.await.ok()?.proc.take()
     }
 }
 
-/// Forgets a session when dropped, unless disarmed: a request that took a
-/// session's process and was dropped before its call started.
-pub(super) struct Forget<'a> {
-    pub kept: &'a Kept,
-    pub key: u64,
-    pub armed: bool,
+/// A process on its way from the drain to a request. Dropped on the way
+/// (the request was dropped after the drain had sent it) it is ended the
+/// usual way, as `cancelled`, and its slot forgotten.
+pub(super) struct Handed {
+    proc: Option<Proc>,
+    kept: Weak<Kept>,
+    key: u64,
+    name: String,
 }
 
-impl Drop for Forget<'_> {
+impl Drop for Handed {
     fn drop(&mut self) {
-        if self.armed {
-            self.kept.remove(self.key);
+        let Some(proc) = self.proc.take() else {
+            return;
+        };
+        let (kept, key, name) = (self.kept.clone(), self.key, std::mem::take(&mut self.name));
+        if let Some(kept) = kept.upgrade() {
+            kept.mark_ending(key);
+        }
+        // Without a runtime the process is killed as it is dropped.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                end(proc, "cancelled", &name).await;
+                if let Some(kept) = kept.upgrade() {
+                    kept.remove(key);
+                }
+            });
         }
     }
 }
@@ -135,19 +150,20 @@ impl Kept {
                 Err(miss) => closest = closest.max(Some(miss)),
             }
         }
-        let Some(&(chosen, kind)) = matches.iter().max_by_key(|(index, _)| slots[*index].last_used) else {
-            return Found::Miss(closest.unwrap_or(Miss::None));
-        };
-        // Several should not happen: the others end.
-        for &(index, _) in &matches {
-            if index != chosen {
+        let [(chosen, kind)] = matches[..] else {
+            if matches.is_empty() {
+                return Found::Miss(closest.unwrap_or(Miss::None));
+            }
+            // Should not happen, and which is right cannot be told: all end.
+            for (index, _) in matches {
                 if let Some(control) = slots[index].control.take() {
                     slots[index].facts.state = State::Streaming;
                     slots[index].ending = true;
-                    let _ = control.send(Control::End("replaced"));
+                    let _ = control.send(Control::End("tie"));
                 }
             }
-        }
+            return Found::Miss(Miss::Tie);
+        };
         let slot = &mut slots[chosen];
         let Some(control) = slot.control.take() else {
             return Found::Miss(Miss::Busy);
@@ -178,6 +194,16 @@ impl Kept {
     /// Forgets session `key`.
     pub(super) fn remove(&self, key: u64) {
         self.slots().retain(|slot| slot.key != key);
+    }
+
+    /// Takes session `key` out of the search while its process ends; it
+    /// still counts (no second eviction) until it is removed.
+    pub(super) fn mark_ending(&self, key: u64) {
+        if let Some(slot) = self.slots().iter_mut().find(|slot| slot.key == key) {
+            slot.facts.state = State::Streaming;
+            slot.control = None;
+            slot.ending = true;
+        }
     }
 
     /// Ends the least recently used parked session, unless one is ending
@@ -240,16 +266,25 @@ async fn drain(kept: Weak<Kept>, key: u64, mut proc: Proc, mut control: mpsc::Un
             () = tokio::time::sleep_until(deadline) => Wake::Idle,
         };
         match wake {
-            Wake::Control(Some(Control::Take(reply))) => match reply.send(proc) {
-                Ok(()) => return,
-                // The request that asked is gone.
-                Err(back) => {
-                    proc = back;
-                    break "cancelled";
+            Wake::Control(Some(Control::Take(reply))) => {
+                let handed = Handed {
+                    proc: Some(proc),
+                    kept: kept.clone(),
+                    key,
+                    name: name.clone(),
+                };
+                match reply.send(handed) {
+                    Ok(()) => return,
+                    // The request that asked is gone.
+                    Err(mut back) => {
+                        proc = back.proc.take().expect("just put there");
+                        break "cancelled";
+                    }
                 }
-            },
+            }
             Wake::Control(Some(Control::End(reason))) => break reason,
-            Wake::Control(None) => break "shutdown",
+            // The provider is gone (or, never seen, the slot was forgotten).
+            Wake::Control(None) => break if kept.upgrade().is_none() { "shutdown" } else { "forgotten" },
             Wake::Read(Ok(Some(Line::Text(line)))) => {
                 if surprise(&line, &proc.last_message) {
                     break "surprise";
@@ -270,10 +305,14 @@ async fn drain(kept: Weak<Kept>, key: u64, mut proc: Proc, mut control: mpsc::Un
             Wake::Idle => break "idle",
         }
     };
+    // Counted until the process is gone: no second eviction meanwhile.
+    if let Some(kept) = kept.upgrade() {
+        kept.mark_ending(key);
+    }
+    end(proc, reason, &name).await;
     if let Some(kept) = kept.upgrade() {
         kept.remove(key);
     }
-    end(proc, reason, &name).await;
 }
 
 /// A line a waiting session must not print: a new model message or the

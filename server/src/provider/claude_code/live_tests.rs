@@ -101,12 +101,37 @@ fn result(id: &str, text: &str) -> ChatMessage {
     }
 }
 
+/// Waits until the provider has no session left (one ending still counts).
+async fn no_sessions_within(provider: &ClaudeCodeProvider, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while provider.live_sessions() > 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    provider.live_sessions() == 0
+}
+
+/// A request of the conversation named by its first user message.
 fn chat(messages: Vec<ChatMessage>) -> ChatRequest {
+    let first = messages.iter().find(|m| m.role == Role::User).map(|m| m.content.clone());
+    in_conversation(first.as_deref().unwrap_or("-"), messages)
+}
+
+/// A request of conversation `id`, with the environment section of a
+/// system message marked where it is.
+fn in_conversation(id: &str, messages: Vec<ChatMessage>) -> ChatRequest {
+    let environment = messages.first().and_then(|m| {
+        let start = m.content.find("\n## Environment\n\n")?;
+        Some(start..m.content.len())
+    });
     ChatRequest {
         model: "sonnet".into(),
         messages,
         tools: tools(),
         max_tokens: None,
+        continuity: crate::provider::Continuity {
+            conversation: Some(id.into()),
+            environment,
+        },
     }
 }
 
@@ -224,7 +249,8 @@ async fn a_second_user_turn_goes_over_stdin_to_the_same_process() {
     let items = collect(&provider, chat(first.clone())).await.unwrap();
     assert_eq!(said(&items), "first answer");
     let mut messages = first;
-    messages.push(ChatMessage::text(Role::Assistant, "the answer, as the terminal kept it"));
+    // The terminal gives the answer back as it was streamed.
+    messages.push(ChatMessage::text(Role::Assistant, "first answer"));
     messages.push(user("and now?"));
     let items = collect(&provider, chat(messages)).await.unwrap();
     assert!(said(&items).ends_with(" answer"), "{items:?}");
@@ -251,10 +277,11 @@ async fn a_miss_starts_a_new_process_with_the_transcript_and_leaves_the_old_sess
     let mut messages = with_result(&first, &calls, "a b");
     messages.push(user("and hurry"));
     collect(&provider, chat(messages)).await.unwrap();
-    // The first message edited.
+    // The same conversation with its first message changed (as a summary
+    // replaces it): a session of another start (miss=none).
     let mut edited = with_result(&first, &calls, "a b");
     edited[1].content = "list the files, edited".into();
-    collect(&provider, chat(edited)).await.unwrap();
+    collect(&provider, in_conversation("list the files", edited)).await.unwrap();
     // Another model.
     let mut other = chat(with_result(&first, &calls, "a b"));
     other.model = "haiku".into();
@@ -277,7 +304,7 @@ async fn requests_without_tools_never_make_or_use_a_session() {
     let mut request = chat(vec![system(), user("name this")]);
     request.tools.clear();
     collect(&provider, request.clone()).await.unwrap();
-    assert_eq!(provider.live_sessions(), 0);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
     assert!(gone_within(stand_in.pid(0), Duration::from_secs(4)).await);
     collect(&provider, request).await.unwrap();
     assert_eq!(stand_in.runs().len(), 2);
@@ -301,7 +328,7 @@ async fn a_dropped_stream_ends_the_session_and_its_process_group() {
     assert!(gone_within(child, Duration::from_secs(4)).await);
     let dir = PathBuf::from(stand_in.capture(pid)["call_dir"].as_str().unwrap());
     assert!(removed_within(&dir, Duration::from_secs(4)).await);
-    assert_eq!(provider.live_sessions(), 0);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
     assert_eq!(provider.bridge.sessions(), 0);
 }
 
@@ -315,7 +342,8 @@ async fn a_session_waiting_longer_than_its_idle_time_ends() {
     let dir = PathBuf::from(stand_in.capture(pid)["call_dir"].as_str().unwrap());
     assert!(gone_within(pid, Duration::from_secs(5)).await);
     assert!(removed_within(&dir, Duration::from_secs(4)).await);
-    assert_eq!((provider.live_sessions(), provider.bridge.sessions()), (0, 0));
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
+    assert_eq!(provider.bridge.sessions(), 0);
     // The conversation goes on by replay.
     let items = collect(&provider, chat(with_result(&first, &calls, "a b"))).await.unwrap();
     assert!(said(&items).ends_with("ANSWER-MARK done"), "{items:?}");
@@ -333,6 +361,10 @@ async fn at_max_processes_the_least_recently_used_waiting_session_is_ended() {
     assert!(gone_within(first, Duration::from_secs(4)).await, "the least recently used went");
     assert!(alive(second));
     assert!(alive(stand_in.pid(2)));
+    let until = Instant::now() + Duration::from_secs(4);
+    while provider.live_sessions() > 2 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(provider.live_sessions(), 2);
 }
 
@@ -341,7 +373,17 @@ fn a_session_a_call_owns_is_never_evicted() {
     let kept = live::Kept::new();
     let messages = vec![system(), user("x")];
     let tools = tools();
-    let facts = session::RequestFacts::of("sonnet", &messages, &tools, "");
+    let request = ChatRequest {
+        model: "sonnet".into(),
+        messages,
+        tools,
+        max_tokens: None,
+        continuity: crate::provider::Continuity {
+            conversation: Some("C".into()),
+            environment: None,
+        },
+    };
+    let facts = session::RequestFacts::of(&request).unwrap();
     kept.insert(live::Slot::new(&facts));
     assert!(!kept.evict_least_recent());
     assert_eq!(kept.len(), 1);
@@ -357,11 +399,7 @@ async fn a_process_that_exits_while_waiting_is_replaced_by_a_replay() {
     let first = vec![system(), user("list")];
     let calls = calls_of(&collect(&provider, chat(first.clone())).await.unwrap());
     assert!(gone_within(stand_in.pid(0), Duration::from_secs(4)).await);
-    let until = Instant::now() + Duration::from_secs(4);
-    while provider.live_sessions() > 0 && Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(provider.live_sessions(), 0);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
     let items = collect(&provider, chat(with_result(&first, &calls, "a b"))).await.unwrap();
     assert!(said(&items).ends_with("replayed"), "{items:?}");
     let runs = stand_in.runs();
@@ -383,7 +421,7 @@ async fn a_tools_call_for_an_id_that_is_not_pending_ends_the_session() {
     // before it noted the refusal).
     let outcomes = stand_in.capture(pid)["tool_call_outcomes"].clone();
     assert!(outcomes.is_null() || outcomes != json!([["answered", 200]]), "{outcomes}");
-    assert_eq!(provider.live_sessions(), 0);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
 }
 
 #[tokio::test]
@@ -410,7 +448,7 @@ async fn an_unasked_model_message_between_calls_ends_the_session() {
     let provider = stand_in.provider(4);
     collect(&provider, chat(vec![system(), user("list")])).await.unwrap();
     assert!(gone_within(stand_in.pid(0), Duration::from_secs(4)).await);
-    assert_eq!(provider.live_sessions(), 0);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
 }
 
 #[tokio::test]
@@ -504,8 +542,140 @@ async fn a_session_slow_to_end_is_waited_for_not_joined_by_more_evictions() {
     let (first, second) = (stand_in.pid(0), stand_in.pid(1));
     let started = Instant::now();
     collect(&provider, chat(vec![system(), user("third conversation")])).await.unwrap();
-    // The first needed SIGKILL after the grace; meanwhile nothing else went.
+    // The first ignores SIGTERM, so it takes the whole grace and SIGKILL;
+    // meanwhile nothing else was ended: exactly one eviction.
     assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
     assert!(!alive(first));
     assert!(alive(second), "a second session was ended while the first was still ending");
+    assert!(alive(stand_in.pid(2)));
+    assert_eq!(stand_in.runs().len(), 3);
+}
+
+/// Answers every turn with "first answer", then (in a later turn) "later".
+fn answers() -> Value {
+    json!({"turns": [
+        {"rounds": [[{"text": "first answer"}, {"stop": "end_turn"}, {"result": "first answer"}]]},
+        {"rounds": [[{"text": "later"}, {"stop": "end_turn"}, {"result": "later"}]]}
+    ]})
+}
+
+fn follow_up(first: &[ChatMessage], answer: &str, next: &str) -> Vec<ChatMessage> {
+    let mut messages = first.to_vec();
+    messages.push(ChatMessage::text(Role::Assistant, answer));
+    messages.push(user(next));
+    messages
+}
+
+fn stdin_texts(capture: &Value) -> Vec<String> {
+    capture["stdin"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["message"]["content"][0]["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn two_conversations_that_open_alike_each_continue_in_their_own_process() {
+    let stand_in = Sessions::new(answers());
+    let provider = stand_in.provider(4);
+    let first = vec![system(), user("hello")];
+    collect(&provider, in_conversation("A", first.clone())).await.unwrap();
+    collect(&provider, in_conversation("B", first.clone())).await.unwrap();
+    let (a, b) = (stand_in.pid(0), stand_in.pid(1));
+    collect(&provider, in_conversation("B", follow_up(&first, "first answer", "B goes on"))).await.unwrap();
+    collect(&provider, in_conversation("A", follow_up(&first, "first answer", "A goes on"))).await.unwrap();
+    assert_eq!(stand_in.runs().len(), 2);
+    assert_eq!(stdin_texts(&stand_in.capture(a)), ["hello", "A goes on"]);
+    assert_eq!(stdin_texts(&stand_in.capture(b)), ["hello", "B goes on"]);
+    // The same messages in a third conversation: a new process.
+    collect(&provider, in_conversation("Z", follow_up(&first, "first answer", "Z goes on"))).await.unwrap();
+    assert_eq!(stand_in.runs().len(), 3);
+    assert!(stand_in.runs()[2]["text"].as_str().unwrap().starts_with(render::PREFACE));
+}
+
+#[tokio::test]
+async fn a_request_without_a_conversation_never_makes_a_session() {
+    let stand_in = Sessions::new(answers());
+    let provider = stand_in.provider(4);
+    let mut request = chat(vec![system(), user("hello")]);
+    request.continuity.conversation = None;
+    collect(&provider, request).await.unwrap();
+    assert_eq!(provider.live_sessions(), 0);
+    assert!(gone_within(stand_in.pid(0), Duration::from_secs(4)).await);
+}
+
+#[tokio::test]
+async fn an_answer_the_history_gives_otherwise_is_a_miss() {
+    let stand_in = Sessions::new(answers());
+    let provider = stand_in.provider(4);
+    let first = vec![system(), user("hello")];
+    collect(&provider, chat(first.clone())).await.unwrap();
+    collect(&provider, chat(follow_up(&first, "an answer it never gave", "go on"))).await.unwrap();
+    assert_eq!(stand_in.runs().len(), 2, "replayed");
+    assert_eq!(stdin_texts(&stand_in.capture(stand_in.pid(0))), ["hello"], "the old process got nothing");
+}
+
+#[tokio::test]
+async fn two_sessions_that_both_fit_are_ended_and_the_request_replays() {
+    let stand_in = Sessions::new(answers());
+    let provider = stand_in.provider(4);
+    let first = vec![system(), user("hello")];
+    // The same first request twice: the second misses (shape) and makes a
+    // second session that waits for the same next step.
+    collect(&provider, chat(first.clone())).await.unwrap();
+    collect(&provider, chat(first.clone())).await.unwrap();
+    let (one, two) = (stand_in.pid(0), stand_in.pid(1));
+    collect(&provider, chat(follow_up(&first, "first answer", "go on"))).await.unwrap();
+    assert!(gone_within(one, Duration::from_secs(4)).await);
+    assert!(gone_within(two, Duration::from_secs(4)).await);
+    assert_eq!(stand_in.runs().len(), 3);
+    assert!(stand_in.runs()[2]["text"].as_str().unwrap().starts_with(render::PREFACE));
+}
+
+#[tokio::test]
+async fn after_a_dropped_stream_the_next_request_replays() {
+    let stand_in = Sessions::new(json!({"rounds": [
+        [tool("t1", "ls"), {"stop": "tool_use"}, call_tool("t1", "ls"), {"await_results": true}],
+        [{"text": "slow"}, {"sleep": 30}]
+    ]}));
+    let provider = stand_in.provider(4);
+    let first = vec![system(), user("list")];
+    let calls = calls_of(&collect(&provider, chat(first.clone())).await.unwrap());
+    let mut stream = provider.stream(chat(with_result(&first, &calls, "a b"))).await.unwrap();
+    assert!(matches!(stream.next().await, Some(Ok(ProviderEvent::TextDelta(_)))));
+    drop(stream);
+    assert!(gone_within(stand_in.pid(0), Duration::from_secs(4)).await);
+    assert!(no_sessions_within(&provider, Duration::from_secs(4)).await);
+    let mut retry = provider.stream(chat(with_result(&first, &calls, "a b"))).await.unwrap();
+    assert!(matches!(retry.next().await, Some(Ok(ProviderEvent::TextDelta(_)))));
+    let runs = stand_in.runs();
+    assert_eq!(runs.len(), 2);
+    assert!(runs[1]["text"].as_str().unwrap().starts_with(render::PREFACE), "a replay");
+}
+
+#[tokio::test]
+async fn calls_without_meta_are_matched_by_tool_and_arguments_round_by_round() {
+    // The same command in two rounds, sent without _meta both times.
+    let same = |id: &str| json!({"call_tool": "run_shell_command", "input": {"command": "ls"}, "id": id, "meta": false});
+    let stand_in = Sessions::new(json!({"rounds": [
+        [tool("t1", "ls"), {"stop": "tool_use"}, same("t1"), {"await_results": true}],
+        [tool("t2", "ls"), {"stop": "tool_use"}, same("t2"), {"await_results": true}],
+        [{"text": "done"}, {"stop": "end_turn"}, {"result": "done"}]
+    ]}));
+    let provider = stand_in.provider(4);
+    let first = vec![system(), user("list twice")];
+    let calls = calls_of(&collect(&provider, chat(first.clone())).await.unwrap());
+    let second = with_result(&first, &calls, "first listing");
+    let calls_two = calls_of(&collect(&provider, chat(second.clone())).await.unwrap());
+    assert_eq!(calls_two.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["t2"]);
+    let mut third = second;
+    third.push(calling("", &calls_two));
+    third.push(result("t2", "second listing"));
+    let items = collect(&provider, chat(third)).await.unwrap();
+    assert!(said(&items).ends_with("done"), "{items:?}");
+    assert_eq!(stand_in.runs().len(), 1);
+    let capture = stand_in.capture(stand_in.pid(0));
+    let texts: Vec<&str> = capture["tool_results"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["first listing", "second listing"]);
 }

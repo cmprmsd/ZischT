@@ -594,11 +594,8 @@ async fn a_live_session_takes_the_next_round_and_nothing_of_it_reaches_the_log()
     assert_eq!(calls[0].tool_call_id, "toolu_live");
     let pid = fixture.captured()["pid"].as_u64().unwrap();
 
-    let second = post_agent(
-        &app,
-        request(vec![shell_result("toolu_live", "RESULT-MARK out")], vec![first_round("toolu_live")], "cc/sonnet", &TOOLS),
-    )
-    .await;
+    let task = in_task(first_round("toolu_live"), &created_task(&first));
+    let second = post_agent(&app, request(vec![shell_result("toolu_live", "RESULT-MARK out")], vec![task], "cc/sonnet", &TOOLS)).await;
     assert_eq!(streamed_text(&second), "ANSWER-MARK it printed it");
     let captured = fixture.captured();
     // The same process got the result over the bridge, and no transcript.
@@ -630,4 +627,123 @@ async fn a_live_session_takes_the_next_round_and_nothing_of_it_reaches_the_log()
         !log.lines().any(|line| line.contains(" INFO ") && line.contains("toolu_live")),
         "a tool-use id at info:\n{log}"
     );
+}
+
+/// The id of the task the server created for a new conversation.
+fn created_task(events: &[ResponseEvent]) -> String {
+    actions(events)
+        .into_iter()
+        .find_map(|action| match action {
+            Action::CreateTask(create) => create.task.as_ref().map(|task| task.id.clone()),
+            _ => None,
+        })
+        .expect("create_task")
+}
+
+/// `task` under the id `id`, as the terminal sends it back.
+fn in_task(mut task: Task, id: &str) -> Task {
+    task.id = id.into();
+    for message in &mut task.messages {
+        message.task_id = id.into();
+    }
+    task
+}
+
+/// The script of a two-round turn whose first round runs `echo RESULT-MARK`.
+fn two_rounds() -> Value {
+    json!({"rounds": [
+        [{"tool": "run_shell_command", "input": {"command": "echo RESULT-MARK"}, "id": "toolu_two"},
+         {"stop": "tool_use"},
+         {"call_tool": "run_shell_command", "input": {"command": "echo RESULT-MARK"}, "id": "toolu_two"},
+         {"await_results": true}],
+        [{"text": "ANSWER-MARK done"}, {"stop": "end_turn"}, {"result": "ANSWER-MARK done"}]
+    ]})
+}
+
+/// Runs the first round, lets `change` alter the server or the second
+/// request, runs the second; gives the pids of the two rounds' processes
+/// and the second's answer.
+async fn second_round_after(
+    change: impl FnOnce(&mut Request, &Fixture),
+    prompts: Option<&Path>,
+) -> (u64, u64, String) {
+    let fixture = Fixture::new(two_rounds());
+    log();
+    let mut config = config_with(&fixture.command(), "[helpers]\nenabled = false\n", 600);
+    config.prompts_dir = prompts.map(Path::to_path_buf);
+    let providers = Providers::from_config(&config);
+    let app = serve(config, providers);
+    let first = post_agent(&app, request(vec![query("USER-MARK what does echo print?")], vec![], "cc/sonnet", &TOOLS)).await;
+    assert_eq!(tool_calls(&first).len(), 1, "{first:?}");
+    let pid = fixture.captured()["pid"].as_u64().unwrap();
+    let task = in_task(first_round("toolu_two"), &created_task(&first));
+    let mut second = request(vec![shell_result("toolu_two", "RESULT-MARK out")], vec![task], "cc/sonnet", &TOOLS);
+    change(&mut second, &fixture);
+    let events = post_agent(&app, second).await;
+    let later = fixture.captured()["pid"].as_u64().unwrap();
+    (pid, later, streamed_text(&events))
+}
+
+fn logged_miss(word: &str) -> bool {
+    log_text()
+        .lines()
+        .any(|line| line.contains("claude_call provider=cc") && line.contains(&format!("session=new miss={word} ")))
+}
+
+#[tokio::test]
+async fn a_command_the_user_edited_before_it_ran_is_a_miss_and_replays() {
+    let (first, second, answer) = second_round_after(
+        |request, _| {
+            let Some(Type::UserInputs(inputs)) = request.input.as_mut().and_then(|input| input.r#type.as_mut()) else {
+                unreachable!()
+            };
+            let Some(user_input::Input::ToolCallResult(result)) = inputs.inputs[0].input.as_mut() else {
+                unreachable!()
+            };
+            let Some(tool_call_result::Result::RunShellCommand(run)) = result.result.as_mut() else {
+                unreachable!()
+            };
+            run.command = "echo RESULT-MARK edited".into();
+        },
+        None,
+    )
+    .await;
+    assert_ne!(first, second, "a new process");
+    assert_eq!(answer, "ANSWER-MARK done");
+    assert!(logged_miss("shape"), "{}", log_text());
+}
+
+#[tokio::test]
+async fn other_tools_are_a_miss_named_tools() {
+    let (first, second, answer) = second_round_after(
+        |request, _| {
+            request.settings.as_mut().unwrap().supported_tools = vec![ToolType::RunShellCommand as i32];
+        },
+        None,
+    )
+    .await;
+    assert_ne!(first, second);
+    assert_eq!(answer, "ANSWER-MARK done");
+    assert!(logged_miss("tools"), "{}", log_text());
+}
+
+#[tokio::test]
+async fn an_edited_operator_prompt_is_a_miss_named_system_even_with_an_environment_heading() {
+    let bytes: [u8; 8] = rand::random();
+    let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let prompts = std::env::temp_dir().join(format!("zischt-cc-prompts-{name}"));
+    std::fs::create_dir_all(&prompts).unwrap();
+    // The operator's own Environment section: stable text, not the
+    // terminal's environment section.
+    std::fs::write(prompts.join("system.md"), "You help.\n\n## Environment\n\n- Stay in /srv.\n").unwrap();
+    let edit = prompts.join("system.md");
+    let (first, second, answer) = second_round_after(
+        move |_, _| std::fs::write(&edit, "You help.\n\n## Environment\n\n- Stay in /opt.\n").unwrap(),
+        Some(&prompts),
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&prompts);
+    assert_ne!(first, second);
+    assert_eq!(answer, "ANSWER-MARK done");
+    assert!(logged_miss("system"), "{}", log_text());
 }

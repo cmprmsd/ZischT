@@ -77,11 +77,28 @@ pub fn system_message_with(
     project: ProjectFiles,
     rules: Option<&str>,
 ) -> String {
+    system_message_parts(prompts_dir, context, project, rules).0
+}
+
+/// The heading of the environment section.
+pub const ENVIRONMENT_HEADING: &str = "\n## Environment\n\n";
+
+/// [`system_message_with`], and where in it the environment section (its
+/// heading and lines) is, when there is one.
+pub fn system_message_parts(
+    prompts_dir: Option<&Path>,
+    context: Option<&InputContext>,
+    project: ProjectFiles,
+    rules: Option<&str>,
+) -> (String, Option<std::ops::Range<usize>>) {
     let mut message = prompt(prompts_dir).trim_end().to_owned();
     message.push('\n');
+    let mut range = None;
     if let Some(environment) = context.and_then(environment) {
-        message.push_str("\n## Environment\n\n");
+        let start = message.len();
+        message.push_str(ENVIRONMENT_HEADING);
         message.push_str(&environment);
+        range = Some(start..message.len());
     }
     if let Some(context) = context.filter(|context| project_file_count(context) > 0) {
         message.push('\n');
@@ -96,7 +113,7 @@ pub fn system_message_with(
         message.push_str(section);
         message.push('\n');
     }
-    message
+    (message, range)
 }
 
 /// Characters of the prompt the system message starts with.

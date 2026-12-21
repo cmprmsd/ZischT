@@ -153,6 +153,7 @@ fn request() -> ChatRequest {
         messages: vec![user("hi")],
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     }
 }
 
@@ -282,6 +283,7 @@ async fn request_carries_model_messages_tools_and_key() {
             parameters: json!({"type": "object", "properties": {}}),
         }],
         max_tokens: Some(64),
+        continuity: Default::default(),
     };
     collect(&provider, request).await.unwrap();
 
@@ -1214,4 +1216,24 @@ async fn max_tokens_goes_in_the_field_the_model_takes() {
     collect(&provider, chat).await.unwrap();
     let body = server.recorded.lock().unwrap()[0].body.clone();
     assert!(body.get("max_tokens").is_none() && body.get("max_completion_tokens").is_none());
+}
+
+#[test]
+fn what_ties_a_request_to_its_conversation_never_reaches_the_body() {
+    let mut system = user("You help.\n\n## Environment\n\n- Working directory: /tmp\n");
+    system.role = Role::System;
+    let plain = ChatRequest {
+        messages: vec![system, user("hi")],
+        ..request()
+    };
+    let tied = ChatRequest {
+        continuity: crate::provider::Continuity {
+            conversation: Some("conversation-and-task".into()),
+            environment: Some(9..48),
+        },
+        ..plain.clone()
+    };
+    let body = |request: &ChatRequest| request_body(request, true, MaxTokensField::default()).to_string();
+    assert_eq!(body(&plain), body(&tied));
+    assert!(!body(&tied).contains("conversation-and-task"));
 }

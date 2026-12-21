@@ -109,6 +109,21 @@ pub struct ChatRequest {
     /// The longest answer wanted, in tokens; `None` leaves it to the
     /// provider (agent turns). The one-shot helpers set it.
     pub max_tokens: Option<u32>,
+    /// For a provider that keeps state per conversation (`claude-code`'s
+    /// live sessions); the others ignore it. Never sent anywhere.
+    pub continuity: Continuity,
+}
+
+/// What ties a request to the conversation it continues.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Continuity {
+    /// The conversation and task of an agent turn; `None` for the one-shot
+    /// helpers and summaries, which never continue anything.
+    pub conversation: Option<String>,
+    /// Where the first system message holds its environment section (the
+    /// heading and its lines), which carries live facts such as the working
+    /// directory and the time.
+    pub environment: Option<std::ops::Range<usize>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

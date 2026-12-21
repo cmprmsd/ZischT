@@ -19,6 +19,7 @@ async fn events_for(messages: Vec<ChatMessage>) -> Vec<ProviderEvent> {
         messages,
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     };
     let stream = ScriptedProvider.stream(request).await.unwrap();
     stream.map(|item| item.unwrap()).collect().await

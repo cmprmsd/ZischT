@@ -551,33 +551,30 @@ impl Provider for ClaudeCodeProvider {
             miss: None,
             outcome: None,
         };
-        // Requests without tools (helpers, summaries) never use a session.
-        let live = !self.session_idle.is_zero() && !request.tools.is_empty();
+        // Requests without tools (helpers, summaries) or without a
+        // conversation never use a session.
+        let facts = if self.session_idle.is_zero() || request.tools.is_empty() {
+            None
+        } else {
+            session::RequestFacts::of(&request)
+        };
+        let live = facts.is_some();
         let mut keep = None;
-        if live {
-            let system = render::system_text(&request.messages);
-            let facts = session::RequestFacts::of(&request.model, &request.messages, &request.tools, &system);
-            match self.kept.find(&facts) {
+        if let Some(facts) = &facts {
+            match self.kept.find(facts) {
                 live::Found::Reuse(reuse) => {
-                    let mut forget = live::Forget {
-                        kept: &self.kept,
-                        key: reuse.key,
-                        armed: true,
-                    };
                     if let Some(proc) = reuse.take().await {
                         record.session = "reused";
-                        let run = self.continued(proc, &reuse, &facts, &request);
-                        forget.armed = false;
+                        let run = self.continued(proc, &reuse, facts, &request);
                         return Ok(self.spawn_drive(run, record, Some(reuse.key)));
                     }
-                    // It ended in the meantime.
-                    drop(forget);
+                    // It ended in the meantime (and forgot its slot).
                     record.miss = Some(session::Miss::None.word());
                 }
                 live::Found::Miss(kind) => record.miss = Some(kind.word()),
             }
             record.session = "new";
-            keep = Some(live::Slot::new(&facts));
+            keep = Some(live::Slot::new(facts));
         }
         let Some(permit) = self.permit().await else {
             record.finish("busy");
@@ -681,7 +678,8 @@ impl ClaudeCodeProvider {
         let offered = proc.aliases.clone();
         Run {
             proc,
-            parser: Parser::new(&self.name, offered, self.limits),
+            parser: Parser::new(&self.name, offered, self.limits).continuing(),
+            answer: String::new(),
             name: self.name.clone(),
             idle_timeout: self.idle_timeout,
         }
@@ -791,6 +789,7 @@ impl ClaudeCodeProvider {
         let aliases = bridge.as_ref().map(|s| s.aliases().to_vec()).unwrap_or_default();
         Ok(Run {
             parser: Parser::new(&self.name, aliases.clone(), self.limits),
+            answer: String::new(),
             proc: Proc {
                 group,
                 child,
@@ -877,7 +876,9 @@ impl Proc {
         if let Some(position) = self.pending.iter().position(|entry| !entry.arrived && matches(entry)) {
             return Claim::Pending(position);
         }
-        if self.pending.iter().any(|entry| entry.arrived && matches(entry)) {
+        // Without an id, an identical call is a new one (the model may run
+        // the same command again); only an id can be asked for twice.
+        if call.tool_use_id.is_some() && self.pending.iter().any(|entry| entry.arrived && matches(entry)) {
             Claim::Again
         } else {
             Claim::Unknown
@@ -939,6 +940,8 @@ struct Keep {
 struct Run {
     proc: Proc,
     parser: Parser,
+    /// The answer's text as streamed (for a live session's next match).
+    answer: String,
     name: String,
     idle_timeout: Duration,
 }
@@ -975,7 +978,7 @@ impl Run {
         match outcome {
             Ok(End::Answer) => {
                 record.finish("answer");
-                parked = Some(session::State::Idle);
+                parked = Some(session::State::Idle(session::answer_hash(&self.answer)));
             }
             Ok(End::ToolCalls(calls)) => {
                 record.tool_calls = calls.len();
@@ -998,7 +1001,7 @@ impl Run {
             // finds it waiting.
             self.proc.calls += 1;
             self.proc.last_message = self.parser.message_id().to_owned();
-            if matches!(state, session::State::Idle) {
+            if matches!(state, session::State::Idle(_)) {
                 self.proc.pending.clear();
             }
             self.proc.pending.iter_mut().for_each(|entry| entry.result = None);
@@ -1011,8 +1014,10 @@ impl Run {
         // until the process is gone.
         drop(sender);
         drop(record);
+        // The session stays counted, out of the search, until its process
+        // is gone: no second eviction for the same room meanwhile.
         if let Some(keep) = &keep {
-            keep.kept.remove(keep.key);
+            keep.kept.mark_ending(keep.key);
             self.proc.calls += 1;
         }
         let wait_first = if answered && keep.is_none() { NATURAL_EXIT } else { Duration::ZERO };
@@ -1026,6 +1031,11 @@ impl Run {
             if let Ok(Ok(bytes)) = bytes {
                 tracing::debug!("claude stderr provider={} bytes={bytes}", log_field(&self.name));
             }
+        }
+        if let Some(keep) = keep {
+            // The process slot (its permit) goes with the run.
+            drop(self);
+            keep.kept.remove(keep.key);
         }
     }
 
@@ -1111,6 +1121,9 @@ impl Run {
             for step in steps {
                 match step {
                     Step::Event(event) => {
+                        if let ProviderEvent::TextDelta(text) = &event {
+                            self.answer.push_str(text);
+                        }
                         if !Self::send(sender, event).await {
                             return Ok(End::Dropped);
                         }

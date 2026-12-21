@@ -18,8 +18,7 @@ pub type Hash = [u8; 32];
 /// The marked line before the environment note (Decision 2).
 pub const ENVIRONMENT_NOTE: &str = "[Terminal note: the environment is now as follows]";
 
-/// The heading of the system text's environment section.
-const ENVIRONMENT_HEADING: &str = "\n## Environment\n\n";
+use crate::agent::context::ENVIRONMENT_HEADING;
 
 fn digest(parts: &[&[u8]]) -> Hash {
     let mut context = Context::new(&SHA256);
@@ -89,26 +88,45 @@ pub struct SystemParts {
     pub environment: String,
 }
 
-/// Splits `text` into [`SystemParts`]: the environment section is the
-/// "## Environment" heading and the `- ` lines right after it.
-pub fn system_parts(text: &str) -> SystemParts {
-    let Some(at) = text.find(ENVIRONMENT_HEADING) else {
-        return SystemParts {
-            stable: digest(&[text.as_bytes()]),
-            environment: String::new(),
-        };
-    };
-    let body_start = at + ENVIRONMENT_HEADING.len();
-    let mut end = body_start;
-    for line in text[body_start..].split_inclusive('\n') {
-        if !line.starts_with("- ") {
-            break;
+/// The system messages' texts as [`SystemParts`]. The environment section
+/// is where the agent says it is (`environment`, a byte range of the first
+/// system message, heading included), never searched for: a heading of the
+/// same name elsewhere (a rules file, an operator prompt) stays part of the
+/// stable text. A range that does not fit is taken as none.
+pub fn system_parts(messages: &[ChatMessage], environment: Option<&std::ops::Range<usize>>) -> SystemParts {
+    let texts: Vec<&str> = messages
+        .iter()
+        .filter(|message| message.role == Role::System)
+        .map(|message| message.content.as_str())
+        .collect();
+    let section = texts.first().zip(environment).and_then(|(first, range)| {
+        first
+            .get(range.clone())
+            .and_then(|section| section.strip_prefix(ENVIRONMENT_HEADING))
+            .map(|body| (range.clone(), body.to_owned()))
+    });
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(texts.len() + 1);
+    let mut environment_text = String::new();
+    for (index, text) in texts.iter().enumerate() {
+        match (&section, index) {
+            (Some((range, body)), 0) => {
+                parts.push(text[..range.start].as_bytes());
+                parts.push(text[range.end..].as_bytes());
+                environment_text = body.clone();
+            }
+            _ => parts.push(text.as_bytes()),
         }
-        end += line.len();
     }
-    let environment = text[body_start..end].to_owned();
-    let stable = digest(&[text[..at].as_bytes(), text[end..].as_bytes()]);
-    SystemParts { stable, environment }
+    SystemParts {
+        stable: digest(&parts),
+        environment: environment_text,
+    }
+}
+
+/// The hash of an answer's text, as the session streamed it or as the
+/// history gives it back (surrounding white space left out).
+pub fn answer_hash(text: &str) -> Hash {
+    digest(&[text.trim().as_bytes()])
 }
 
 /// What a session waits for.
@@ -119,14 +137,17 @@ pub enum State {
     /// The model asked for these tool calls (in order); the next request
     /// must bring their results.
     Pending(Vec<ToolCallRequest>),
-    /// The turn ended with a `result` line; the next request must bring
-    /// one new user message.
-    Idle,
+    /// The turn ended with a `result` line after the answer of this hash
+    /// ([`answer_hash`]); the next request must bring that answer and one
+    /// new user message.
+    Idle(Hash),
 }
 
 /// What the provider knows about a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
+    /// The conversation and task (`Continuity::conversation`).
+    pub conversation: String,
     /// The chain hash of the conversation's first message: which
     /// conversation the session is.
     pub first: Hash,
@@ -142,6 +163,7 @@ pub struct Facts {
 
 /// What matching needs of a request.
 pub struct RequestFacts<'a> {
+    pub conversation_id: &'a str,
     pub model: &'a str,
     pub tools: Hash,
     pub system: SystemParts,
@@ -151,16 +173,19 @@ pub struct RequestFacts<'a> {
 }
 
 impl<'a> RequestFacts<'a> {
-    pub fn of(model: &'a str, messages: &'a [ChatMessage], tools: &[ToolSpec], system_text: &str) -> RequestFacts<'a> {
-        let conversation: Vec<&ChatMessage> = messages.iter().filter(|m| m.role != Role::System).collect();
+    /// The facts of `request`; `None` without a conversation (no session).
+    pub fn of(request: &'a crate::provider::ChatRequest) -> Option<RequestFacts<'a>> {
+        let id = request.continuity.conversation.as_deref()?;
+        let conversation: Vec<&ChatMessage> = request.messages.iter().filter(|m| m.role != Role::System).collect();
         let chain = chain(&conversation);
-        RequestFacts {
-            model,
-            tools: tools_hash(tools),
-            system: system_parts(system_text),
+        Some(RequestFacts {
+            conversation_id: id,
+            model: &request.model,
+            tools: tools_hash(&request.tools),
+            system: system_parts(&request.messages, request.continuity.environment.as_ref()),
             conversation,
             chain,
-        }
+        })
     }
 
     /// The facts of a session that has been given this whole request.
@@ -172,6 +197,7 @@ impl<'a> RequestFacts<'a> {
     pub fn facts(&self, state: State) -> Facts {
         let (seen_count, seen) = self.seen();
         Facts {
+            conversation: self.conversation_id.to_owned(),
             first: self.chain.get(1).copied().unwrap_or_default(),
             model: self.model.to_owned(),
             tools: self.tools,
@@ -208,6 +234,8 @@ pub enum Miss {
     Shape,
     /// The same history, but a call owns the session.
     Busy,
+    /// More than one session fitted (they all end).
+    Tie,
 }
 
 impl Miss {
@@ -220,13 +248,14 @@ impl Miss {
             Miss::History => "history",
             Miss::Shape => "shape",
             Miss::Busy => "busy",
+            Miss::Tie => "tie",
         }
     }
 }
 
 /// Whether `request` continues the session of `facts`.
 pub fn match_request(facts: &Facts, request: &RequestFacts) -> Result<Continue, Miss> {
-    if request.chain.get(1) != Some(&facts.first) {
+    if facts.conversation != request.conversation_id || request.chain.get(1) != Some(&facts.first) {
         return Err(Miss::None);
     }
     if facts.model != request.model {
@@ -245,14 +274,21 @@ pub fn match_request(facts: &Facts, request: &RequestFacts) -> Result<Continue, 
     match &facts.state {
         State::Streaming => Err(Miss::Busy),
         State::Pending(calls) => pending_rest(calls, rest).then_some(Continue::ToolResults).ok_or(Miss::Shape),
-        State::Idle => idle_rest(rest).then_some(Continue::UserTurn).ok_or(Miss::Shape),
+        State::Idle(answer) => match idle_rest(rest) {
+            Some(given) if answer_hash(given) == *answer => Ok(Continue::UserTurn),
+            // The history's answer is not the one this process gave.
+            Some(_) => Err(Miss::History),
+            None => Err(Miss::Shape),
+        },
     }
 }
 
 /// One assistant message with exactly the calls the session made (their
-/// ids, in order: the history gives tool names and arguments in the
-/// server's own form, and the assistant text is not compared either),
-/// then one tool message per call (any order), nothing else.
+/// ids, in order; the assistant text is not compared), then one tool
+/// message per call (any order), nothing else. Of the arguments, which the
+/// history gives in the server's own form, the command of a shell call is
+/// compared: the terminal lets the user edit it before it runs, and the
+/// history then gives the command that ran.
 fn pending_rest(calls: &[ToolCallRequest], rest: &[&ChatMessage]) -> bool {
     let Some((assistant, results)) = rest.split_first() else {
         return false;
@@ -262,7 +298,11 @@ fn pending_rest(calls: &[ToolCallRequest], rest: &[&ChatMessage]) -> bool {
         || assistant.tool_call_id.is_some()
         || calls.is_empty()
         || assistant.tool_calls.len() != calls.len()
-        || assistant.tool_calls.iter().zip(calls).any(|(made, asked)| made.id != asked.id)
+        || assistant.tool_calls.iter().zip(calls).any(|(made, asked)| {
+            made.id != asked.id
+                || (asked.name == SHELL_TOOL
+                    && (made.name != SHELL_TOOL || shell_command(&made.arguments) != shell_command(&asked.arguments)))
+        })
         || results.len() != calls.len()
     {
         return false;
@@ -286,20 +326,35 @@ fn pending_rest(calls: &[ToolCallRequest], rest: &[&ChatMessage]) -> bool {
     true
 }
 
-/// One assistant message without tool calls (text not compared), then one
-/// user message.
-fn idle_rest(rest: &[&ChatMessage]) -> bool {
+/// One assistant message without tool calls, then one user message: the
+/// assistant's text.
+fn idle_rest<'m>(rest: &[&'m ChatMessage]) -> Option<&'m str> {
     match rest {
-        [assistant, user] => {
-            assistant.role == Role::Assistant
+        [assistant, user]
+            if assistant.role == Role::Assistant
                 && assistant.tool_calls.is_empty()
                 && assistant.tool_call_id.is_none()
                 && user.role == Role::User
                 && user.tool_calls.is_empty()
-                && user.tool_call_id.is_none()
+                && user.tool_call_id.is_none() =>
+        {
+            Some(assistant.content.as_str())
         }
-        _ => false,
+        _ => None,
     }
+}
+
+/// The function whose command the terminal lets the user edit before it
+/// runs; the history then gives the command that ran.
+const SHELL_TOOL: &str = "run_shell_command";
+
+/// The `command` argument of a call's JSON arguments.
+fn shell_command(arguments: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(arguments)
+        .ok()?
+        .get("command")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// Whether two environment sections differ in more than the time.

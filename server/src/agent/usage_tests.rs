@@ -28,6 +28,7 @@ fn a_call_without_reported_usage_is_estimated_as_the_budget_estimates() {
         messages: vec![message.clone()],
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     };
     let call = estimate_call(&request, &"y".repeat(30), &[]);
     // Three characters per token, the budget's constant.

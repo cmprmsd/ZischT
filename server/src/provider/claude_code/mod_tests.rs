@@ -139,6 +139,7 @@ fn request(model: &str, tools: Vec<ToolSpec>) -> ChatRequest {
         ],
         tools,
         max_tokens: None,
+        continuity: Default::default(),
     }
 }
 

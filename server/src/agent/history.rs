@@ -991,6 +991,7 @@ fn push_chat_message(
         }
         message::Message::ToolCallResult(result) => {
             if answers_an_open_call(chat, &result.tool_call_id) {
+                report_the_command_that_ran(chat, result);
                 let content = tools::render_result_offering(
                     result,
                     open_call_arguments(chat, &result.tool_call_id),
@@ -1060,6 +1061,37 @@ fn open_call_arguments<'a>(chat: &'a [ChatMessage], id: &str) -> Option<&'a str>
         .iter()
         .find(|call| call.id == id)
         .map(|call| call.arguments.as_str())
+}
+
+/// The terminal lets the user edit a proposed command before it runs; the
+/// result then names the command that ran. The call's arguments are made to
+/// say so, so the model (and a replay) sees what ran, not what it proposed.
+fn report_the_command_that_ran(chat: &mut [ChatMessage], result: &message::ToolCallResult) {
+    let Some(message::tool_call_result::Result::RunShellCommand(run)) = &result.result else {
+        return;
+    };
+    if run.command.is_empty() {
+        return;
+    }
+    let Some(call) = chat
+        .iter_mut()
+        .rev()
+        .find(|message| message.role == Role::Assistant)
+        .and_then(|assistant| assistant.tool_calls.iter_mut().find(|call| call.id == result.tool_call_id))
+    else {
+        return;
+    };
+    if call.name != "run_shell_command" {
+        return;
+    }
+    let Ok(mut arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments) else {
+        return;
+    };
+    if arguments.get("command").and_then(serde_json::Value::as_str) == Some(run.command.as_str()) {
+        return;
+    }
+    arguments["command"] = serde_json::Value::String(run.command.clone());
+    call.arguments = arguments.to_string();
 }
 
 /// The chat form of a tool call from the history. A call outside the

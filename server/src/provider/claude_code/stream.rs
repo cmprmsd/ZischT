@@ -133,6 +133,9 @@ pub struct Parser {
     emitted_text: bool,
     usage: Usage,
     bad_lines: usize,
+    /// A call that continues a live session: a later `system/init` line
+    /// fails it only for a definite bridge failure.
+    continuing: bool,
 }
 
 impl Parser {
@@ -149,7 +152,14 @@ impl Parser {
             emitted_text: false,
             usage: Usage::default(),
             bad_lines: 0,
+            continuing: false,
         }
+    }
+
+    /// The parser of a call that continues a live session.
+    pub fn continuing(mut self) -> Parser {
+        self.continuing = true;
+        self
     }
 
     /// Lines skipped so far (not JSON, or too long).
@@ -205,6 +215,9 @@ impl Parser {
             .iter()
             .find(|server| server.get("name").and_then(Value::as_str) == Some("zischt"));
         let Some(zischt) = zischt else {
+            if self.continuing {
+                return Vec::new();
+            }
             return vec![Step::Fail(ProviderError::Server(format!(
                 "provider {:?}: claude did not load the server's tool bridge",
                 self.provider

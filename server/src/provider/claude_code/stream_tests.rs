@@ -276,6 +276,27 @@ fn other_bridge_states_pass() {
     assert!(feed(&mut parser(&["grep"]), &[json!({"type": "system", "subtype": "init"})]).is_empty());
 }
 
+#[test]
+fn a_second_init_line_in_a_live_session_fails_only_on_a_definite_bridge_failure() {
+    let init = |servers: Value| json!({"type": "system", "subtype": "init", "mcp_servers": servers});
+    let ok = init(json!([{"name": "zischt", "status": "connected"}]));
+    // A later turn of the same process: an init line again, with the bridge
+    // connected, or (as a client may list it) without it.
+    for again in [ok.clone(), init(json!([])), init(json!([{"name": "other", "status": "connected"}]))] {
+        let mut p = parser(&["grep"]).continuing();
+        let steps = feed(&mut p, &[again.clone(), event(json!({"type": "message_start", "message": {"id": "m2"}}))]);
+        assert!(!steps.iter().any(|step| matches!(step, Step::Fail(_))), "{again}: {steps:?}");
+    }
+    for status in ["failed", "needs-auth"] {
+        let mut p = parser(&["grep"]).continuing();
+        let steps = feed(&mut p, &[init(json!([{"name": "zischt", "status": status}]))]);
+        assert!(matches!(steps.as_slice(), [Step::Fail(_)]), "{status}: {steps:?}");
+    }
+    // Two init lines in one call are each taken like the first.
+    let mut p = parser(&["grep"]);
+    assert!(feed(&mut p, &[ok.clone(), ok]).is_empty());
+}
+
 fn tool_start(id: &str, index: u64) -> Value {
     event(json!({"type": "content_block_start", "index": index, "content_block":
         {"type": "tool_use", "id": id, "name": "mcp__zischt__grep", "input": {}}}))

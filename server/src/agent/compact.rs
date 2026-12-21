@@ -180,6 +180,7 @@ pub fn request(
         ],
         tools: Vec::new(),
         max_tokens: None,
+        continuity: Default::default(),
     }
 }
 
