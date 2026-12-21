@@ -740,32 +740,14 @@ async fn respond(
         messages.extend(turn.history.iter().cloned());
         messages
     };
-    // The summariser has the whole window (it is offered no tools); its
-    // summary goes into the messages' window.
-    let summary_model = compact::SummaryModel {
-        id: &model.id,
-        context_window: window,
-        prompts_dir: config.prompts_dir.as_deref(),
-        summary_chars: compact::summary_chars(offer.messages_window),
-    };
-    if let TurnKind::Summarize { prompt } = &turn.kind {
-        let system = chat_messages(rules.section.as_deref(), project_within).swap_remove(0);
-        return compact_conversation(
-            providers,
-            provider_config,
-            model,
-            &summary_model,
-            turn,
-            prompt.as_deref(),
-            &system,
-            output,
-        )
-        .await;
-    }
     // The tool specs go with every request, so the messages are budgeted
     // against what they leave of the window. A window that leaves too
-    // little beside them is reported rather than sent.
-    if !offer.specs.is_empty() && offer.messages_window < offer.least {
+    // little beside them is reported rather than sent; so is a summary
+    // request (`/compact`) whose next turns would get such a window, or
+    // one whose window leaves no room for a summary of useful size.
+    let summary_chars = compact::summary_chars(offer.messages_window);
+    let summary_request = matches!(turn.kind, TurnKind::Summarize { .. });
+    if offer.spec_tokens > 0 && offer.messages_window < offer.least {
         return Ok(Err(Failure::new(
             FinishError::Internal(format!(
                 "This model's context window is too small for the agent's tools: the \
@@ -779,6 +761,43 @@ async fn respond(
             provider_config,
         )
         .counts(window, offer.spec_tokens)));
+    }
+    if summary_request && summary_chars.is_none() {
+        return Ok(Err(Failure::new(
+            FinishError::Internal(format!(
+                "This model's context window is too small to summarise the conversation: \
+                 the window is {window} tokens, which leaves no room for a summary of at \
+                 least {} characters. Use a model with a larger window, or set this \
+                 model's context_window to its real size if it is larger.",
+                compact::MIN_SUMMARY_CHARS
+            )),
+            "window_too_small",
+            provider_config,
+        )
+        .counts(window, offer.spec_tokens)));
+    }
+    // The summariser has the whole window (it is offered no tools); its
+    // summary goes into the messages' window. None when that window has no
+    // room for a summary: auto-compaction then leaves turns out instead.
+    let summary_model = summary_chars.map(|summary_chars| compact::SummaryModel {
+        id: &model.id,
+        context_window: window,
+        prompts_dir: config.prompts_dir.as_deref(),
+        summary_chars,
+    });
+    if let (TurnKind::Summarize { prompt }, Some(summary_model)) = (&turn.kind, &summary_model) {
+        let system = chat_messages(rules.section.as_deref(), project_within).swap_remove(0);
+        return compact_conversation(
+            providers,
+            provider_config,
+            model,
+            summary_model,
+            turn,
+            prompt.as_deref(),
+            &system,
+            output,
+        )
+        .await;
     }
     let specs = offer.specs.clone();
     let window = offer.messages_window;
@@ -820,7 +839,14 @@ async fn respond(
     // summarised part is sized so that the largest summary the summariser
     // may return, with the todo list after it, fits beside the kept part;
     // when no such cut exists, the cut `fit` would make.
-    if dropped > 0 && config.agent.auto_compact {
+    let auto_summary = summary_model.as_ref().filter(|_| config.agent.auto_compact);
+    if dropped > 0 && config.agent.auto_compact && summary_model.is_none() {
+        tracing::info!(
+            "auto_compact_skipped request={} reason=window_too_small",
+            output.request_id
+        );
+    }
+    if let (true, Some(summary_model)) = (dropped > 0, auto_summary) {
         let reserve = summary_reserve(&turn.todos, summary_model.summary_chars);
         let summarised = budget::dropped(&messages, window.saturating_sub(reserve))
             .unwrap_or(dropped)
@@ -828,7 +854,7 @@ async fn respond(
         let compacted = auto_compact(
             providers,
             provider_config,
-            &summary_model,
+            summary_model,
             turn,
             &messages,
             summarised,
@@ -841,9 +867,10 @@ async fn respond(
         }
     }
     // Shortens what is still too long (tool outputs, then whole turns:
-    // without a summary, as before). A summary at the start stays: `fit`
-    // drops the kept turns after it first, and the summary itself only
-    // when the newest turn alone is left beside it. Either is left out of
+    // without a summary, as before). A summary at the start stays while
+    // it fits beside the newest turn: `fit` drops the kept turns after it
+    // first. When it cannot stay, it goes before any of them, so no turn
+    // that fits without it is lost to it. Either is left out of
     // this request only: the terminal keeps them, and the next request's
     // summary names the same first kept message, so they come back when
     // there is room. A summary is not summarised again on its own

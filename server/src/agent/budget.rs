@@ -67,10 +67,25 @@ pub struct TooLarge;
 /// by a short note, then whole user turns (a user message and everything up
 /// to the next one) are dropped from the start, so a tool call never loses its
 /// result. The system message and the last user turn are never touched. A
-/// summary at the start stays: the turns after it go first, and it goes only
-/// when nothing but the last turn is left besides it.
+/// summary at the start stays while it fits beside the newest turn: the
+/// turns after it go first. When it cannot stay, it goes first, before any
+/// real turn, so the request keeps every recent turn that fits without it.
 pub fn fit(messages: &mut Vec<ChatMessage>, context_window: u32) -> Result<(), TooLarge> {
-    fit_turns(messages, context_window, true)
+    let mut pinned = messages.clone();
+    fit_turns(&mut pinned, context_window, true)?;
+    if starts_with_summary(messages) && !starts_with_summary(&pinned) {
+        return fit_turns(messages, context_window, false);
+    }
+    *messages = pinned;
+    Ok(())
+}
+
+/// True when the first message after the system message is a summary.
+fn starts_with_summary(messages: &[ChatMessage]) -> bool {
+    messages
+        .iter()
+        .find(|message| message.role != Role::System)
+        .is_some_and(is_summary_message)
 }
 
 /// `fit`, with the summary at the start kept while other turns can go

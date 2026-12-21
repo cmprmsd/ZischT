@@ -27,6 +27,9 @@ const PROMPT_FILE: &str = "summary.md";
 /// Longest summary, in characters; a longer one is cut, keeping the start.
 /// A model with a small window gets less (`summary_chars`).
 pub const SUMMARY_CHARS: usize = 8_000;
+/// Shortest summary limit, in characters: a window that leaves less gets
+/// no summary (`summary_chars`), rather than one of a few characters.
+pub const MIN_SUMMARY_CHARS: usize = 1_000;
 /// Most characters of an earlier summary's chat form in the transcript:
 /// the summary, its note and the todo list after it.
 const SUMMARY_MESSAGE_CHARS: usize = SUMMARY_CHARS + todos::LISTING_CHARS + 1_000;
@@ -54,15 +57,18 @@ pub struct SummaryModel<'a> {
 
 /// Longest summary for a turn whose messages have `messages_window` tokens
 /// (what the tools leave of the window): a quarter of their budget, by the
-/// budget's estimate, and never more than [`SUMMARY_CHARS`].
-pub fn summary_chars(messages_window: u32) -> usize {
-    (budget::budget_chars(messages_window) / 4).min(SUMMARY_CHARS)
+/// budget's estimate, and never more than [`SUMMARY_CHARS`]. None when that
+/// is less than [`MIN_SUMMARY_CHARS`]: the window is too small for a summary.
+pub fn summary_chars(messages_window: u32) -> Option<usize> {
+    let chars = (budget::budget_chars(messages_window) / 4).min(SUMMARY_CHARS);
+    (chars >= MIN_SUMMARY_CHARS).then_some(chars)
 }
 
 /// A summary and what writing it cost.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
-    /// At most [`SUMMARY_CHARS`] characters, trimmed, never empty.
+    /// At most [`SUMMARY_CHARS`] characters, trimmed, never empty nor only
+    /// the truncation marker.
     pub text: String,
     pub usage: CallUsage,
 }
@@ -97,12 +103,22 @@ pub async fn summarize(
     }
     let usage = reported.unwrap_or_else(|| usage::estimate_call(&request, &text, &[]));
     let text = bounded(text.trim(), model.summary_chars);
-    if text.is_empty() {
+    if is_empty_summary(&text) {
         return Err(ProviderError::Server(
             "The model returned an empty summary.".to_owned(),
         ));
     }
     Ok(Summary { text, usage })
+}
+
+/// True when `text` holds nothing but white space and the truncation
+/// marker: no summary, which must not replace a conversation.
+fn is_empty_summary(text: &str) -> bool {
+    let text = text.trim();
+    text.strip_suffix(attachments::TRUNCATED)
+        .unwrap_or(text)
+        .trim()
+        .is_empty()
 }
 
 /// `text` cut to `limit` characters, keeping the start, with a

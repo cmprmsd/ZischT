@@ -4961,6 +4961,83 @@ async fn a_summary_stream_that_fails_after_some_text_writes_nothing() {
 }
 
 #[tokio::test]
+async fn compact_on_a_window_too_small_writes_nothing() {
+    // Windows at, just above and well above the spec tokens, all below
+    // what the prompt and a conversation need beside the tools.
+    for above in [0, 40, 900] {
+        let extra = format!(
+            "[[providers.models]]\nid = \"tight\"\ncontext_window = {}",
+            all_spec_tokens() + above
+        );
+        let (app, seen) = small_app(
+            vec![answer(vec![ProviderEvent::TextDelta(format!(
+                "SUMMARY-TOKEN {}",
+                "s".repeat(3_000)
+            ))])],
+            &extra,
+        );
+        let before = first_exchange();
+        let events = post_agent(
+            &app,
+            with_model(
+                compact_request("", vec![task_of(before.clone())]),
+                "local/tight",
+                &[],
+            ),
+        )
+        .await;
+        let message = internal_error(&events);
+        assert!(message.contains("context window is too small"), "{above}: {message}");
+        assert!(summarizations(&events).is_empty(), "{above}: nothing is written");
+        assert!(!format!("{events:?}").contains("SUMMARY-TOKEN"));
+        assert!(seen.lock().unwrap().is_empty(), "{above}: nothing is sent");
+    }
+}
+
+#[tokio::test]
+async fn a_marker_only_summary_is_a_failed_summary() {
+    let marker = warp_local_server::agent::attachments::TRUNCATED;
+    for text in [marker.to_owned(), format!("  \n{marker}\n "), "   ".to_owned()] {
+        // `/compact`: reported, nothing written, the history stays.
+        let (app, seen) = scripted(vec![
+            answer(vec![ProviderEvent::TextDelta(text.clone())]),
+            answer(vec![ProviderEvent::TextDelta("next answer".to_owned())]),
+        ]);
+        let before = first_exchange();
+        let events = post_agent(&app, compact_request("", vec![task_of(before.clone())])).await;
+        assert!(!is_done(events.last().unwrap()), "{text:?}: {:?}", events.last());
+        assert!(summarizations(&events).is_empty(), "{text:?}");
+        let task = task_after(before, &events);
+        let events = post_agent(&app, request_with(vec![user_query("go on")], vec![task], "C")).await;
+        assert!(is_done(events.last().unwrap()));
+        let all = all_text(&seen, 1);
+        assert!(all.contains("first question FIRST-TOKEN"), "{all}");
+        assert!(!all.contains(agent_history::SUMMARY_NOTE), "{all}");
+
+        // Auto-compaction: skipped, the plain cut instead.
+        let (app, seen) = small_app(
+            vec![
+                answer(vec![ProviderEvent::TextDelta(text.clone())]),
+                answer(vec![ProviderEvent::TextDelta("done".to_owned())]),
+            ],
+            "",
+        );
+        let events = post_agent(
+            &app,
+            request_with(vec![user_query("NEW-TOKEN")], vec![task_of(long_history())], "C"),
+        )
+        .await;
+        assert!(is_done(events.last().unwrap()), "{text:?}: the turn still answers");
+        assert!(summarizations(&events).is_empty(), "{text:?}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(!all_text_of(&seen[1]).contains(agent_history::SUMMARY_NOTE));
+        assert!(!all_text_of(&seen[1]).contains("OLD-TOKEN"));
+        assert!(all_text_of(&seen[1]).contains("NEW-TOKEN"));
+    }
+}
+
+#[tokio::test]
 async fn the_request_limit_lowers_the_rules_allowance_and_the_mcp_share() {
     let limited = |mut request: Request| {
         request

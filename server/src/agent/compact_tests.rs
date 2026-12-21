@@ -6,7 +6,7 @@ fn model(window: u32) -> SummaryModel<'static> {
         id: "m",
         context_window: window,
         prompts_dir: None,
-        summary_chars: summary_chars(window),
+        summary_chars: summary_chars(window).unwrap(),
     }
 }
 
@@ -104,9 +104,9 @@ fn a_summary_is_bounded_keeping_its_start() {
 #[test]
 fn the_summary_limit_scales_with_the_window() {
     // A quarter of the messages' budget, at most 8 000 characters.
-    assert_eq!(summary_chars(128_000), SUMMARY_CHARS);
-    assert_eq!(summary_chars(5_000), 5_000 * 8 / 10 * 3 / 4);
-    assert!(summary_chars(5_000) < 3_100);
+    assert_eq!(summary_chars(128_000), Some(SUMMARY_CHARS));
+    assert_eq!(summary_chars(5_000), Some(5_000 * 8 / 10 * 3 / 4));
+    assert!(summary_chars(5_000).unwrap() < 3_100);
     // The summariser is told the limit.
     let request = request(&model(5_000), &conversation(), None);
     assert!(
@@ -127,4 +127,17 @@ fn an_earlier_summary_is_not_cut_in_the_transcript() {
     // A user message of the same length is still cut.
     let text = transcript(&[ChatMessage::text(Role::User, summary)]);
     assert!(!text.contains("MIDDLE-TOKEN"));
+}
+
+#[test]
+fn the_summary_limit_has_a_floor() {
+    // A window that leaves a quarter of its budget below the floor gets no
+    // summary at all, rather than one of a few characters.
+    assert_eq!(summary_chars(0), None);
+    assert_eq!(summary_chars(100), None);
+    // 1 667 tokens: budget 1 333 tokens, 3 999 characters, a quarter 999.
+    assert_eq!(summary_chars(1_667), None);
+    assert_eq!(summary_chars(1_668), Some(MIN_SUMMARY_CHARS));
+    // The least window a tool turn is answered in leaves more than the floor.
+    assert!(summary_chars(2_048).unwrap() >= MIN_SUMMARY_CHARS);
 }

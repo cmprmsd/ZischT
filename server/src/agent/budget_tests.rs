@@ -250,3 +250,25 @@ fn fit_drops_a_summary_only_when_only_the_last_turn_is_left_beside_it() {
     assert_eq!(messages.len(), 2);
     assert!(messages[1].content.starts_with("NEW"));
 }
+
+#[test]
+fn a_summary_that_has_to_go_goes_before_any_real_turn() {
+    // [summary, T1, T2]: the newest turn T2 above three quarters of the
+    // budget (800 tokens), T1 and T2 fitting without the summary, the
+    // summary not fitting beside T2.
+    let messages = vec![
+        ChatMessage::text(Role::System, "system"),
+        summary(),
+        ChatMessage::text(Role::User, format!("T1Q {}", "a".repeat(150))),
+        ChatMessage::text(Role::Assistant, format!("T1A {}", "b".repeat(150))),
+        ChatMessage::text(Role::User, format!("T2Q {}", "n".repeat(1_950))),
+    ];
+    let tokens = |range: std::ops::Range<usize>| -> u64 { messages[range].iter().map(estimate).sum() };
+    assert!(tokens(4..5) > 600, "T2 is above three quarters of the budget");
+    assert!(tokens(0..1) + tokens(2..5) <= 800, "T1 and T2 fit without the summary");
+    assert!(tokens(0..2) + tokens(4..5) > 800, "the summary does not fit beside T2");
+    let mut fitted = messages.clone();
+    assert_eq!(fit(&mut fitted, 1_000), Ok(()));
+    let contents: Vec<&str> = fitted.iter().map(|m| &m.content[..3]).collect();
+    assert_eq!(contents, vec!["sys", "T1Q", "T1A", "T2Q"], "T1 is kept, the summary goes");
+}
