@@ -10,6 +10,8 @@
 #   UI_AGENT_SETTLE       seconds to wait after the prompt (default 4)
 #   UI_AGENT_AFTER_APPROVE seconds to wait after each approval (default 5)
 #   UI_AGENT_FINAL_WAIT   seconds to wait before the last screenshot (default 1)
+#   UI_AGENT_FOLLOWUP     a second prompt in the same conversation, sent at the end
+#   UI_AGENT_FOLLOWUP_WAIT seconds to wait after it (default 5)
 #   UI_AGENT_REJECT_KEY   key that rejects it (default ctrl+c, the block's hint)
 #   UI_AGENT_REJECT=1     reject the command instead, then send a second prompt
 #   UI_AGENT_STOP_MOCK=1  stop the mock provider (MOCKLLM_PID) before the prompt
@@ -67,3 +69,14 @@ if [[ "$approvals" != none ]]; then
 fi
 sleep "${UI_AGENT_FINAL_WAIT:-1}"
 shot agent-3-done
+
+if [[ -n "${UI_AGENT_FOLLOWUP:-}" ]]; then
+    # The follow-up input at the bottom of the agent view has no focus
+    # after the last approval: click it.
+    click 400 741
+    sleep 0.5
+    xdotool type --delay 30 "$UI_AGENT_FOLLOWUP"
+    key Return
+    sleep "${UI_AGENT_FOLLOWUP_WAIT:-5}"
+    shot agent-4-followup
+fi

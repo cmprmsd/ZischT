@@ -9,7 +9,9 @@
 # Providers: melious (https://api.melious.ai/v1, key from MELIOUS_API_KEY)
 #   claude (kind "claude-code": the official claude client, whose host
 #   install is mounted read-only; token from CLAUDE_CODE_OAUTH_TOKEN, or the
-#   variable named in E2E_CLAUDE_KEY_ENV; see scripts/e2e-claude.sh)
+#   variable named in E2E_CLAUDE_KEY_ENV; see scripts/e2e-claude.sh;
+#   live sessions on unless E2E_CLAUDE_SESSION_IDLE_SECS=0; a SESSIONS line
+#   per scenario follows its RESULT line)
 # Scenarios (baseline): shell read edit grep find multi vague
 # Scenarios (harder, Task 10): todo plan input ask failing rejected
 #   ambiguous-edit long-output
@@ -372,6 +374,9 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
             }
         fi
     fi
+    if [[ $provider == claude ]]; then
+        extra+=(-e E2E_CLAUDE_SESSION_IDLE_SECS="${E2E_CLAUDE_SESSION_IDLE_SECS:-600}")
+    fi
     exec docker run --rm --init \
         --cap-add SYS_PTRACE \
         "${extra[@]}" \
@@ -456,6 +461,9 @@ fi
 config="$base/config.toml"
 if [[ $provider == claude ]]; then
     claude_bin="/opt/claude-code/${E2E_CLAUDE_EXE:-bin/claude.exe}"
+    # Live sessions: on (600 s, the default) unless E2E_CLAUDE_SESSION_IDLE_SECS says otherwise.
+    session_idle_secs="${E2E_CLAUDE_SESSION_IDLE_SECS:-600}"
+    [[ "$session_idle_secs" =~ ^[0-9]+$ ]] || { echo "e2e-real: bad E2E_CLAUDE_SESSION_IDLE_SECS" >&2; exit 2; }
     # The client's own state, as the guide recommends: a config_dir of the
     # provider, private, beside the run's files.
     claude_config_dir="$base/claude-config"
@@ -472,7 +480,8 @@ if [[ $provider == claude ]]; then
             [[ "$keep" == *" $name "* ]] || unset "$name" 2>/dev/null
         done < <(compgen -e)
         export MCP_TOOL_TIMEOUT=86400000 ENABLE_TOOL_SEARCH=false DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 \
-            DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CONFIG_DIR="$claude_config_dir"
+            DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 MAX_MCP_OUTPUT_TOKENS=1000000 \
+            CLAUDE_CONFIG_DIR="$claude_config_dir"
         cd "$claude_config_dir" && exec "$@"
     )
     status="$(claude_like_env strace -f --seccomp-bpf -qq -e trace=connect -o "$base/claude-auth-connect.log" \
@@ -494,6 +503,7 @@ command = "$claude_bin"
 env = ["$key_env"]
 config_dir = "$claude_config_dir"
 idle_timeout_secs = 300
+session_idle_secs = $session_idle_secs
 
 [[providers.models]]
 id = "$model"
@@ -960,6 +970,29 @@ listing() {
 
 failed=()
 selftest_done=0
+# The claude-code provider's live sessions in a scenario's server log,
+# numbers only: processes started (session=new or off), calls that
+# continued a session, misses by kind, the sums of cache_read_tokens and
+# prompt_tokens, and whether the call after the second user prompt reused
+# the process (second_prompt=reused|new|off, or none without one).
+sessions_line() {
+    awk '
+        /agent_request .*inputs=user_query( |$)/ { prompts++; if (prompts == 2) after_second = 1 }
+        /claude_call / {
+            kind = "?"; if (match($0, / session=[a-z]+/)) kind = substr($0, RSTART + 9, RLENGTH - 9)
+            if (kind == "reused") reused++; else started++
+            if (match($0, / miss=[a-z]+/)) misses[substr($0, RSTART + 6, RLENGTH - 6)]++
+            if (match($0, / cache_read_tokens=[0-9]+/)) cache += substr($0, RSTART + 19, RLENGTH - 19)
+            if (match($0, / prompt_tokens=[0-9]+/)) prompt += substr($0, RSTART + 15, RLENGTH - 15)
+            if (after_second) { second = kind; after_second = 0 }
+        }
+        END {
+            list = ""; for (k in misses) list = list (list == "" ? "" : ",") k ":" misses[k]
+            printf "SESSIONS processes_started=%d calls_reused=%d misses=%s cache_read_tokens=%d prompt_tokens=%d second_prompt=%s\n", \
+                started, reused, (list == "" ? "-" : list), cache, prompt, (second == "" ? "none" : second)
+        }' "$1"
+}
+
 run() {
     local scenario="$1"
     # The model's shell works in $work, which holds only the scenario's
@@ -1152,6 +1185,7 @@ run() {
         exit 3
     fi
     echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps repairs=$repairs${repair_kinds:+ repair_kinds=$repair_kinds} todo_rounds=$todo_rounds stream_options=$stream_options tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left read_terminal_files=$read_terminal${notes:+ $notes}${why:+ why=$why}"
+    [[ $provider == claude ]] && sessions_line "$out/server.log"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
     # A hostname looked up from the terminal's side: show it beside the
     # commands the model ran (after the key check above).

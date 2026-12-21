@@ -1,0 +1,23 @@
+{"turns": [
+  {"rounds": [
+    [{"thinking": true}, {"text": "Changing directory."},
+     {"tool": "run_shell_command", "id": "toolu_s1", "input": {"command": "cd /tmp && pwd", "is_read_only": false, "is_risky": false}},
+     {"stop": "tool_use"},
+     {"call_tool": "run_shell_command", "id": "toolu_s1", "input": {"command": "cd /tmp && pwd", "is_read_only": false, "is_risky": false}},
+     {"await_results": true}],
+    [{"text": "Writing a file."},
+     {"tool": "run_shell_command", "id": "toolu_s2", "input": {"command": "echo zischt-session > zischt-session.txt", "is_read_only": false, "is_risky": false}},
+     {"stop": "tool_use"},
+     {"call_tool": "run_shell_command", "id": "toolu_s2", "input": {"command": "echo zischt-session > zischt-session.txt", "is_read_only": false, "is_risky": false}},
+     {"await_results": true}],
+    [{"text": "Appending to it."},
+     {"tool": "run_shell_command", "id": "toolu_s3", "input": {"command": "echo zischt-again >> zischt-session.txt", "is_read_only": false, "is_risky": false}},
+     {"stop": "tool_use"},
+     {"call_tool": "run_shell_command", "id": "toolu_s3", "input": {"command": "echo zischt-again >> zischt-session.txt", "is_read_only": false, "is_risky": false}},
+     {"await_results": true}],
+    [{"text": "The file holds two lines."}, {"stop": "end_turn"}, {"result": "The file holds two lines."}]
+  ]},
+  {"rounds": [
+    [{"text": "Second turn: answered by the same process."}, {"stop": "end_turn"}, {"result": "Second turn: answered by the same process."}]
+  ]}
+]}

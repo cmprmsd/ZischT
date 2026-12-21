@@ -17,13 +17,21 @@
 # scripts/ui-agent-prompt.sh) through scripts/e2e-agent.sh, which checks the
 # server log and runs netcheck around the terminal. Then the stand-in's own
 # record is checked (two runs; the bridge listed the terminal's tools; the
-# second run's transcript holds the command's output), and the terminal is
+# second run's transcript holds the command's output). These four run with
+# session_idle_secs = 0 (no live sessions: one process per model call);
+# E2E_CLAUDE_STAGE1 runs fewer of them. Then, with live sessions on, one
+# conversation of three tool rounds (a cd, a write, an append; three
+# approvals) and a second prompt (tools/fakeclaude/e2e/sessions.json): it
+# must take ONE claude process, the server log must show 1 session=new and
+# 4 session=reused calls, the stand-in must have got the second prompt on
+# stdin (no transcript) and the three results over the bridge, the first
+# with the note of the changed working directory. Last, the terminal is
 # left idle for 20 s under netcheck with the server up (idle netcheck).
 # ZISCHT_SERVER_BIN picks the server binary (default the release build), so
 # a packaged binary can be checked too. Output: $ZISCHT_OUT (default
 # /work/build/e2e-claude). Exit 0 only if everything passed.
 #
-# real <model>: the scenarios shell, read, edit and multi of
+# real <model>: the scenarios shell, read, edit, multi, long-output and ask of
 # scripts/e2e-real.sh through the claude-code provider with the real client,
 # in e2e-real.sh's isolation (its own container without the repository, the
 # terminal as a second user, connection and key checks). The host's claude
@@ -36,7 +44,11 @@
 # names another variable (ANTHROPIC_API_KEY); docker run -e passes it, it is
 # never on a command line or in a file. The run refuses to start when
 # `claude auth status` in the container does not report a login. It sends the
-# scenarios' conversations to Anthropic under that login.
+# scenarios' conversations to Anthropic under that login. With live sessions
+# on (the default; E2E_CLAUDE_SESSION_IDLE_SECS=0 for none), each scenario
+# also prints a SESSIONS line from the server log: processes started, calls
+# that reused a session, misses by kind, the sums of cache_read_tokens and
+# prompt_tokens, and whether a second user prompt reused the process.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-mock}"
@@ -47,7 +59,7 @@ if [[ "$mode" == real ]]; then
         echo "e2e-claude: run the real mode on the host; it starts its own isolated container" >&2
         exit 2
     fi
-    exec "$root/scripts/e2e-real.sh" claude "$model" shell read edit multi
+    exec "$root/scripts/e2e-real.sh" claude "$model" shell read edit multi long-output ask
 fi
 [[ "$mode" == mock ]] || { echo "usage: e2e-claude.sh [mock] | real <model>" >&2; exit 2; }
 
@@ -69,12 +81,17 @@ kind = "claude-code"
 command = "$fake"
 env = ["FAKECLAUDE_SCRIPT", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_RUNS"]
 config_dir = "$out/claude-config"
+session_idle_secs = 0
 
 [[providers.models]]
 id = "sonnet"
 display_name = "Claude Sonnet (stand-in)"
 context_window = 150000
 CFG
+
+# The same with live sessions (the default).
+sessions_config="$out/config-sessions.toml"
+grep -v '^session_idle_secs' "$config" >"$sessions_config"
 
 failed=()
 server_bin="${ZISCHT_SERVER_BIN:-/target/server/release/zischt-server}"
@@ -85,7 +102,8 @@ export FAKECLAUDE_SCRIPT="$root/tools/fakeclaude/e2e/core.json"
 # Four conversations in sequence, each with its own server start (as the
 # real mode runs its scenarios): the provider's working directory, the
 # start-up sweep and config_dir are shared between them, like there.
-for scenario in s1 s2 s3 s4; do
+# E2E_CLAUDE_STAGE1 picks fewer of them (experiments; "" for none).
+for scenario in ${E2E_CLAUDE_STAGE1-s1 s2 s3 s4}; do
     export FAKECLAUDE_CAPTURE="$out/$scenario/fakeclaude-capture.json"
     export FAKECLAUDE_RUNS="$out/$scenario/fakeclaude-runs.jsonl"
     mkdir -p "$out/$scenario"
@@ -121,6 +139,47 @@ sys.exit(1 if problems else 0)
 PY
 done
 
+# Live sessions: one conversation of three tool rounds (a cd, a write, an
+# append) and a second prompt, all of it in ONE claude process.
+scenario=sessions
+export FAKECLAUDE_SCRIPT="$root/tools/fakeclaude/e2e/sessions.json"
+export FAKECLAUDE_CAPTURE="$out/$scenario/fakeclaude-capture.json"
+export FAKECLAUDE_RUNS="$out/$scenario/fakeclaude-runs.jsonl"
+mkdir -p "$out/$scenario"
+echo "=== conversation $scenario"
+ZISCHT_OUT="$out/$scenario/conversation" ZISCHT_SERVER_BIN="$server_bin" \
+    UI_AGENT_PROMPT="change directory, write a file and add to it" \
+    UI_AGENT_APPROVALS="Return Return Return" UI_AGENT_FOLLOWUP="and a second question" \
+    "$root/scripts/e2e-agent.sh" "$sessions_config" || failed+=("conversation-$scenario")
+cp "$out/$scenario/conversation/server.log" "$out/$scenario/server.log" 2>/dev/null
+echo "=== the stand-in's record ($scenario)"
+python3 -I - "$FAKECLAUDE_RUNS" "$FAKECLAUDE_CAPTURE" "$out/$scenario/server.log" <<'PY' || failed+=("record-$scenario")
+import json, re, sys
+runs = [json.loads(line) for line in open(sys.argv[1])]
+capture = json.load(open(sys.argv[2]))
+log = open(sys.argv[3]).read()
+problems = []
+calls = [l for l in log.splitlines() if "claude_call " in l]
+new = sum("session=new" in l for l in calls)
+reused = sum("session=reused" in l for l in calls)
+print("sessions: %d process start(s), %d claude_call lines, %d new, %d reused" % (len(runs), len(calls), new, reused))
+if len(runs) != 1:
+    problems.append("%d claude processes, expected 1" % len(runs))
+if (len(calls), new, reused) != (5, 1, 4):
+    problems.append("expected 5 claude_call lines: 1 new, 4 reused")
+texts = [m["message"]["content"][0]["text"] for m in capture.get("stdin", [])]
+if len(texts) != 2 or "## User" in texts[0] or not texts[1].startswith("and a second question"):
+    problems.append("stdin: expected the prompt and the second prompt, no transcript: %r" % [t[:60] for t in texts])
+results = capture.get("tool_results", [])
+if [r["id"] for r in results] != ["toolu_s1", "toolu_s2", "toolu_s3"]:
+    problems.append("tool results over the bridge: %r" % [r["id"] for r in results])
+elif "[Terminal note: the environment is now as follows]" not in results[1]["text"] + results[0]["text"]:
+    problems.append("the working directory changed by cd was not noted")
+for p in problems:
+    print("e2e-claude: " + p, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+
 echo "=== idle netcheck"
 NO_COLOR=1 "$server_bin" --config "$config" >"$out/idle-server.log" 2>&1 &
 server_pid=$!
@@ -135,10 +194,10 @@ wait "$server_pid" 2>/dev/null
 # The provider's config_dir was created private and handed over.
 [[ "$(stat -c %a "$out/claude-config" 2>/dev/null)" == 700 ]] || failed+=(config-dir)
 grep -q "\"config_dir\": \"$out/claude-config\"" "$FAKECLAUDE_CAPTURE" || failed+=(config-dir-passed)
-# One working directory for all four, still there, empty.
-python3 -I - "$out" <<'PY' || failed+=(working-directory)
+# One working directory for all conversations, still there, empty.
+python3 -I - "$out" ${E2E_CLAUDE_STAGE1-s1 s2 s3 s4} sessions <<'PY' || failed+=(working-directory)
 import json, os, sys
-cwds = {json.load(open(os.path.join(sys.argv[1], s, "fakeclaude-capture.json")))["cwd"] for s in ["s1", "s2", "s3", "s4"]}
+cwds = {json.load(open(os.path.join(sys.argv[1], s, "fakeclaude-capture.json")))["cwd"] for s in sys.argv[2:]}
 ok = len(cwds) == 1 and all(os.path.isdir(c) and not os.listdir(c) for c in cwds)
 print("working directories: %s" % sorted(cwds))
 sys.exit(0 if ok else 1)
