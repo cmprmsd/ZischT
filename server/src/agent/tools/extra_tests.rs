@@ -728,6 +728,24 @@ fn hidden_format_characters_are_stripped_from_questions_and_labels() {
     assert_eq!(labels, ["keep", "delete — now"]);
 }
 
+/// Labels are compared after hidden format characters are taken out, so two
+/// that differ only by one are duplicates.
+#[test]
+fn labels_differing_only_by_a_hidden_character_are_duplicates() {
+    let twice = ask(json!({"questions": [{
+        "question": "Q?",
+        "options": ["Yes", "Y\u{200b}es"]
+    }]}))
+    .unwrap_err();
+    assert!(twice.contains("unique"), "{twice}");
+    let object = ask(json!({"questions": [{
+        "question": "Q?",
+        "options": ["Keep", {"label": "Ke\u{2066}ep"}]
+    }]}))
+    .unwrap_err();
+    assert!(object.contains("unique"), "{object}");
+}
+
 #[test]
 fn ask_user_spec_names_its_bounds() {
     let spec = specs(&[ToolType::AskUserQuestion])

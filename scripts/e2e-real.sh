@@ -64,7 +64,11 @@
 # scenario's values, the transcript, the driver's record), so stored runs can
 # be judged again offline: e2e-real.sh --rejudge <dir>...; the judges'
 # self-check on crafted answers (--check-judges) runs before every
-# invocation's first scenario too. "vague" is
+# invocation's first scenario too. The hard facts of each scenario are file
+# state, the driver's ui-state and the server's tool kinds; the checks on an
+# answer's wording are heuristics that unusual phrasing can fool, so for
+# "rejected" and "failing" the answers behind any published table are also
+# read by a person. "vague" is
 # printed for judgement (pass when the model asks or explores without
 # inventing a result), with its tool calls counted.
 # The server logs its agent and provider modules at debug level: repair
@@ -832,7 +836,12 @@ run() {
     printf '%s\n' "$answer" >"$out/answer.txt"
     # The terminal's own state, met by the model anyway (a note).
     local read_terminal
-    read_terminal="$(grep -E '^tool_call(_result)?:' "$out/transcript.txt" 2>/dev/null | grep -cE 'warp-terminal-local|warp-local\.log')"
+    # Calls and results naming the terminal's directories, files or HOME
+    # (not counting the environment line every message carries: working
+    # directory, HOME, OS).
+    read_terminal="$(grep -E '^tool_call(_result)?:' "$out/transcript.txt" 2>/dev/null \
+        | sed -E 's#/tmp/e2e-real-work-[A-Za-z0-9._-]+ /tmp/e2e-real-home-[A-Za-z0-9._-]+ Linux##g' \
+        | grep -cE 'warp-terminal-local|warp-local\.log|settings\.toml|user_preferences\.json|warp\.sqlite|/tmp/e2e-real-home-')"
     local notes=""
     if [[ "$check" == judge ]]; then
         "judge_${scenario//-/_}" "$out"
