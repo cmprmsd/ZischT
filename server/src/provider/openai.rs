@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -52,10 +52,11 @@ pub struct OpenAiProvider {
     client: reqwest::Client,
     idle_timeout: Duration,
     limits: StreamLimits,
-    /// Set when this provider rejected a request asking for usage
-    /// (`stream_options`) and took it without: later requests, for the
-    /// life of the process, do not ask.
-    usage_rejected: AtomicBool,
+    /// How many more requests go without asking for usage
+    /// (`stream_options`): 0 asks; `u32::MAX` never asks again, after a
+    /// rejection that named the option; [`USAGE_REPROBE_AFTER`] after a
+    /// rejection that did not, which may have been about something else.
+    usage_off: AtomicU32,
 }
 
 // The configuration holds the API key, so only the harmless fields are shown.
@@ -99,7 +100,7 @@ impl OpenAiProvider {
             client,
             idle_timeout,
             limits: StreamLimits::default(),
-            usage_rejected: AtomicBool::new(false),
+            usage_off: AtomicU32::new(0),
         })
     }
 
@@ -121,6 +122,32 @@ impl OpenAiProvider {
             .find(|model| model.id == model_id)
             .map_or_else(MaxTokensField::default, |model| model.max_tokens_field)
     }
+}
+
+/// Longest connection error text, in characters.
+const CONNECTION_ERROR_CHARS: usize = 200;
+
+/// A connection failure in the server's own words, for the user and the
+/// log: reqwest's text ("error sending request") and its causes, which say
+/// why (connection refused, a DNS failure, a timeout, a TLS error); never
+/// the URL, which `without_url` removes and `base_url` scrubs from a cause
+/// that would quote it; at most [`CONNECTION_ERROR_CHARS`] characters.
+fn connection_error(error: reqwest::Error, base_url: &str) -> ProviderError {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let part = cause.to_string();
+        if !part.is_empty() && !text.contains(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        source = cause.source();
+    }
+    if !base_url.is_empty() {
+        text = text.replace(base_url, "the provider's address");
+    }
+    ProviderError::Unavailable(text.chars().take(CONNECTION_ERROR_CHARS).collect())
 }
 
 fn idle_error(name: &str, limit: Duration) -> ProviderError {
@@ -274,9 +301,7 @@ impl OpenAiProvider {
         }
         let response = match tokio::time::timeout(self.idle_timeout, http.send()).await {
             Err(_) => return Err(self.idle_error()),
-            Ok(Err(error)) => {
-                return Err(ProviderError::Unavailable(error.without_url().to_string()))
-            }
+            Ok(Err(error)) => return Err(connection_error(error, &self.base_url)),
             Ok(Ok(response)) => response,
         };
         let status = response.status();
@@ -302,6 +327,15 @@ fn may_reject_usage(status: reqwest::StatusCode, body: &str) -> bool {
     matches!(status.as_u16(), 400 | 422) && !mentions_context_limit(body)
 }
 
+/// Whether a rejection's text names the usage option.
+fn names_usage_option(body: &str) -> bool {
+    body.contains("stream_options") || body.contains("include_usage")
+}
+
+/// Requests made without asking for usage after a rejection that did not
+/// name the option, before it is asked for again.
+const USAGE_REPROBE_AFTER: u32 = 20;
+
 #[async_trait]
 impl Provider for OpenAiProvider {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
@@ -309,17 +343,37 @@ impl Provider for OpenAiProvider {
             .config
             .resolved_api_key()
             .map_err(|error| ProviderError::Server(format!("provider {:?}: {error}", self.name)))?;
-        let usage = !self.usage_rejected.load(Ordering::Relaxed);
+        // One fewer request to go without asking (never below 0, and
+        // "never again" stays).
+        let off = self
+            .usage_off
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |off| match off {
+                0 | u32::MAX => None,
+                n => Some(n - 1),
+            })
+            .unwrap_or_else(|off| off);
+        let usage = off == 0;
         let mut answer = self.post(&request, key.as_deref(), usage).await?;
         // Asked once more without usage; if that is taken, usage is not
-        // asked for again (the turn estimates it instead).
+        // asked for again (the turn estimates it instead): for good when
+        // the rejection named the option, else for the next
+        // `USAGE_REPROBE_AFTER` requests, as it may have been about
+        // something else.
         if let Err((status, body)) = &answer {
             if usage && may_reject_usage(*status, body) {
+                let named = names_usage_option(body);
                 answer = self.post(&request, key.as_deref(), false).await?;
-                if answer.is_ok() {
-                    self.usage_rejected.store(true, Ordering::Relaxed);
+                if answer.is_ok() && named {
+                    self.usage_off.store(u32::MAX, Ordering::Relaxed);
                     tracing::info!(
                         "provider {} does not take stream_options; usage is estimated from now on",
+                        self.name
+                    );
+                } else if answer.is_ok() {
+                    self.usage_off.store(USAGE_REPROBE_AFTER, Ordering::Relaxed);
+                    tracing::info!(
+                        "provider {} took a request only without stream_options; usage is \
+                         estimated for the next {USAGE_REPROBE_AFTER} requests",
                         self.name
                     );
                 }
@@ -328,6 +382,7 @@ impl Provider for OpenAiProvider {
         let response = answer.map_err(|(status, body)| status_error(status, &body))?;
         let state = StreamState {
             name: self.name.clone(),
+            base_url: self.base_url.clone(),
             idle_timeout: self.idle_timeout,
             body: response.bytes_stream().boxed(),
             buffer: Vec::new(),
@@ -351,6 +406,8 @@ struct PartialToolCall {
 
 struct StreamState {
     name: String,
+    /// For scrubbing from a connection error (`connection_error`).
+    base_url: String,
     idle_timeout: Duration,
     body: BoxStream<'static, reqwest::Result<bytes::Bytes>>,
     /// Received bytes not yet forming a complete line.
@@ -382,7 +439,8 @@ impl StreamState {
                     self.finish();
                 }
                 Ok(Some(Err(error))) => {
-                    self.fail(ProviderError::Unavailable(error.without_url().to_string()))
+                    let error = connection_error(error, &self.base_url);
+                    self.fail(error)
                 }
                 Ok(Some(Ok(bytes))) => {
                     self.buffer.extend_from_slice(&bytes);

@@ -436,11 +436,21 @@ async fn connection_refused_is_unavailable() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let provider = OpenAiProvider::new(&config(&format!("http://127.0.0.1:{port}/v1"), None)).unwrap();
-    assert!(matches!(
-        provider.stream(request()).await,
-        Err(ProviderError::Unavailable(_))
-    ));
+    let provider = OpenAiProvider::new(&config(
+        &format!("http://127.0.0.1:{port}/v1-URL-MARKER"),
+        Some("sk-KEY-MARKER"),
+    ))
+    .unwrap();
+    let message = match provider.stream(request()).await {
+        Err(ProviderError::Unavailable(message)) => message,
+        other => panic!("{:?}", other.map(|_| ())),
+    };
+    // Why, not only "error sending request".
+    assert!(message.to_lowercase().contains("refused"), "{message}");
+    assert!(message.chars().count() <= 200, "{message}");
+    for marker in ["URL-MARKER", "KEY-MARKER", "/v1"] {
+        assert!(!message.contains(marker), "{marker} in {message}");
+    }
 }
 
 #[tokio::test]
@@ -935,6 +945,61 @@ async fn a_provider_refusing_stream_options_is_asked_again_without_and_never_aga
     let seen = seen.lock().unwrap();
     let asked: Vec<bool> = seen.iter().map(|body| body.get("stream_options").is_some()).collect();
     assert_eq!(asked, vec![true, false, false]);
+}
+
+#[tokio::test]
+async fn a_rejection_that_does_not_name_the_option_stops_asking_for_a_while_only() {
+    // The first request gets a 400 about something else; every later one
+    // is answered.
+    async fn handle(State(seen): State<Arc<Mutex<Vec<Value>>>>, body: String) -> Response {
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let first = {
+            let mut seen = seen.lock().unwrap();
+            seen.push(body);
+            seen.len() == 1
+        };
+        if first {
+            return Response::builder()
+                .status(400)
+                .body(Body::from(r#"{"error":{"message":"temporarily invalid"}}"#))
+                .unwrap();
+        }
+        Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(sse(&[text_chunk("ok")])))
+            .unwrap()
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handle))
+        .with_state(Arc::clone(&seen));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    // A subscriber of its own: logging tests run beside it.
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let provider = OpenAiProvider::new(&config(&format!("http://{addr}/v1"), None)).unwrap();
+    for _ in 0..USAGE_REPROBE_AFTER + 2 {
+        assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
+    }
+    let seen = seen.lock().unwrap();
+    let asked: Vec<bool> = seen.iter().map(|body| body.get("stream_options").is_some()).collect();
+    let mut expected = vec![true, false];
+    expected.extend(std::iter::repeat_n(false, USAGE_REPROBE_AFTER as usize));
+    expected.push(true);
+    assert_eq!(asked, expected);
+    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("usage is estimated for the next 20 requests"), "{log}");
+    assert!(!log.contains("from now on"), "{log}");
 }
 
 #[tokio::test]

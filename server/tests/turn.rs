@@ -710,8 +710,10 @@ fn with_model(mut request: Request, model: &str, tools: &[ToolType]) -> Request 
 
 #[tokio::test]
 async fn provider_failure_is_reported_in_band() {
+    // The cause as the provider client words it (a real refusal is tested
+    // in `an_unreachable_provider_is_reported_with_why`).
     let (app, _) = scripted(vec![Err(ProviderError::Unavailable(
-        "connection refused".to_owned(),
+        "SYNTHETIC-CAUSE".to_owned(),
     ))]);
     let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
     assert!(matches!(events[0].r#type, Some(EventType::Init(_))));
@@ -728,7 +730,7 @@ async fn provider_failure_is_reported_in_band() {
     let text = streamed_text(&events);
     assert!(text.contains("Could not reach"), "{text}");
     assert!(text.contains("local"), "{text}");
-    assert!(text.contains("connection refused"), "{text}");
+    assert!(text.contains("SYNTHETIC-CAUSE"), "{text}");
     assert!(matches!(
         finish_reason(&events),
         stream_finished::Reason::LlmUnavailable(_)
@@ -1184,11 +1186,11 @@ async fn a_failed_turn_logs_one_warning_with_its_cause() {
     assert!(lines.iter().any(|line| line.contains("agent_finished request=")
         && line.contains(" reason=llm_unavailable text_chars=")));
 
-    let lines = failure_log(ProviderError::Unavailable("connection refused".to_owned())).await;
+    let lines = failure_log(ProviderError::Unavailable("SYNTHETIC-CAUSE".to_owned())).await;
     let warnings = warn_lines(&lines);
     assert_eq!(warnings.len(), 1, "{lines:#?}");
     assert!(
-        warnings[0].contains(" reason=llm_unavailable kind=unreachable provider=local cause=\"connection refused\""),
+        warnings[0].contains(" reason=llm_unavailable kind=unreachable provider=local cause=\"SYNTHETIC-CAUSE\""),
         "{}",
         warnings[0]
     );
@@ -1264,6 +1266,54 @@ id = "m"
         "{}",
         warnings[0]
     );
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_is_reported_with_why() {
+    // A real OpenAI-compatible provider on a loopback port nothing listens on.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let config = Config::from_toml(&format!(
+        r#"
+default_model = "local/m"
+[[providers]]
+name = "local"
+kind = "openai"
+base_url = "http://127.0.0.1:{port}/v1-URL-MARKER"
+api_key = "sk-KEY-MARKER"
+[[providers.models]]
+id = "m"
+"#
+    ))
+    .unwrap();
+    let provider = warp_local_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let app = app_with(Some(Arc::new(provider)));
+    let events = post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    assert!(matches!(
+        finish_reason(&events),
+        stream_finished::Reason::LlmUnavailable(_)
+    ));
+    let text = streamed_text(&events);
+    assert!(text.starts_with("Could not reach local: "), "{text}");
+    assert!(text.to_lowercase().contains("refused"), "the notice says why: {text}");
+    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let warning = log
+        .lines()
+        .find(|line| line.contains("turn_failed"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(warning.contains("kind=unreachable provider=local cause=\""), "{warning}");
+    assert!(warning.to_lowercase().contains("refused"), "{warning}");
+    for marker in ["URL-MARKER", "KEY-MARKER"] {
+        assert!(!text.contains(marker) && !log.contains(marker), "{marker}");
+    }
 }
 
 #[tokio::test]
