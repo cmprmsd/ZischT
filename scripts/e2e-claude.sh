@@ -10,8 +10,10 @@
 #
 # mock (default): the server runs a claude-code provider whose command is the
 # stand-in tools/fakeclaude/fakeclaude.py, playing tools/fakeclaude/e2e/core.json
-# (round 1: one run_shell_command call; round 2: the answer). The terminal
-# conversation is driven by the usual UI steps (prompt, approval, answer;
+# (round 1: one run_shell_command call; round 2: the answer), four times in
+# sequence with a server start each, as the real mode runs its scenarios
+# (shared runtime directory and config_dir). Each terminal conversation is
+# driven by the usual UI steps (prompt, approval, answer;
 # scripts/ui-agent-prompt.sh) through scripts/e2e-agent.sh, which checks the
 # server log and runs netcheck around the terminal. Then the stand-in's own
 # record is checked (two runs; the bridge listed the terminal's tools; the
@@ -80,15 +82,20 @@ server_bin="${ZISCHT_SERVER_BIN:-/target/server/release/zischt-server}"
 grep -q 'provider "claude": command .* found at' "$out/check-config.txt" || failed+=(check-config-command)
 
 export FAKECLAUDE_SCRIPT="$root/tools/fakeclaude/e2e/core.json"
-export FAKECLAUDE_CAPTURE="$out/fakeclaude-capture.json"
-export FAKECLAUDE_RUNS="$out/fakeclaude-runs.jsonl"
-echo "=== conversation"
-ZISCHT_OUT="$out/conversation" ZISCHT_SERVER_BIN="$server_bin" \
-    "$root/scripts/e2e-agent.sh" "$config" || failed+=(conversation)
-cp "$out/conversation/server.log" "$out/server.log" 2>/dev/null
+# Four conversations in sequence, each with its own server start (as the
+# real mode runs its scenarios): the provider's working directory, the
+# start-up sweep and config_dir are shared between them, like there.
+for scenario in s1 s2 s3 s4; do
+    export FAKECLAUDE_CAPTURE="$out/$scenario/fakeclaude-capture.json"
+    export FAKECLAUDE_RUNS="$out/$scenario/fakeclaude-runs.jsonl"
+    mkdir -p "$out/$scenario"
+    echo "=== conversation $scenario"
+    ZISCHT_OUT="$out/$scenario/conversation" ZISCHT_SERVER_BIN="$server_bin" \
+        "$root/scripts/e2e-agent.sh" "$config" || failed+=("conversation-$scenario")
+    cp "$out/$scenario/conversation/server.log" "$out/$scenario/server.log" 2>/dev/null
 
-echo "=== the stand-in's record"
-python3 -I - "$FAKECLAUDE_RUNS" "$out/server.log" <<'PY' || failed+=(record)
+    echo "=== the stand-in's record ($scenario)"
+    python3 -I - "$FAKECLAUDE_RUNS" "$out/$scenario/server.log" <<'PY' || failed+=("record-$scenario")
 import json, sys
 runs = [json.loads(line) for line in open(sys.argv[1])]
 log = open(sys.argv[2]).read()
@@ -112,6 +119,7 @@ for p in problems:
 print("record: %d runs, %d claude_call lines" % (len(runs), len(calls)))
 sys.exit(1 if problems else 0)
 PY
+done
 
 echo "=== idle netcheck"
 NO_COLOR=1 "$server_bin" --config "$config" >"$out/idle-server.log" 2>&1 &
@@ -127,6 +135,14 @@ wait "$server_pid" 2>/dev/null
 # The provider's config_dir was created private and handed over.
 [[ "$(stat -c %a "$out/claude-config" 2>/dev/null)" == 700 ]] || failed+=(config-dir)
 grep -q "\"config_dir\": \"$out/claude-config\"" "$FAKECLAUDE_CAPTURE" || failed+=(config-dir-passed)
+# One working directory for all four, still there, empty.
+python3 -I - "$out" <<'PY' || failed+=(working-directory)
+import json, os, sys
+cwds = {json.load(open(os.path.join(sys.argv[1], s, "fakeclaude-capture.json")))["cwd"] for s in ["s1", "s2", "s3", "s4"]}
+ok = len(cwds) == 1 and all(os.path.isdir(c) and not os.listdir(c) for c in cwds)
+print("working directories: %s" % sorted(cwds))
+sys.exit(0 if ok else 1)
+PY
 # No claude may outlive the calls.
 if pgrep -f fakeclaude.py >/dev/null; then
     failed+=(claude-left-running)

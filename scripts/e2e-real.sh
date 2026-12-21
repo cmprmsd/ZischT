@@ -329,20 +329,32 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
         # E2E_CLAUDE_DIR: the npm package's directory (holding bin/claude.exe)
         # or a single native claude binary. Else the first of these that
         # resolves (through links) to either.
+        # What is found is copied into the run's directory and the copy is
+        # mounted: the host's client updates itself by replacing its
+        # package directory, which would leave a mount of the old one empty
+        # in the middle of a run (seen: 2.1.353 -> 2.1.354 between two
+        # scenarios, every later start failed with ENOENT).
+        snapshot="$root/build/e2e-real/claude-client"
         mount_claude() {  # $1: a path; sets extra, or fails
             local real pkg
             real="$(readlink -f "$1")" || return 1
             pkg="$(dirname "$(dirname "$real")")"
             if [[ -d "$real" && -x "$real/bin/claude.exe" ]]; then
-                extra=(-v "$real:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=bin/claude.exe)
-            elif [[ -f "$real" && -x "$pkg/bin/claude.exe" ]]; then
-                extra=(-v "$pkg:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=bin/claude.exe)
+                pkg="$real"
+            elif ! [[ -f "$real" && -x "$pkg/bin/claude.exe" ]]; then
+                pkg=""
+            fi
+            rm -rf "$snapshot"
+            if [[ -n "$pkg" ]]; then
+                cp -a --reflink=auto "$pkg" "$snapshot" || return 1
+                extra=(-v "$snapshot:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=bin/claude.exe)
             elif [[ -f "$real" && -x "$real" ]] && head -c 4 "$real" | cmp -s - <(printf '\177ELF'); then
-                extra=(-v "$real:/opt/claude-code/claude:ro" -e E2E_CLAUDE_EXE=claude)
+                mkdir -p "$snapshot" && cp --reflink=auto "$real" "$snapshot/claude" || return 1
+                extra=(-v "$snapshot:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=claude)
             else
                 return 1
             fi
-            echo "e2e-real: claude from $real"
+            echo "e2e-real: claude from $real (copied to $snapshot for this run)"
         }
         if [[ -n "${E2E_CLAUDE_DIR:-}" ]]; then
             mount_claude "$E2E_CLAUDE_DIR" \

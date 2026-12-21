@@ -504,6 +504,7 @@ async fn config_dir_is_created_private_and_passed_as_claude_config_dir() {
 #[test]
 fn stale_call_directories_of_ended_servers_are_swept() {
     let base = Scratch::new();
+    let before = std::time::SystemTime::now() - Duration::from_secs(5);
     let hex = "0123456789abcdef0123456789abcdef";
     // A pid that does not exist: above the kernel's limit.
     let dead = base.0.join(format!("zischt-claude-99999999-{hex}"));
@@ -521,7 +522,10 @@ fn stale_call_directories_of_ended_servers_are_swept() {
     std::fs::write(target.0.join("keep"), "x").unwrap();
     let link = base.0.join(format!("zischt-claude-99999998-{hex}"));
     std::os::unix::fs::symlink(&target.0, &link).unwrap();
-    assert_eq!(sweep_stale(&base.0), 1);
+    // Changed after this server started: a live server's, left alone.
+    assert_eq!(sweep_stale(&base.0, before), 0);
+    assert!(dead.exists());
+    assert_eq!(sweep_stale(&base.0, std::time::SystemTime::now() + Duration::from_secs(5)), 1);
     assert!(!dead.exists());
     assert!(mine.exists() && alive.exists() && work.exists() && other.exists());
     assert!(std::fs::symlink_metadata(&link).is_ok() && target.0.join("keep").exists());
@@ -797,4 +801,39 @@ async fn calls_over_max_processes_wait_then_fail_as_unavailable() {
     };
     let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
     assert_eq!(without_usage(items), vec![text("ok")]);
+}
+
+#[tokio::test]
+async fn a_working_directory_removed_between_calls_is_made_again() {
+    let runtime = Scratch::new();
+    let fixture = Fixture::new(json!([{"result": "ok"}]));
+    let provider = fixture
+        .provider()
+        .with_env_source(env_source(vec![("RUNTIME_DIRECTORY", runtime.0.clone().into())]));
+    collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let cwd = work_dir(&runtime.0, "cc").unwrap();
+    // Something else empties the runtime directory between two calls.
+    std::fs::remove_dir_all(&cwd).unwrap();
+    let items = collect(&provider, request("sonnet", tools())).await.unwrap();
+    assert_eq!(without_usage(items), vec![text("ok")]);
+    assert_eq!(fixture.captured()["cwd"], cwd.to_str().unwrap());
+    // And a server starting now leaves it alone.
+    assert_eq!(sweep_stale(&runtime.0, std::time::SystemTime::now() + Duration::from_secs(5)), 0);
+    assert!(cwd.is_dir());
+}
+
+#[test]
+fn a_start_that_finds_nothing_names_the_program_or_the_directory() {
+    let provider = provider_for("claude", &[], 4);
+    let scratch = Scratch::new();
+    let enoent = || std::io::Error::from_raw_os_error(libc::ENOENT);
+    let program = scratch.0.join("bin/claude.exe");
+    let ProviderError::Server(gone) = provider.spawn_error(&program, &scratch.0, enoent()) else { panic!() };
+    assert!(gone.contains(&format!("{} is gone", program.display())), "{gone}");
+    std::fs::write(scratch.0.join("claude"), "").unwrap();
+    let missing = scratch.0.join("zischt-claude-cwd-x");
+    let ProviderError::Server(dir) = provider.spawn_error(&scratch.0.join("claude"), &missing, enoent()) else { panic!() };
+    assert!(dir.contains(&format!("working directory {} is missing", missing.display())), "{dir}");
+    let ProviderError::Server(other) = provider.spawn_error(&scratch.0.join("claude"), &scratch.0, enoent()) else { panic!() };
+    assert!(other.starts_with("provider \"cc\": cannot start claude: No such file"), "{other}");
 }

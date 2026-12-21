@@ -135,7 +135,7 @@ async fn main() -> ExitCode {
     if config.providers.iter().any(|p| p.kind == ProviderKind::ClaudeCode) {
         // Per-call directories of a server that ended without removing them.
         let base = claude_code::private_base(|name| std::env::var_os(name));
-        let removed = claude_code::sweep_stale(&base);
+        let removed = claude_code::sweep_stale(&base, std::time::SystemTime::now());
         if removed > 0 {
             tracing::info!("removed {removed} stale claude call directories from {}", base.display());
         }

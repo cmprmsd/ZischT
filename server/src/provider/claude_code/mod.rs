@@ -294,9 +294,11 @@ fn process_exists(pid: i32) -> bool {
 }
 
 /// Removes the per-call directories under `base` that a server left behind:
-/// directories (never links) of the server's user whose name carries the
-/// pid of a process that no longer exists. Returns how many were removed.
-pub fn sweep_stale(base: &Path) -> usize {
+/// directories (never links) of the server's user, last changed before
+/// `started` (this server's start), whose name carries the pid of a process
+/// that no longer exists. A provider's working directory
+/// (`zischt-claude-cwd-…`) never matches. Returns how many were removed.
+pub fn sweep_stale(base: &Path, started: std::time::SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(base) else {
         return 0;
     };
@@ -312,7 +314,9 @@ pub fn sweep_stale(base: &Path) -> usize {
         }
         let path = entry.path();
         // symlink_metadata: a link is not followed, and not removed.
-        let ours = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && meta.uid() == own_uid());
+        let ours = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_dir() && meta.uid() == own_uid() && meta.modified().is_ok_and(|changed| changed < started)
+        });
         if ours && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
         }
@@ -541,6 +545,26 @@ impl ClaudeCodeProvider {
         ProviderError::Server(format!("provider {:?}: {what}: {error}", self.name))
     }
 
+    /// A failed start, naming what was missing: exec and chdir both say
+    /// ENOENT, so the program and the working directory are looked at.
+    fn spawn_error(&self, program: &Path, cwd: &Path, error: std::io::Error) -> ProviderError {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            if !program.exists() {
+                return self.server_error(
+                    &format!("cannot start {}: {} is gone (replaced or removed since it was found)", self.command, program.display()),
+                    error,
+                );
+            }
+            if !cwd.is_dir() {
+                return self.server_error(
+                    &format!("cannot start {}: its working directory {} is missing", self.command, cwd.display()),
+                    error,
+                );
+            }
+        }
+        self.server_error(&format!("cannot start {}", self.command), error)
+    }
+
     /// Prepares the call's directories, files and bridge session and starts `claude`.
     async fn start(&self, request: &ChatRequest, permit: OwnedSemaphorePermit) -> Result<Run, ProviderError> {
         let lookup = |name: &str| (self.env_source)(name);
@@ -588,9 +612,7 @@ impl ClaudeCodeProvider {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|error| self.server_error(&format!("cannot start {}", self.command), error))?;
+        let mut child = command.spawn().map_err(|error| self.spawn_error(&program, &cwd, error))?;
         let group = Group {
             pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
         };
