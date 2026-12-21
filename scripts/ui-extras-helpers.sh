@@ -52,7 +52,11 @@ sleep 6
 shot helpers-3-failed
 record "after a failed command"
 
-xdotool type --delay 30 "# list files"
+# Type the trigger and the query apart: "# " switches the input into
+# command search, and keys typed while it switches can be lost.
+xdotool type --delay 30 "# "
+sleep 1.5
+xdotool type --delay 30 "list files"
 sleep 6
 shot helpers-4-search
 xdotool key Escape

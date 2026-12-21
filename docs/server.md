@@ -39,8 +39,8 @@ move ~/.config/systemd/user/warp-local-server.service.d ~/.config/systemd/user/z
 
 # The terminal
 move ~/.config/warp-terminal-local ~/.config/zischt                       # settings.toml, user_preferences.json
-move ~/.local/share/warp-terminal-local ~/.local/share/zischt             # warp.sqlite and other data
-move ~/.local/state/warp-terminal-local ~/.local/state/zischt             # logs (old ones are named warp-local.log)
+move ~/.local/share/warp-terminal-local ~/.local/share/zischt             # other data
+move ~/.local/state/warp-terminal-local ~/.local/state/zischt             # warp.sqlite (history, blocks) and logs (old ones are named warp-local.log)
 move ~/.cache/warp-terminal-local ~/.cache/zischt
 move ~/.warp-local ~/.zischt                                              # .mcp.json, skills
 move ~/.config/warp-local-flags.conf ~/.config/zischt-flags.conf         # launcher flags
@@ -57,7 +57,7 @@ Then:
 
 - In `~/.config/zischt.env`, rename the token line `WARP_LOCAL_TOKEN=…` to `ZISCHT_TOKEN=…` (same value). The terminal no longer reads the old name.
 - Check `~/.config/zischt-server/config.toml` for paths that still name `warp-local-server` (`prompts_dir`, `database`) and rename a `WARP_LOCAL_SERVER_LOG` line in the server's env file to `ZISCHT_SERVER_LOG`. `zischt-server --check-config` prints the database path it uses.
-- Secrets the terminal saved in the system keyring (keys and credentials entered in its settings, such as an MCP server's login) are stored under the old application id and are not found by ZischT: enter them again. Old keyring entries labelled `org.warplocal.WarpLocal: …` can be deleted with your keyring tool (for example Seahorse).
+- Secrets the terminal saved in the system keyring (keys and credentials entered in its settings, such as an MCP server's login) are stored under the old application id and are not found by ZischT; without a keyring service the terminal keeps them in files named after the old application id in the state directory, and those are not found after the move either: enter them again. Old keyring entries labelled `org.warplocal.WarpLocal: …` can be deleted with your keyring tool (for example Seahorse).
 - Window-manager rules or shortcuts that match the window class `org.warplocal.WarpLocal` must name `org.zischt.ZischT`.
 
 ## Configure the server

@@ -106,8 +106,9 @@ check() {
     cd "${srcdir}/warp"
     _cargo_env
     # ChannelState is one value per process, and a channel test sets it to
-    # the local build's app id (patch 0001), which the path tests
-    # then read when they run after it: two processes, so no order matters.
+    # the build's app id (now set by patch 0013, "Call the build ZischT"),
+    # which the path tests then read when they run after it: two
+    # processes, so no order matters.
     cargo test --frozen -p warp_core --lib -- --skip channel::state::tests::
     cargo test --frozen -p warp_core --lib channel::state::tests::
     cargo test --frozen -p warp_server_client --features skip_login auth::
