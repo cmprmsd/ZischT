@@ -1277,6 +1277,10 @@ async fn a_result_id_cannot_forge_a_debug_line() {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Other tests register and drop subscribers concurrently; a rebuild
+    // racing with this one's registration can leave the debug callsite
+    // cached as off. Rebuild once more while this subscriber is in place.
+    tracing::callsite::rebuild_interest_cache();
     // A result for a call the history does not hold, with an id as a
     // provider could make it.
     let result = user_input::Input::ToolCallResult(ToolCallResult {
