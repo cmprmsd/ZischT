@@ -29,42 +29,6 @@ The server itself writes one file, the Drive database (see "Drive"), by default 
 
 The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-AGPL-Warp` (upstream's file, unchanged), `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
 
-### Coming from a warp-local build
-
-Until 2026-12-21 the terminal was called `warp-local` (binary `warp-oss`, application id `org.warplocal.WarpLocal`) and the server `warp-local-server`. Nothing reads the old names any more, so move your files once. Quit the terminal and stop the old service first. The `move` helper below never puts a directory inside an existing one: if the new name already exists (for example because `zischt-server` was started once and created an empty state directory), it skips that line and says so; see below for what to do then.
-
-```sh
-move() { if [ -e "$2" ]; then echo "skipped: $2 already exists" >&2; elif [ -e "$1" ]; then mv -T "$1" "$2"; fi; }
-
-# The server
-systemctl --user disable --now warp-local-server
-move ~/.config/warp-local-server ~/.config/zischt-server                  # config.toml, env, prompts/
-move ~/.local/state/warp-local-server ~/.local/state/zischt-server        # the Drive database
-move ~/.config/systemd/user/warp-local-server.service.d ~/.config/systemd/user/zischt-server.service.d
-
-# The terminal
-move ~/.config/warp-terminal-local ~/.config/zischt                       # settings.toml, user_preferences.json
-move ~/.local/share/warp-terminal-local ~/.local/share/zischt             # other data
-move ~/.local/state/warp-terminal-local ~/.local/state/zischt             # warp.sqlite (history, blocks) and logs (old ones are named warp-local.log)
-move ~/.cache/warp-terminal-local ~/.cache/zischt
-move ~/.warp-local ~/.zischt                                              # .mcp.json, skills
-move ~/.config/warp-local-flags.conf ~/.config/zischt-flags.conf         # launcher flags
-move ~/.config/warp-local.env ~/.config/zischt.env                       # launcher environment
-
-sudo pacman -R warp-local warp-local-server
-sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst packaging/zischt-server/zischt-server-*.pkg.tar.zst
-systemctl --user enable --now zischt-server
-```
-
-If a line says `skipped`, the new directory or file was created before you moved the old one. Do not merge them by hand while a program is running. Stop the server (`systemctl --user stop zischt-server`) or quit the terminal, look at what the new one holds, and if it is only what a first start created (for the server: a `drive.sqlite` with no objects, `sqlite3 ~/.local/state/zischt-server/drive.sqlite "select count(*) from objects"` prints 0), move it aside (`mv -T ~/.local/state/zischt-server ~/.local/state/zischt-server.unused`) and run that `move` line again. Otherwise the new program would start with the empty one, and your Drive or settings would look lost.
-
-Then:
-
-- In `~/.config/zischt.env`, rename the token line `WARP_LOCAL_TOKEN=…` to `ZISCHT_TOKEN=…` (same value). The terminal no longer reads the old name.
-- Check `~/.config/zischt-server/config.toml` for paths that still name `warp-local-server` (`prompts_dir`, `database`) and rename a `WARP_LOCAL_SERVER_LOG` line in the server's env file to `ZISCHT_SERVER_LOG`. `zischt-server --check-config` prints the database path it uses.
-- Secrets the terminal saved in the system keyring (keys and credentials entered in its settings, such as an MCP server's login) are stored under the old application id and are not found by ZischT; without a keyring service the terminal keeps them in files named after the old application id in the state directory, and those are not found after the move either: enter them again. Old keyring entries labelled `org.warplocal.WarpLocal: …` can be deleted with your keyring tool (for example Seahorse).
-- Window-manager rules or shortcuts that match the window class `org.warplocal.WarpLocal` must name `org.zischt.ZischT`.
-
 ## Configure the server
 
 Create the configuration directory and copy the example:
@@ -307,7 +271,7 @@ Change them in the terminal's settings, on the "Profiles" page of the agent sett
 
 **Reading files is not asked about by default.** With the default profile, "Read files" is "agent decides", and the terminal does not ask before the agent reads, searches or lists any file your user can read, your key files and dotfiles (`~/.ssh`, `~/.config/...`, `.env` files) included. What the agent reads goes to the provider as part of the conversation. To be asked before every read, set the profile's "Read files" to always ask in the terminal's settings, or, with the terminal closed, set `read_files = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/zischt/settings.toml`. Even then, paths under the profile's read allowlist are read without asking, and once you allow a read, the agent can read below the same paths again in that conversation without asking (the terminal's `can_read_files`). Commands the model runs are a separate permission ("Run commands", always ask by default), and a command such as `cat` reads files too.
 
-**"Always allow" on the read card in a command's view.** With reads set to always ask, a read, search or file listing asked for in a command's view shows a card with an "Always allow" box, which works like the write card's box below: in this build it starts unticked on every new card, ticking it alone changes nothing, Refine or Take over never sets it, and only Allow with the box ticked sets "Read files" to always allow in the active profile and stops offering the box (release 6 and later) (it writes `"ShouldShowAgentModeCodingReadPermissionsNudge": false` to `~/.config/zischt/user_preferences.json`). Upstream pre-ticks this box too, and its first decision of any kind, Refine and Take over included, stored the box's state as the permission (ticked: always allow; unticked: always ask) and retired the box (patch 0012). To undo a tick, set `read_files` back as above and remove that preference entry or set it to `true`.
+**"Always allow" on the read card in a command's view.** With reads set to always ask, a read, search or file listing asked for in a command's view shows a card with an "Always allow" box, which works like the write card's box below: in this build it starts unticked on every new card, ticking it alone changes nothing, Refine or Take over never sets it, and only Allow with the box ticked sets "Read files" to always allow in the active profile and stops offering the box (it writes `"ShouldShowAgentModeCodingReadPermissionsNudge": false` to `~/.config/zischt/user_preferences.json`). Upstream pre-ticks this box too, and its first decision of any kind, Refine and Take over included, stored the box's state as the permission (ticked: always allow; unticked: always ask) and retired the box (patch 0012). To undo a tick, set `read_files` back as above and remove that preference entry or set it to `true`.
 
 **"Always allow" on the write card in a command's view.** The card that asks before the agent types into a running command, in the view of a command you started (see "A prompt typed while a command runs"), has an "Always allow" box. Ticking it and clicking Allow sets "Interact with running commands" to always allow in the active profile, for every conversation and on the main conversation's card too, and the box is not offered again. In this build the box starts unticked on every new card, even when you ticked it on an earlier card that went away without Allow; one click ticks it; ticking it alone changes nothing, and Refine or Take over never sets it (patch 0012). Upstream pre-ticks the box, so the first Allow on such a card, and even a Refine, turned the permission to always allow.
 
@@ -315,8 +279,6 @@ To check or undo it, two settings change on that Allow, and both need resetting:
 
 1. The permission: in the terminal's settings, set the profile's "Interact with running commands" back to always ask, or, with the terminal closed, set `write_to_pty = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/zischt/settings.toml` (that is the default profile; for another profile use the settings page).
 2. The box itself: Allow with the box ticked also writes `"ShouldShowAgentModeWriteToPtySpeedbump": false` to `~/.config/zischt/user_preferences.json`, and while it is false the card shows no "Always allow" box at all. With the terminal closed, remove that entry or set it to `true` to have the box offered again.
-
-**If you ran an earlier build** (the `warp-local` package, as the terminal was called before ZischT, at release 3 or lower; every `zischt` release includes the fixes of `warp-local` release 6) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check both settings as above and set them back. Release 4 already started the box unticked and set nothing on Refine or Take over. Release 5 adds a guard: a tick belongs to the card it was made on, so a new card always starts unticked. No tested path in release 4 carried a tick from one card to the next (`ctrl+c` clears it, and a command that ends closes the view), so this is a precaution, not a known fault of release 4. Release 6 does the same for the read card's box; up to release 5 that box was still upstream's, so if you set reads to always ask and then answered a read card in a command's view, check `read_files` and the read preference as well.
 
 ## One-shot helpers
 
@@ -372,7 +334,9 @@ No local backend has been run against this server; the points above come from th
 
 ### Verified with real models
 
-**Latest run, 2026-12-21, commit `6ea9b30`** (server 0.3.0, terminal with patches 0001-0012 as in release 6, both as built in the build container; helpers at their defaults): one invocation of `scripts/e2e-real.sh melious glm-5.3 shell edit multi ask`, after the budget and tool-description accounting of the final review. Each cell is verdict / requests to the model / wall time:
+The agent was run against real models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh` (see "Measuring a model" below), with the helpers at their defaults. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval).
+
+**Four scenarios on glm-5.3, run on 2026-12-21.** This is the most recent run. The rename to ZischT came after it: it changed names and wording only, and was checked with a scripted provider, not with a real model.
 
 | Scenario | glm-5.3 |
 | --- | --- |
@@ -381,9 +345,9 @@ No local backend has been run against this server; the points above come from th
 | multi | pass 4/12 s |
 | ask | pass 4/27 s (asked by card; the card's first option, `report-old.txt`, and only it was deleted) |
 
-No repair round, `read_terminal_files=0`, key found 0 times, the terminal's environment clean, the server's only off-machine connection the provider's address, the terminal's network check passed in all four. Melious accepted the request for token usage; the first request of each scenario counted 3 634 to 3 677 tokens (128 000-token window). The other scenarios and models have not been run against this code.
+No repair round, `read_terminal_files=0`, key found 0 times, the terminal's environment clean, the server's only off-machine connection the provider's address, the terminal's network check passed in all four. Melious accepted the request for token usage; the first request of each scenario counted 3 634 to 3 677 tokens (128 000-token window). The other scenarios and models were not repeated on that day.
 
-**Earlier runs, commit `36f5aae`.** On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the helpers at their defaults. The runs used the server and terminal as they were at commit `36f5aae`: patch 0012 before its later amendments, and the server before the changes of commit `c3b9c07` (Task 11a) and of the final review. Of the two final rounds, the first ran a server with one extra uncommitted debug log line; only the second ran exactly the committed code. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
+**All fifteen scenarios on three models, run on 2026-12-20,** on a development state one day older than the run above: twice on glm-5.3 and deepseek-v4.1-flash, once on glm-5.3-flash.
 
 | Scenario | glm-5.3 | deepseek-v4.1-flash | glm-5.3-flash (once) |
 | --- | --- | --- | --- |
@@ -405,7 +369,7 @@ No repair round, `read_terminal_files=0`, key found 0 times, the terminal's envi
 
 Every scenario passed on glm-5.3 and deepseek-v4.1-flash twice in a row. glm-5.3-flash's `vague` run failed the terminal's network check (1 hostname, 0 connections): after the user's answer (the driver picked the card's first option, "cargo proof") the model ran `cargo proof` and then, unasked, `rustup toolchain list; rustup default stable`, a command that changes the system and needs the network; it looked up `static.rust-lang.org`, the check's DNS refused it, and no off-machine address was contacted. It shows what approving everything lets a model try.
 
-In these runs more than the prepared files reached the provider: the model's working directory was also the terminal's home, and in `vague` deepseek-v4.1-flash and glm-5.3-flash read the terminal's own `settings.toml` and `user_preferences.json` (deepseek-v4.1-flash also its shell history and log), and glm-5.3 listed its configuration directories: all test content inside the isolated container, with no key found anywhere. The harness now starts the model's shell in a directory that holds only the prepared files, with the terminal's home elsewhere; the run of 2026-12-21 above is the first since that change. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
+In these runs more than the prepared files reached the provider: the model's working directory was also the terminal's home, and in `vague` deepseek-v4.1-flash and glm-5.3-flash read the terminal's own `settings.toml` and `user_preferences.json` (deepseek-v4.1-flash also its shell history and log), and glm-5.3 listed its configuration directories: all test content inside the isolated container, with no key found anywhere. For that reason the harness starts the model's shell in a directory that holds only the prepared files, with the terminal's home elsewhere; the four-scenario run above was made that way. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
 
 ## Limits
 
@@ -569,7 +533,7 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 ## What is not there yet
 
-- The Claude Code provider is not built yet (the design's step 5).
+- A Claude Code provider is not built yet.
 - The tools listed under "Tools that stay unavailable".
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
