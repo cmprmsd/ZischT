@@ -1,0 +1,121 @@
+# Builds both Arch Linux packages and publishes them as a GitHub release.
+#
+# Runs when a tag "v*" is pushed, or by hand (Actions -> Release -> Run
+# workflow) for a tag that already exists. The packages are built the same way
+# as locally: scripts/in-container.sh builds the Arch image from
+# docker/Dockerfile.build and runs the make-*package.sh script in it. The
+# terminal's source is fetched from Warp's public repository at the commit in
+# upstream.lock and patched with patches/.
+#
+# No secret is used apart from the workflow's own GITHUB_TOKEN, and only the
+# release job may write to the repository.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release (for example v0.4.0)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: zischt
+            script: scripts/make-package.sh
+          - name: zischt-server
+            script: scripts/make-server-package.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      # The terminal build needs about 20 GB of disk and several GB of memory
+      # per compiler job: remove preinstalled tool sets the build does not use
+      # and add swap, so that a hosted runner is enough.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo fallocate -l 12G /mnt/zischt-swap || sudo fallocate -l 12G /zischt-swap
+          swap="$(ls /mnt/zischt-swap /zischt-swap 2>/dev/null | head -1)"
+          sudo chmod 600 "$swap" && sudo mkswap "$swap" && sudo swapon "$swap"
+          df -h / /mnt || true
+          free -g
+          nproc
+
+      - name: Build the package
+        run: scripts/in-container.sh ${{ matrix.script }}
+
+      - name: Check the package
+        run: |
+          scripts/in-container.sh bash -c \
+            'namcap packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst || true'
+          ls -l packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.name }}
+          path: packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish the release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and notes
+        run: |
+          cd dist
+          sha256sum -- *.pkg.tar.zst > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "Arch Linux packages built from tag \`$TAG\`."
+            echo
+            echo "Install both:"
+            echo
+            echo '```sh'
+            echo "sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst"
+            echo '```'
+            echo
+            echo "Setup is described in \`docs/server.md\`. Licence: AGPL-3.0-only, see \`LICENSE\` and \`NOTICE\`; the source of these packages is this repository at this tag."
+            echo
+            echo "ZischT is based on Warp and is not affiliated with Warp or Denver Technologies, Inc."
+          } > ../notes.md
+
+      - name: Create or update the release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS \
+              --verify-tag --title "ZischT $TAG" --notes-file notes.md
+          fi
