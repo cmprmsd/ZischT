@@ -58,10 +58,18 @@ options=('!lto' '!debug')
 
 # The patch series is whatever *.patch files sit next to this PKGBUILD.
 _patches=($(cd "$(dirname "${BASH_SOURCE[0]}")" && ls -- *.patch 2>/dev/null | sort))
+# The icon in the hicolor sizes: drawn by branding/build.py, committed under
+# branding/out/ and copied next to this file by scripts/make-package.sh.
+_icon_sizes=(16 24 32 48 64 128 256 512)
+_icons=()
+for _s in "${_icon_sizes[@]}"; do _icons+=("zischt-${_s}.png"); done
+unset _s
 source=("warp::git+${url}.git#commit=${_commit}"
         'org.zischt.ZischT.desktop'
+        "${_icons[@]}"
         "${_patches[@]}")
 sha256sums=('SKIP' 'SKIP')
+for _p in "${_icons[@]}"; do sha256sums+=('SKIP'); done
 for _p in "${_patches[@]}"; do sha256sums+=('SKIP'); done
 unset _p
 
@@ -132,8 +140,11 @@ package() {
     # Named after the application id, so Wayland compositors match windows to it.
     install -Dm644 "${srcdir}/org.zischt.ZischT.desktop" \
         "${pkgdir}/usr/share/applications/org.zischt.ZischT.desktop"
-    install -Dm644 "app/channels/oss/icon/no-padding/512x512.png" \
-        "${pkgdir}/usr/share/icons/hicolor/512x512/apps/zischt.png"
+    local size
+    for size in "${_icon_sizes[@]}"; do
+        install -Dm644 "${srcdir}/zischt-${size}.png" \
+            "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/zischt.png"
+    done
 
     # Launcher. Arguments come from zischt-flags.conf (one or more per
     # line, quoting allowed, lines starting with # ignored); ZISCHT_TOKEN

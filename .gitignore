@@ -4,6 +4,7 @@ build/
 *.log
 .superpowers/
 packaging/zischt/*.patch
+packaging/zischt/zischt-*.png
 packaging/zischt/src/
 packaging/zischt/pkg/
 packaging/zischt/warp/
