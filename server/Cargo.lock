@@ -2546,6 +2546,7 @@ name = "zischt-server"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",

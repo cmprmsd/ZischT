@@ -9,6 +9,7 @@ use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
 use zischt_server::config::{locate_command, Config, ProviderKind};
+use zischt_server::provider::claude_code;
 use zischt_server::drive::hub::Hub;
 use zischt_server::drive::DriveStore;
 use zischt_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
@@ -74,6 +75,14 @@ async fn main() -> ExitCode {
                 ),
             }
         }
+        if let Some(model) = config.claude_code_helpers() {
+            println!(
+                "warning: [helpers] use {}, a claude-code model: a helper usually runs into its \
+                 10 s limit (no suggestion appears) and each attempt costs about 4000 tokens of \
+                 the allowance; set [helpers] model to a model of another provider, or enabled = false",
+                model
+            );
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -123,6 +132,14 @@ async fn main() -> ExitCode {
             }
         }
     };
+    if config.providers.iter().any(|p| p.kind == ProviderKind::ClaudeCode) {
+        // Per-call directories of a server that ended without removing them.
+        let base = claude_code::private_base(|name| std::env::var_os(name));
+        let removed = claude_code::sweep_stale(&base);
+        if removed > 0 {
+            tracing::info!("removed {removed} stale claude call directories from {}", base.display());
+        }
+    }
     let providers = Providers::from_config(&config);
     let hub = Hub::new();
     let app = router(AppState {

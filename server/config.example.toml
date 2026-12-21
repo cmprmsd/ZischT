@@ -59,7 +59,7 @@ default_model = "melious/model-one"
 
 [[providers]]
 name = "melious"                              # Must not contain "/".
-kind = "openai"                               # "openai" (the default; "scripted" is for tests only).
+kind = "openai"                               # "openai" (the default), "claude-code" (below; "scripted" is for tests only).
 base_url = "https://api.melious.ai/v1"        # Required for "openai": http:// or https://.
 api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the key.
 # Or write the key itself into this file (not both; prefer api_key_env):
@@ -137,7 +137,14 @@ vision = true
 #     `claude`, for example a token from `claude setup-token`
 #     (CLAUDE_CODE_OAUTH_TOKEN), ANTHROPIC_API_KEY or HTTPS_PROXY. Names only;
 #     every other variable of the server's environment is withheld.
-# env = []
+# env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+#
+#   config_dir (default: none, the client's ~/.claude of the server's user):
+#     the client's own state directory, an absolute path, created with mode
+#     0700 and passed as CLAUDE_CONFIG_DIR. Recommended together with a
+#     token in env: the owner's interactive Claude Code state is then never
+#     touched, and the packaged unit needs no drop-in.
+# config_dir = "/home/me/.local/state/zischt-server/claude"
 #
 #   max_processes (default 4, 1 to 32): `claude` processes of this provider
 #     running at once; a call over the limit waits up to idle_timeout_secs.

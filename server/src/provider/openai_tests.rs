@@ -132,6 +132,7 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
         command: String::new(),
         env: Vec::new(),
         max_processes: 4,
+        config_dir: None,
     }
 }
 

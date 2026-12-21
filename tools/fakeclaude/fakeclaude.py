@@ -15,9 +15,11 @@ Environment (pass the names through the provider's `env`):
                       message text, the tools listed, argv).
   FAKECLAUDE_CAPTURE  file this writes what it received to (JSON): argv,
                       environment variable names, working directory and its
-                      files with their modes, stdin, the appended system
-                      text, the tools listed, the pids of itself and of a
-                      child it started.
+                      files with their modes (it should hold none), the
+                      directory of the files it was given and their modes,
+                      CLAUDE_CONFIG_DIR, stdin, the appended system text,
+                      the tools listed, the pids of itself and of a child
+                      it started.
 
 The script is a list of steps, or {"rounds": [steps, ...]}: round n plays
 a conversation that holds n tool results.
@@ -27,7 +29,10 @@ STEPS, each an object with one of these keys:
   {"thinking": true}                   a thinking block with empty text, as observed
   {"tool": NAME, "input": {...}, "id": ID}  a tool_use block (name gets the mcp__zischt__ prefix)
   {"stop": "tool_use" | "end_turn"}    message_delta + message_stop; the next block starts a new message
-  {"call_tool": NAME, "input": {...}, "id": ID}  a tools/call to the bridge, in a thread (it is held)
+  {"call_tool": NAME, "input": {...}, "id": ID}  a tools/call to the bridge (it is held). Like
+                                       the real client, calls go one after another: the
+                                       next is sent when the one before is answered
+  {"parallel_calls": true}             later call_tool steps each go at once, in a thread
   {"result": "..."}                    a successful result line
   {"error_result": "..."}              a result line with is_error
   {"not_logged_in": true}              the observed not-logged-in lines, then exit 1
@@ -37,12 +42,16 @@ STEPS, each an object with one of these keys:
   {"big_line": BYTES}                  one line of BYTES bytes
   {"stderr": "..."}                    text on stderr
   {"spawn_child": true}                start `sleep 300` (same process group)
+  {"ignore_term": true}                SIGTERM is ignored from here on
+  {"trap_term": true}                  on SIGTERM: note "terminated" in the capture, exit 0
   {"sleep": SECONDS}
   {"exit": CODE}                       exit now
 Without an exit step, the script ends with exit 0.
 """
 import json
 import os
+import queue
+import signal
 import stat
 import subprocess
 import sys
@@ -76,7 +85,8 @@ DISCOVER_PROTOCOL = "2026-07-28"
 USER_AGENT = "claude-code/2.1.353 (sdk-cli)"
 
 capture = {}
-capture_lock = threading.Lock()
+# Reentrant: the SIGTERM handler may run while the main thread holds it.
+capture_lock = threading.RLock()
 
 
 def fail(message, code=2):
@@ -311,8 +321,9 @@ class Output:
 
     def stop(self, reason):
         self.start()
+        # As observed: message_delta carries all four counts.
         self.event({"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None},
-                    "usage": {"output_tokens": self.usage["output_tokens"]}})
+                    "usage": dict(self.usage)})
         self.event({"type": "message_stop"})
         self.message = None
         emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})
@@ -329,7 +340,14 @@ def main():
         "files": sorted([[name, mode_of(os.path.join(cwd, name))] for name in os.listdir(cwd)]),
         "pid": os.getpid(),
         "pgid": os.getpgid(0),
+        "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
     })
+    given = flags.get("--mcp-config") or flags.get("--append-system-prompt-file")
+    if given:
+        call_dir = os.path.dirname(given)
+        capture["call_dir"] = call_dir
+        capture["call_dir_mode"] = mode_of(call_dir)
+        capture["call_files"] = sorted([[name, mode_of(os.path.join(call_dir, name))] for name in os.listdir(call_dir)])
     append = flags.get("--append-system-prompt-file")
     if append:
         with open(append) as f:
@@ -385,6 +403,21 @@ def main():
                                 "text": text, "tools": [t[len(PREFIX):] for t in tools],
                                 "argv": sys.argv[1:]}) + "\n")
     out = Output("--include-partial-messages" in flags, model)
+    calls = queue.Queue()
+    parallel = False
+
+    def call_worker():
+        while True:
+            args = calls.get()
+            mcp.call_tool(*args)
+
+    worker = None
+
+    def on_term(signum, frame):
+        capture["terminated"] = True
+        write_capture()
+        os._exit(0)
+
     for step in steps:
         if "text" in step:
             out.text(step["text"])
@@ -400,12 +433,20 @@ def main():
             with capture_lock:
                 capture.setdefault("tool_calls_sent", []).append(step["call_tool"])
             write_capture()
-            thread = threading.Thread(
-                target=mcp.call_tool,
-                args=(step["call_tool"], step.get("input", {}), step.get("id", "toolu_fake")),
-                daemon=True,
-            )
-            thread.start()
+            args = (step["call_tool"], step.get("input", {}), step.get("id", "toolu_fake"))
+            if parallel:
+                threading.Thread(target=mcp.call_tool, args=args, daemon=True).start()
+            else:
+                if worker is None:
+                    worker = threading.Thread(target=call_worker, daemon=True)
+                    worker.start()
+                calls.put(args)
+        elif "parallel_calls" in step:
+            parallel = True
+        elif "ignore_term" in step:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        elif "trap_term" in step:
+            signal.signal(signal.SIGTERM, on_term)
         elif "result" in step:
             emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5,
                   "num_turns": 1, "result": step["result"], "session_id": "fake",

@@ -109,13 +109,17 @@ struct Call {
     partial: String,
     /// The complete input of an `assistant` line, which wins.
     input: Option<Value>,
+    /// Whether the block is complete: its `assistant` line or its
+    /// `content_block_stop` was seen, or the bridge got the call whole.
+    complete: bool,
 }
 
 /// The state of one call's output.
 pub struct Parser {
     provider: String,
-    /// The tool names offered (without the prefix).
-    offered: Vec<String>,
+    /// The tools offered: the name the bridge listed (an alias where the
+    /// terminal's name is not one the client takes) and the terminal's name.
+    offered: Vec<(String, String)>,
     limits: Limits,
     calls: Vec<Call>,
     /// Content block index -> position in `calls`, for the current message.
@@ -132,7 +136,7 @@ pub struct Parser {
 }
 
 impl Parser {
-    pub fn new(provider: &str, offered: Vec<String>, limits: Limits) -> Parser {
+    pub fn new(provider: &str, offered: Vec<(String, String)>, limits: Limits) -> Parser {
         Parser {
             provider: provider.to_owned(),
             offered,
@@ -193,23 +197,28 @@ impl Parser {
         if self.offered.is_empty() {
             return Vec::new();
         }
-        let status = value
-            .get("mcp_servers")
-            .and_then(Value::as_array)
-            .and_then(|servers| {
-                servers
-                    .iter()
-                    .find(|server| server.get("name").and_then(Value::as_str) == Some("zischt"))
-            })
-            .and_then(|server| server.get("status"))
-            .and_then(Value::as_str);
-        match status {
-            Some("connected") | None => Vec::new(),
-            Some(other) => vec![Step::Fail(ProviderError::Server(format!(
+        // A client that does not list its servers is taken at its word.
+        let Some(servers) = value.get("mcp_servers").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let zischt = servers
+            .iter()
+            .find(|server| server.get("name").and_then(Value::as_str) == Some("zischt"));
+        let Some(zischt) = zischt else {
+            return vec![Step::Fail(ProviderError::Server(format!(
+                "provider {:?}: claude did not load the server's tool bridge",
+                self.provider
+            )))];
+        };
+        // Only a definite failure fails the call; "pending" and other
+        // states may still connect.
+        match zischt.get("status").and_then(Value::as_str) {
+            Some(status @ ("failed" | "needs-auth")) => vec![Step::Fail(ProviderError::Server(format!(
                 "provider {:?}: claude could not connect to the server's tool bridge (status {})",
                 self.provider,
-                safe_word(other)
+                safe_word(status)
             )))],
+            _ => Vec::new(),
         }
     }
 
@@ -283,6 +292,13 @@ impl Parser {
                     _ => Vec::new(),
                 }
             }
+            Some("content_block_stop") => {
+                let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(&position) = self.blocks.get(&index) {
+                    self.calls[position].complete = true;
+                }
+                Vec::new()
+            }
             Some("message_delta") => {
                 if let Some(usage) = event.get("usage") {
                     self.usage.update(usage);
@@ -291,10 +307,19 @@ impl Parser {
                     .get("delta")
                     .and_then(|d| d.get("stop_reason"))
                     .and_then(Value::as_str);
-                if stop == Some("tool_use") {
-                    vec![Step::ToolUse]
-                } else {
-                    Vec::new()
+                match stop {
+                    Some("tool_use") => vec![Step::ToolUse],
+                    // Stopped inside a tool call (`max_tokens`): what came of
+                    // it is cut off and must not run.
+                    Some(other) if self.calls.iter().any(|call| !call.complete) => {
+                        vec![Step::Fail(ProviderError::Server(format!(
+                            "provider {:?}: the model stopped ({}) in the middle of a tool call; \
+                             the cut-off call was not run",
+                            self.provider,
+                            safe_word(other)
+                        )))]
+                    }
+                    _ => Vec::new(),
                 }
             }
             _ => Vec::new(),
@@ -407,6 +432,7 @@ impl Parser {
                 }
                 if input.is_some() {
                     call.input = input;
+                    call.complete = true;
                 }
                 return Ok(position);
             }
@@ -414,11 +440,13 @@ impl Parser {
         if self.calls.len() >= self.limits.tool_calls {
             return Err(self.limit_error(format!("more than {} tool calls", self.limits.tool_calls)));
         }
+        let complete = input.is_some();
         self.calls.push(Call {
             id,
             name,
             partial: String::new(),
             input,
+            complete,
         });
         Ok(self.calls.len() - 1)
     }
@@ -431,26 +459,47 @@ impl Parser {
         !self.calls.is_empty()
     }
 
-    /// The tool calls, in the model's order, with the prefix taken off;
-    /// a name that is not an offered tool fails the call.
+    /// The tool calls, in the model's order, under the terminal's names.
+    /// The call fails, and none is given, when a block never completed,
+    /// when arguments are not JSON, or when a name is not an offered tool.
     pub fn tool_calls(&mut self) -> Result<Vec<ToolCallRequest>, ProviderError> {
-        let mut out = Vec::with_capacity(self.calls.len());
-        for call in std::mem::take(&mut self.calls) {
+        let calls = std::mem::take(&mut self.calls);
+        if calls.iter().any(|call| !call.complete) {
+            return Err(ProviderError::Server(format!(
+                "provider {:?}: claude started a tool call it never completed; no tool was run",
+                self.provider
+            )));
+        }
+        let mut out = Vec::with_capacity(calls.len());
+        for call in calls {
             let name = call
                 .name
                 .strip_prefix(TOOL_PREFIX)
-                .filter(|name| self.offered.iter().any(|offered| offered == name))
+                .and_then(|listed| {
+                    self.offered
+                        .iter()
+                        .find(|(alias, _)| alias == listed)
+                        .map(|(_, original)| original.clone())
+                })
                 .ok_or_else(|| {
                     ProviderError::Server(format!(
                         "provider {:?}: claude called a tool that was not offered",
                         self.provider
                     ))
-                })?
-                .to_owned();
+                })?;
             let arguments = match call.input {
                 Some(input) => input.to_string(),
                 None if call.partial.trim().is_empty() => "{}".to_owned(),
-                None => call.partial,
+                None => {
+                    if serde_json::from_str::<Value>(&call.partial).is_err() {
+                        return Err(ProviderError::Server(format!(
+                            "provider {:?}: claude sent tool call arguments that are not JSON; \
+                             no tool was run",
+                            self.provider
+                        )));
+                    }
+                    call.partial
+                }
             };
             if arguments.len() > self.limits.argument_bytes {
                 return Err(self.limit_error(format!(

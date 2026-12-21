@@ -289,3 +289,167 @@ async fn bridge_probe() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+#[tokio::test]
+async fn one_sessions_secret_does_not_open_another_session() {
+    let bridge = Bridge::new();
+    let a = bridge.session(&tools()).await.unwrap();
+    let b = bridge.session(&tools()).await.unwrap();
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    assert_eq!(post(&b, Some(&secret(&a)), ping.clone()).await.status().as_u16(), 401);
+    assert_eq!(post(&a, Some(&secret(&b)), ping.clone()).await.status().as_u16(), 401);
+    assert_eq!(post(&b, Some(&secret(&b)), ping).await.status().as_u16(), 200);
+}
+
+/// Sends `head` on a new connection and returns what comes back (until
+/// the bridge closes it or `wait` passes).
+async fn raw(port: u16, head: &str, wait: Duration) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(wait, stream.read_to_end(&mut answer)).await;
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+#[tokio::test]
+async fn only_the_bridges_own_host_is_served() {
+    let bridge = Bridge::new();
+    let session = bridge.session(&tools()).await.unwrap();
+    let port = session.port();
+    let path = session.url().split_once(&format!(":{port}")).unwrap().1.to_owned();
+    let auth = format!("Bearer {}", secret(&session));
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let ask = |host: String| {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
+        let answer = raw(port, &ask(host.clone()), Duration::from_secs(5)).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{host}: {answer}");
+    }
+    for host in ["evil.example".to_owned(), format!("evil.example:{port}"), "127.0.0.1".to_owned(), format!("127.0.0.1:{}", port.wrapping_add(1))] {
+        let answer = raw(port, &ask(host.clone()), Duration::from_secs(5)).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{host}: {answer}");
+    }
+    let no_host = format!("GET {path} HTTP/1.0\r\n\r\n");
+    let answer = raw(port, &no_host, Duration::from_secs(5)).await;
+    assert!(answer.starts_with("HTTP/1.") && answer.contains(" 403 "), "{answer}");
+}
+
+#[tokio::test]
+async fn an_incomplete_request_head_or_body_is_cut_off() {
+    let bridge = Bridge::with_limits(MAX_CONNECTIONS, Duration::from_millis(300));
+    let session = bridge.session(&tools()).await.unwrap();
+    let port = session.port();
+    // A head that never ends: the connection is closed.
+    let started = std::time::Instant::now();
+    let answer = raw(port, "POST /mcp/x HTTP/1.1\r\nHost: 127.0.0.1\r\n", Duration::from_secs(5)).await;
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(!answer.contains("200"), "{answer}");
+    // A body shorter than announced: 408.
+    let path = session.url().split_once(&format!(":{port}")).unwrap().1.to_owned();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Length: 100\r\n\r\n{{",
+        secret(&session)
+    );
+    let answer = raw(port, &head, Duration::from_secs(5)).await;
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_held_tool_call_outlasts_the_read_timeout() {
+    let bridge = Bridge::with_limits(MAX_CONNECTIONS, Duration::from_millis(200));
+    let mut session = bridge.session(&tools()).await.unwrap();
+    let request = client()
+        .post(session.url())
+        .bearer_auth(secret(&session))
+        .json_body(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "grep", "arguments": {}}}))
+        .send();
+    let answer = tokio::spawn(async move { request.await.map(|_| ()).map_err(|_| ()) });
+    tokio::time::timeout(Duration::from_secs(5), session.calls.recv()).await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!answer.is_finished(), "the held call was cut by the read timeout");
+    drop(session);
+}
+
+#[tokio::test]
+async fn connections_over_the_limit_wait_for_a_free_one() {
+    let bridge = Bridge::with_limits(2, Duration::from_secs(30));
+    let session = bridge.session(&tools()).await.unwrap();
+    let port = session.port();
+    let first = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let second = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let waiting = tokio::time::timeout(Duration::from_millis(500), post(&session, Some(&secret(&session)), ping.clone())).await;
+    assert!(waiting.is_err(), "a third connection was served");
+    drop(first);
+    drop(second);
+    let served = tokio::time::timeout(Duration::from_secs(5), post(&session, Some(&secret(&session)), ping)).await;
+    assert_eq!(served.unwrap().status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn a_stopped_listener_is_started_again_by_the_next_session() {
+    let bridge = Bridge::new();
+    let first = bridge.session(&tools()).await.unwrap();
+    bridge.stop_listener().await;
+    drop(first);
+    let session = bridge.session(&tools()).await.unwrap();
+    let (status, body) = rpc(&session, json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).await;
+    assert_eq!((status, body["result"].clone()), (StatusCode::OK, json!({})));
+}
+
+#[test]
+fn tool_names_the_client_takes_stay_and_others_get_unique_aliases() {
+    let long = "a".repeat(70);
+    let names = ["grep", "read.file", "run shell", long.as_str(), "x.y", "x_y", "x y", "ok-name_2"];
+    let aliases = tool_aliases(&names);
+    assert_eq!(aliases[0], "grep");
+    assert_eq!(aliases[7], "ok-name_2");
+    // "x_y" is a name the client takes; "x.y" and "x y" sanitise to it.
+    assert_eq!(aliases[5], "x_y");
+    let hash = |name: &str| crate::provider::claude_code::sha256_hex(name.as_bytes());
+    assert_eq!(aliases[1], format!("read_file_{}", &hash("read.file")[..6]));
+    assert_eq!(aliases[2], format!("run_shell_{}", &hash("run shell")[..6]));
+    assert_eq!(aliases[3], format!("{}_{}", "a".repeat(44), &hash(&long)[..6]));
+    assert_ne!(aliases[4], aliases[6]);
+    let unique: HashSet<&String> = aliases.iter().collect();
+    assert_eq!(unique.len(), names.len());
+    for alias in &aliases {
+        assert!(alias.len() <= 51, "{alias}");
+        assert!(alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "{alias}");
+    }
+    // Same names, same aliases.
+    assert_eq!(tool_aliases(&names), aliases);
+}
+
+#[test]
+fn a_clash_between_aliases_extends_the_hash() {
+    // Two names whose aliases would be equal: a plain name that takes the
+    // alias another name would get.
+    let odd = "files.read";
+    let taken = format!("files_read_{}", &crate::provider::claude_code::sha256_hex(odd.as_bytes())[..6]);
+    let aliases = tool_aliases(&[taken.as_str(), odd]);
+    assert_eq!(aliases[0], taken);
+    assert_eq!(aliases[1], format!("files_read_{}", &crate::provider::claude_code::sha256_hex(odd.as_bytes())[..7]));
+}
+
+#[tokio::test]
+async fn tools_list_shows_aliases_and_the_session_maps_them() {
+    let bridge = Bridge::new();
+    let odd = vec![ToolSpec {
+        name: "files.read".into(),
+        description: "Reads.".into(),
+        parameters: json!({"type": "object"}),
+    }];
+    let session = bridge.session(&odd).await.unwrap();
+    let alias = tool_aliases(&["files.read"]).remove(0);
+    let (_, body) = rpc(&session, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+    assert_eq!(body["result"]["tools"][0]["name"], alias.as_str());
+    assert_eq!(session.aliases(), &[(alias, "files.read".to_owned())]);
+}

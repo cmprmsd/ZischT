@@ -1,16 +1,23 @@
 //! Claude Code as a provider: every model call starts the official `claude`
 //! command-line client (headless, streaming JSON) with its own tools off
 //! and the request's tools offered through the MCP bridge. Stage 1 is
-//! stateless: one process per call, stopped as soon as the model has asked
+//! stateless: one process per call, ended as soon as the model has asked
 //! for tools or has answered; the next call (with the tool results in the
 //! history) starts a fresh one.
 //!
 //! What `claude` gets: the argv of [`argv`] (never conversation text, a
 //! prompt or a secret), the environment of [`child_env`] (an allowlist),
-//! a fresh private working directory holding the system text and the
-//! mcp-config, and the conversation as one stream-json user message on
-//! stdin. It runs in its own process group, which is killed when the call
-//! ends for any reason, the terminal dropping the request included.
+//! the provider's fixed empty working directory (so the client's
+//! per-directory state does not grow per call), the system text and the
+//! mcp-config in a private per-call directory, and the conversation as one
+//! stream-json user message on stdin. It runs in its own process group.
+//!
+//! Ending: after a final answer it gets a second to exit by itself; any
+//! other end (tool calls, an error, a timeout, a dropped stream) sends
+//! SIGTERM to the group, and SIGKILL a second later if the leader is still
+//! there. The terminal's stream ends first; the reaping goes on in the
+//! call's task, which keeps the process slot, the bridge session and the
+//! per-call directory until the process is gone.
 
 pub mod bridge;
 pub mod render;
@@ -19,7 +26,7 @@ pub mod stream;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -58,19 +65,32 @@ pub const ENV_ALLOWLIST: [&str; 12] = [
 pub const SYSTEM_FILE: &str = "system.md";
 /// The file holding the bridge's address and secret.
 pub const MCP_CONFIG_FILE: &str = "mcp.json";
-/// After the bridge got a `tools/call`: how long the stream may still take
-/// to show the message's tool calls before the call ends anyway.
+/// What a per-call directory's name starts with: then the server's pid
+/// and 32 hex digits.
+const CALL_DIR_PREFIX: &str = "zischt-claude-";
+/// What a provider's working directory's name starts with.
+const WORK_DIR_PREFIX: &str = "zischt-claude-cwd-";
+/// After the bridge got a `tools/call`: how long the stream may stay
+/// silent before the call ends with the tool calls completed so far.
 const BRIDGE_GRACE: Duration = Duration::from_secs(2);
 /// After claude exited: how long its output is still read.
 const EXIT_DRAIN: Duration = Duration::from_millis(500);
+/// After a final answer: how long claude gets to exit by itself.
+const NATURAL_EXIT: Duration = Duration::from_secs(1);
+/// After SIGTERM: how long before SIGKILL.
+const TERM_GRACE: Duration = Duration::from_secs(1);
 /// How long a killed process gets to be reaped.
 const REAP_WAIT: Duration = Duration::from_secs(2);
+
+/// Where a call reads the server's environment from.
+pub type EnvSource = Arc<dyn Fn(&str) -> Option<OsString> + Send + Sync>;
 
 /// One configured `claude-code` provider.
 pub struct ClaudeCodeProvider {
     name: String,
     command: String,
     env: Vec<String>,
+    config_dir: Option<PathBuf>,
     idle_timeout: Duration,
     /// Model ids with `vision`.
     vision: HashSet<String>,
@@ -78,6 +98,7 @@ pub struct ClaudeCodeProvider {
     slots: Arc<Semaphore>,
     bridge: Arc<Bridge>,
     limits: Limits,
+    env_source: EnvSource,
 }
 
 impl std::fmt::Debug for ClaudeCodeProvider {
@@ -86,6 +107,7 @@ impl std::fmt::Debug for ClaudeCodeProvider {
             .field("name", &self.name)
             .field("command", &self.command)
             .field("env", &self.env)
+            .field("config_dir", &self.config_dir)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_processes", &self.max_processes)
             .finish_non_exhaustive()
@@ -98,12 +120,14 @@ impl ClaudeCodeProvider {
             name: config.name.clone(),
             command: config.command.clone(),
             env: config.env.clone(),
+            config_dir: config.config_dir.clone(),
             idle_timeout: config.idle_timeout,
             vision: config.models.iter().filter(|m| m.vision).map(|m| m.id.clone()).collect(),
             max_processes: config.max_processes,
             slots: Arc::new(Semaphore::new(config.max_processes)),
             bridge,
             limits: Limits::default(),
+            env_source: Arc::new(|name: &str| std::env::var_os(name)),
         }
     }
 
@@ -116,6 +140,12 @@ impl ClaudeCodeProvider {
     /// The same provider with other bounds on a call's output.
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// The same provider reading another environment (tests).
+    pub fn with_env_source(mut self, source: EnvSource) -> Self {
+        self.env_source = source;
         self
     }
 }
@@ -158,8 +188,13 @@ pub fn argv(model: &str, mcp_config: Option<&Path>, system_file: Option<&Path>) 
 
 /// The environment `claude` gets: of the server's (`lookup`), the
 /// [`ENV_ALLOWLIST`] and the names in `names` that are set, then the fixed
-/// [`CLAUDE_FIXED_ENV`]. Nothing else.
-pub fn child_env(names: &[String], lookup: impl Fn(&str) -> Option<OsString>) -> BTreeMap<String, OsString> {
+/// [`CLAUDE_FIXED_ENV`], then `CLAUDE_CONFIG_DIR` for a `config_dir`.
+/// Nothing else.
+pub fn child_env(
+    names: &[String],
+    config_dir: Option<&Path>,
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> BTreeMap<String, OsString> {
     let mut env = BTreeMap::new();
     for name in ENV_ALLOWLIST.iter().copied().chain(names.iter().map(String::as_str)) {
         if let Some(value) = lookup(name) {
@@ -168,6 +203,9 @@ pub fn child_env(names: &[String], lookup: impl Fn(&str) -> Option<OsString>) ->
     }
     for (name, value) in CLAUDE_FIXED_ENV {
         env.insert(name.to_owned(), OsString::from(value));
+    }
+    if let Some(dir) = config_dir {
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), dir.as_os_str().to_owned());
     }
     env
 }
@@ -182,10 +220,107 @@ pub fn private_base(lookup: impl Fn(&str) -> Option<OsString>) -> PathBuf {
             return PathBuf::from(first);
         }
     }
-    set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+    set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        // The variable TMPDIR of the source, as std::env::temp_dir reads it.
+        set("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
+    })
 }
 
-/// A call's private working directory (mode 0700); removed when dropped.
+/// SHA-256 of `data` as 64 hex digits.
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The effective user id of the server.
+fn own_uid() -> u32 {
+    // SAFETY: geteuid(2) has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Creates `path` (mode 0700) if it is missing, else checks that it is a
+/// directory of the server's user and not a link; leaves it at 0700.
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() || meta.uid() != own_uid() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a directory of the server's user",
+            path.display()
+        )));
+    }
+    // The umask may only have taken bits away; make it exact.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+/// The provider's working directory under `base`: fixed per provider name
+/// (`zischt-claude-cwd-<16 hex of the name's SHA-256>`), private, reused.
+pub fn work_dir(base: &Path, provider: &str) -> std::io::Result<PathBuf> {
+    let path = base.join(format!("{WORK_DIR_PREFIX}{}", &sha256_hex(provider.as_bytes())[..16]));
+    private_dir(&path)?;
+    Ok(path)
+}
+
+/// Creates `dir` and its missing parents with mode 0700 (the client's
+/// `config_dir`); an existing directory is left as it is.
+fn config_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+/// The pid in a per-call directory's name, when the name is one.
+fn call_dir_pid(name: &str) -> Option<i32> {
+    let rest = name.strip_prefix(CALL_DIR_PREFIX)?;
+    let (pid, hex) = rest.split_once('-')?;
+    let valid = !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && hex.len() == 32
+        && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    if valid {
+        pid.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// Whether process `pid` exists.
+fn process_exists(pid: i32) -> bool {
+    // SAFETY: kill(2) with signal 0 only checks; no memory is involved.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Removes the per-call directories under `base` that a server left behind:
+/// directories (never links) of the server's user whose name carries the
+/// pid of a process that no longer exists. Returns how many were removed.
+pub fn sweep_stale(base: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return 0;
+    };
+    let own = std::process::id() as i32;
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(call_dir_pid) else {
+            continue;
+        };
+        if pid == own || process_exists(pid) {
+            continue;
+        }
+        let path = entry.path();
+        // symlink_metadata: a link is not followed, and not removed.
+        let ours = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir() && meta.uid() == own_uid());
+        if ours && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// A call's private directory for its files (mode 0700); removed when dropped.
 #[derive(Debug)]
 pub struct CallDir {
     path: PathBuf,
@@ -195,7 +330,7 @@ impl CallDir {
     pub fn create(base: &Path) -> std::io::Result<CallDir> {
         let bytes: [u8; 16] = rand::random();
         let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let path = base.join(format!("zischt-claude-{name}"));
+        let path = base.join(format!("{CALL_DIR_PREFIX}{}-{name}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         // The umask may only have taken bits away; make it exact.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
@@ -225,26 +360,76 @@ impl Drop for CallDir {
     }
 }
 
-/// Kills a process group when dropped, unless it was killed already.
-struct GroupKill {
+/// A process group. Dropped while still armed (the call's task itself was
+/// dropped: the runtime is shutting down) it is killed at once.
+struct Group {
     pgid: Option<i32>,
 }
 
-impl GroupKill {
-    fn kill(&mut self) {
-        if let Some(pgid) = self.pgid.take() {
+impl Group {
+    fn signal(&self, signal: i32) {
+        if let Some(pgid) = self.pgid {
             // SAFETY: kill(2) with a negative pid signals the group; no memory is involved.
             unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
+                libc::kill(-pgid, signal);
             }
+        }
+    }
+
+    /// SIGKILL to what is left of the group; disarms.
+    fn kill(&mut self) {
+        self.signal(libc::SIGKILL);
+        self.pgid = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// By itself.
+    Exited,
+    /// On SIGTERM (or by itself within the grace after it).
+    Terminated,
+    /// SIGKILL was needed.
+    Killed,
+}
+
+impl Ending {
+    fn word(self) -> &'static str {
+        match self {
+            Ending::Exited => "exited",
+            Ending::Terminated => "terminated",
+            Ending::Killed => "killed",
         }
     }
 }
 
-impl Drop for GroupKill {
-    fn drop(&mut self) {
-        self.kill();
-    }
+/// Ends `child`, the leader of `group`: up to `wait_first` for it to exit
+/// by itself, then SIGTERM to the group, then after [`TERM_GRACE`] SIGKILL;
+/// at the end whatever of the group outlived the leader is killed.
+async fn end_process(child: &mut Child, group: &mut Group, wait_first: Duration) -> Ending {
+    let exited = matches!(child.try_wait(), Ok(Some(_)))
+        || (!wait_first.is_zero() && matches!(tokio::time::timeout(wait_first, child.wait()).await, Ok(Ok(_))));
+    let ending = if exited {
+        Ending::Exited
+    } else {
+        group.signal(libc::SIGTERM);
+        if matches!(tokio::time::timeout(TERM_GRACE, child.wait()).await, Ok(Ok(_))) {
+            Ending::Terminated
+        } else {
+            group.signal(libc::SIGKILL);
+            let _ = tokio::time::timeout(REAP_WAIT, child.wait()).await;
+            Ending::Killed
+        }
+    };
+    group.kill();
+    ending
 }
 
 /// Aborts a task when dropped.
@@ -334,10 +519,12 @@ impl Provider for ClaudeCodeProvider {
         match self.start(&request, permit).await {
             Ok(run) => {
                 let (sender, receiver) = mpsc::channel::<Item>(64);
-                let task = AbortOnDrop(tokio::spawn(run.drive(sender, record)));
-                Ok(futures::stream::unfold((receiver, task), |(mut receiver, task)| async move {
+                // Not aborted with the stream: the task notices the dropped
+                // stream, then ends the process the orderly way.
+                tokio::spawn(run.drive(sender, record));
+                Ok(futures::stream::unfold(receiver, |mut receiver| async move {
                     let item = receiver.recv().await?;
-                    Some((item, (receiver, task)))
+                    Some((item, receiver))
                 })
                 .boxed())
             }
@@ -354,11 +541,17 @@ impl ClaudeCodeProvider {
         ProviderError::Server(format!("provider {:?}: {what}: {error}", self.name))
     }
 
-    /// Prepares the call's directory, files and bridge session and starts `claude`.
+    /// Prepares the call's directories, files and bridge session and starts `claude`.
     async fn start(&self, request: &ChatRequest, permit: OwnedSemaphorePermit) -> Result<Run, ProviderError> {
-        let lookup = |name: &str| std::env::var_os(name);
-        let dir = CallDir::create(&private_base(lookup))
+        let lookup = |name: &str| (self.env_source)(name);
+        let base = private_base(lookup);
+        let cwd = work_dir(&base, &self.name)
+            .map_err(|error| self.server_error("cannot prepare the working directory for claude", error))?;
+        let dir = CallDir::create(&base)
             .map_err(|error| self.server_error("cannot create a private directory for claude", error))?;
+        if let Some(dir) = &self.config_dir {
+            config_dir(dir).map_err(|error| self.server_error("cannot create config_dir", error))?;
+        }
         let system = render::system_text(&request.messages);
         let system_file = if system.is_empty() {
             None
@@ -377,7 +570,7 @@ impl ClaudeCodeProvider {
             ),
             None => None,
         };
-        let env = child_env(&self.env, lookup);
+        let env = child_env(&self.env, self.config_dir.as_deref(), lookup);
         let program = locate_command(&self.command, env.get("PATH").map(OsString::as_os_str)).ok_or_else(|| {
             self.server_error(
                 &format!("cannot start {}", self.command),
@@ -389,7 +582,7 @@ impl ClaudeCodeProvider {
             .args(argv(&request.model, mcp_file.as_deref(), system_file.as_deref()))
             .env_clear()
             .envs(&env)
-            .current_dir(dir.path())
+            .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -398,7 +591,7 @@ impl ClaudeCodeProvider {
         let mut child = command
             .spawn()
             .map_err(|error| self.server_error(&format!("cannot start {}", self.command), error))?;
-        let group = GroupKill {
+        let group = Group {
             pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
         };
         let line = render::user_line(&request.messages, self.vision.contains(&request.model)) + "\n";
@@ -424,7 +617,7 @@ impl ClaudeCodeProvider {
             }))
         });
         let stdout = child.stdout.take().ok_or_else(|| ProviderError::Server(format!("provider {:?}: no stdout from claude", self.name)))?;
-        let offered = request.tools.iter().map(|tool| tool.name.clone()).collect();
+        let offered = session.as_ref().map(|s| s.aliases().to_vec()).unwrap_or_default();
         Ok(Run {
             group,
             child,
@@ -441,11 +634,12 @@ impl ClaudeCodeProvider {
     }
 }
 
-/// One running `claude`. Dropping it kills the process group, ends the
-/// bridge session (releasing a held call), removes the directory and
-/// frees the process slot, in that order.
+/// One running `claude`. Dropped (after the process is ended, or with the
+/// runtime) it kills what is left of the group, ends the bridge session
+/// (releasing a held call), removes the per-call directory and frees the
+/// process slot, in that order.
 struct Run {
-    group: GroupKill,
+    group: Group,
     child: Child,
     _stdin: Option<AbortOnDrop<()>>,
     stderr: Option<AbortOnDrop<usize>>,
@@ -467,8 +661,8 @@ enum End {
 }
 
 impl Run {
-    /// Runs the call to its end, sending its events, then stops `claude`
-    /// before the stream ends.
+    /// Runs the call to its end, sending its events; ends the terminal's
+    /// stream, then ends and reaps `claude`.
     async fn drive(mut self, sender: mpsc::Sender<Item>, mut record: Record) {
         let outcome = self.read(&sender).await;
         if let Some(ProviderEvent::Usage {
@@ -478,6 +672,7 @@ impl Run {
         {
             record.usage = Some((prompt_tokens, completion_tokens));
         }
+        let answered = matches!(outcome, Ok(End::Answer));
         match outcome {
             Ok(End::Answer) => record.finish("answer"),
             Ok(End::ToolCalls(count)) => {
@@ -490,15 +685,13 @@ impl Run {
                 let _ = sender.send(Err(error)).await;
             }
         }
-        self.stop().await;
-        drop(record);
+        // The terminal's stream ends here; the process slot stays taken
+        // until the process is gone.
         drop(sender);
-    }
-
-    /// Kills the group and reaps the process; logs stderr's size.
-    async fn stop(&mut self) {
-        self.group.kill();
-        let _ = tokio::time::timeout(REAP_WAIT, self.child.wait()).await;
+        drop(record);
+        let wait_first = if answered { NATURAL_EXIT } else { Duration::ZERO };
+        let ending = end_process(&mut self.child, &mut self.group, wait_first).await;
+        tracing::debug!("claude ended provider={} how={}", log_field(&self.name), ending.word());
         if let Some(mut stderr) = self.stderr.take() {
             let bytes = tokio::time::timeout(REAP_WAIT, &mut stderr.0).await;
             if let Ok(Ok(bytes)) = bytes {
@@ -523,19 +716,25 @@ impl Run {
         let mut drain: Option<tokio::time::Instant> = None;
         loop {
             let steps = tokio::select! {
-                read = tokio::time::timeout(self.idle_timeout, self.lines.next()) => match read {
-                    Err(_) => {
-                        return Err(ProviderError::Unavailable(format!(
-                            "no output from claude for {} s",
-                            self.idle_timeout.as_secs()
-                        )))
+                read = tokio::time::timeout(self.idle_timeout, self.lines.next()) => {
+                    // Output keeps coming: the stream may yet show the calls.
+                    if grace.is_some() {
+                        grace = Some(tokio::time::Instant::now() + BRIDGE_GRACE);
                     }
-                    Ok(Err(error)) => {
-                        return Err(ProviderError::Unavailable(format!("cannot read claude's output: {}", error.kind())))
+                    match read {
+                        Err(_) => {
+                            return Err(ProviderError::Unavailable(format!(
+                                "no output from claude for {} s",
+                                self.idle_timeout.as_secs()
+                            )))
+                        }
+                        Ok(Err(error)) => {
+                            return Err(ProviderError::Unavailable(format!("cannot read claude's output: {}", error.kind())))
+                        }
+                        Ok(Ok(None)) => return Err(self.exit_error(exited).await),
+                        Ok(Ok(Some(Line::TooLong))) => self.parser.skip_line().into_iter().collect(),
+                        Ok(Ok(Some(Line::Text(line)))) => self.parser.line(&line),
                     }
-                    Ok(Ok(None)) => return Err(self.exit_error(exited).await),
-                    Ok(Ok(Some(Line::TooLong))) => self.parser.skip_line().into_iter().collect(),
-                    Ok(Ok(Some(Line::Text(line)))) => self.parser.line(&line),
                 },
                 Some(call) = next_call(&mut self.session) => {
                     self.parser.bridge_call(call.tool_use_id.as_deref(), &call.name, call.arguments)?;
@@ -547,10 +746,14 @@ impl Run {
                     if let Ok(status) = status {
                         exited = Some(status);
                     }
+                    // What the leader left running goes now; what is in the
+                    // pipe stays readable.
+                    self.group.kill();
                     drain = Some(tokio::time::Instant::now() + EXIT_DRAIN);
                     continue;
                 }
                 () = sleep_until(drain), if drain.is_some() => return Err(self.exit_error(exited).await),
+                () = sender.closed() => return Ok(End::Dropped),
             };
             for step in steps {
                 match step {
@@ -601,9 +804,6 @@ impl Run {
 
     /// `claude` closed its output without a `result` line.
     async fn exit_error(&mut self, exited: Option<std::process::ExitStatus>) -> ProviderError {
-        // Waited for before the group is killed, so the status is its own.
-        // The group id stays reserved while any member lives, so the kill
-        // after the wait still reaches a member that outlived the leader.
         let status = match exited {
             Some(status) => Ok(Ok(status)),
             None => tokio::time::timeout(self.idle_timeout, self.child.wait()).await,

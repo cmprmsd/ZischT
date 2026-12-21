@@ -23,8 +23,11 @@ const DEFAULT_CLAUDE_COMMAND: &str = "claude";
 const DEFAULT_MAX_PROCESSES: usize = 4;
 const MAX_MAX_PROCESSES: usize = 32;
 /// Variables the server sets for `claude` itself; `env` must not name them.
-pub const CLAUDE_FIXED_ENV: [(&str, &str); 5] = [
+pub const CLAUDE_FIXED_ENV: [(&str, &str); 6] = [
     ("MCP_TOOL_TIMEOUT", "86400000"),
+    // The model sees the terminal's tool definitions directly, not through
+    // the client's tool search.
+    ("ENABLE_TOOL_SEARCH", "false"),
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_TELEMETRY", "1"),
     ("DISABLE_ERROR_REPORTING", "1"),
@@ -112,8 +115,13 @@ pub struct ProviderConfig {
     /// passed through to `claude`. Names only; their values are read at
     /// each start.
     pub env: Vec<String>,
-    /// `claude-code` only: `claude` processes of this provider running at once.
+    /// `claude-code` only: `claude` processes of this provider running at
+    /// once, counted until each is reaped.
     pub max_processes: usize,
+    /// `claude-code` only: the client's own state directory, passed as
+    /// `CLAUDE_CONFIG_DIR` (absolute; created 0700). `None`: the client's
+    /// default, `~/.claude` of the server's user.
+    pub config_dir: Option<PathBuf>,
 }
 
 /// Where the Drive store lives.
@@ -240,6 +248,7 @@ impl fmt::Debug for ProviderConfig {
             .field("command", &self.command)
             .field("env", &self.env)
             .field("max_processes", &self.max_processes)
+            .field("config_dir", &self.config_dir)
             .finish()
     }
 }
@@ -288,6 +297,7 @@ struct RawProvider {
     command: Option<String>,
     env: Option<Vec<String>>,
     max_processes: Option<usize>,
+    config_dir: Option<PathBuf>,
     #[serde(default)]
     models: Vec<RawModel>,
 }
@@ -405,6 +415,16 @@ impl Config {
             .unwrap_or_else(|| unreachable!("default model validated at load"))
     }
 
+    /// The helpers' model as "<provider>/<model>" when the helpers are on
+    /// and it is a `claude-code` one (`--check-config` warns about it).
+    pub fn claude_code_helpers(&self) -> Option<String> {
+        if !self.helpers.enabled {
+            return None;
+        }
+        let (provider, model) = self.helper_model();
+        (provider.kind == ProviderKind::ClaudeCode).then(|| format!("{}/{}", provider.name, model.id))
+    }
+
     fn find_model(&self, id: &str) -> Option<(&ProviderConfig, &ModelConfig)> {
         let (provider_name, model_id) = id.split_once('/')?;
         let provider = self.providers.iter().find(|p| p.name == provider_name)?;
@@ -443,6 +463,7 @@ impl ProviderConfig {
                 ("command", raw.command.is_some()),
                 ("env", raw.env.is_some()),
                 ("max_processes", raw.max_processes.is_some()),
+                ("config_dir", raw.config_dir.is_some()),
             ] {
                 if set {
                     return Err(ConfigError::Invalid(format!(
@@ -456,6 +477,12 @@ impl ProviderConfig {
                 return Err(ConfigError::Invalid(format!(
                     "provider {name:?}: command must be a program name or path without \
                      surrounding spaces; leave it out for \"{DEFAULT_CLAUDE_COMMAND}\""
+                )));
+            }
+            Some(command) if command.contains('/') && !command.starts_with('/') => {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: command must be a program name (looked up in PATH) or \
+                     an absolute path, not a relative path"
                 )));
             }
             Some(command) => command,
@@ -481,6 +508,19 @@ impl ProviderConfig {
                 )));
             }
             env.push(var);
+        }
+        if let Some(dir) = &raw.config_dir {
+            if !dir.is_absolute() || dir.parent().is_none() {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: config_dir must be an absolute path other than /"
+                )));
+            }
+            if env.iter().any(|var| var == "CLAUDE_CONFIG_DIR") {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: env names CLAUDE_CONFIG_DIR, which config_dir sets; \
+                     use one of them"
+                )));
+            }
         }
         let max_processes = raw.max_processes.unwrap_or(DEFAULT_MAX_PROCESSES);
         if !(1..=MAX_MAX_PROCESSES).contains(&max_processes) {
@@ -572,6 +612,7 @@ impl ProviderConfig {
             command,
             env,
             max_processes,
+            config_dir: raw.config_dir,
         })
     }
 
@@ -591,8 +632,8 @@ impl ProviderConfig {
     }
 }
 
-/// Where `command` starts from: itself when it holds a `/` (relative to the
-/// working directory), else the first executable file of that name in the
+/// Where `command` starts from: itself when it holds a `/` (the loader
+/// takes only absolute paths), else the first executable file of that name in the
 /// directories of `path` (a `PATH` value). `None` when there is none.
 pub fn locate_command(command: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;

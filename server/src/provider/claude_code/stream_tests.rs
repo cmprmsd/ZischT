@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn parser(offered: &[&str]) -> Parser {
-    Parser::new("cc", offered.iter().map(|s| s.to_string()).collect(), Limits::default())
+    Parser::new("cc", offered.iter().map(|s| (s.to_string(), s.to_string())).collect(), Limits::default())
 }
 
 fn feed(parser: &mut Parser, lines: &[Value]) -> Vec<Step> {
@@ -258,6 +258,99 @@ fn a_bridge_that_did_not_connect_fails_a_call_with_tools() {
     assert!(message.contains("tool bridge (status failed)"), "{message}");
     // Without tools there is no bridge to miss.
     assert!(feed(&mut parser(&[]), &[init]).is_empty());
+    let needs_auth = json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": "zischt", "status": "needs-auth"}]});
+    assert!(matches!(feed(&mut parser(&["grep"]), &[needs_auth]).as_slice(), [Step::Fail(_)]));
+    // Missing from the list while tools were offered.
+    let missing = json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": "other", "status": "connected"}]});
+    let steps = feed(&mut parser(&["grep"]), &[missing]);
+    assert!(matches!(steps.as_slice(), [Step::Fail(ProviderError::Server(m))] if m.contains("did not load")), "{steps:?}");
+}
+
+#[test]
+fn other_bridge_states_pass() {
+    for status in ["connected", "pending", "connecting", "some-new-state"] {
+        let init = json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": "zischt", "status": status}]});
+        assert!(feed(&mut parser(&["grep"]), &[init]).is_empty(), "{status}");
+    }
+    // An init line without a server list is taken at its word.
+    assert!(feed(&mut parser(&["grep"]), &[json!({"type": "system", "subtype": "init"})]).is_empty());
+}
+
+fn tool_start(id: &str, index: u64) -> Value {
+    event(json!({"type": "content_block_start", "index": index, "content_block":
+        {"type": "tool_use", "id": id, "name": "mcp__zischt__grep", "input": {}}}))
+}
+
+fn fragment(index: u64, json_text: &str) -> Value {
+    event(json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": json_text}}))
+}
+
+#[test]
+fn a_block_that_never_completed_fails_the_call_with_no_tool_call() {
+    let mut p = parser(&["grep"]);
+    feed(&mut p, &[
+        event(json!({"type": "message_start", "message": {"id": "m"}})),
+        tool_start("toolu_done", 0),
+        fragment(0, "{\"queries\":[\"a\"]}"),
+        event(json!({"type": "content_block_stop", "index": 0})),
+        tool_start("toolu_open", 1),
+        fragment(1, "{\"queries\":[\"ARG-MARK"),
+    ]);
+    // The bridge's grace ran out here: the second block never completed.
+    let error = p.tool_calls().unwrap_err();
+    let ProviderError::Server(message) = &error else { panic!("{error:?}") };
+    assert!(message.contains("never completed"), "{message}");
+    assert!(!message.contains("ARG-MARK"), "{message}");
+    // Completed blocks alone are given.
+    let mut p = parser(&["grep"]);
+    feed(&mut p, &[tool_start("toolu_done", 0), fragment(0, "{\"queries\":[\"a\"]}"), event(json!({"type": "content_block_stop", "index": 0}))]);
+    assert_eq!(p.tool_calls().unwrap()[0].arguments, "{\"queries\":[\"a\"]}");
+}
+
+#[test]
+fn arguments_from_fragments_must_be_json() {
+    let mut p = parser(&["grep"]);
+    feed(&mut p, &[tool_start("t", 0), fragment(0, "{\"queries\": [ARG-MARK"), event(json!({"type": "content_block_stop", "index": 0}))]);
+    let error = p.tool_calls().unwrap_err();
+    let ProviderError::Server(message) = &error else { panic!("{error:?}") };
+    assert!(message.contains("not JSON"), "{message}");
+    assert!(!message.contains("ARG-MARK"), "{message}");
+}
+
+#[test]
+fn max_tokens_inside_a_tool_use_block_fails_with_the_stop_reason() {
+    let mut p = parser(&["grep"]);
+    let steps = feed(&mut p, &[
+        event(json!({"type": "message_start", "message": {"id": "m"}})),
+        tool_start("t", 0),
+        fragment(0, "{\"queries\": [\"a"),
+        event(json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 9}})),
+    ]);
+    let [Step::Fail(ProviderError::Server(message))] = steps.as_slice() else { panic!("{steps:?}") };
+    assert!(message.contains("stopped (max_tokens)") && message.contains("not run"), "{message}");
+    // After a completed tool call the same stop fails nothing.
+    let mut p = parser(&["grep"]);
+    let steps = feed(&mut p, &[
+        tool_start("t", 0),
+        fragment(0, "{}"),
+        event(json!({"type": "content_block_stop", "index": 0})),
+        event(json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}})),
+    ]);
+    assert!(steps.is_empty(), "{steps:?}");
+}
+
+#[test]
+fn an_alias_is_mapped_back_to_the_terminals_name() {
+    let alias = "my_tool_name_abc123";
+    let mut p = Parser::new("cc", vec![(alias.into(), "my.tool name".into())], Limits::default());
+    let line = json!({"type": "assistant", "message": {"id": "m", "model": "x", "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": "t", "name": format!("mcp__zischt__{alias}"), "input": {}}]}});
+    assert_eq!(feed(&mut p, &[line]), vec![Step::ToolUse]);
+    assert_eq!(p.tool_calls().unwrap()[0].name, "my.tool name");
+    // The terminal's own name is not a name the bridge listed.
+    let mut p = Parser::new("cc", vec![(alias.into(), "my.tool name".into())], Limits::default());
+    p.bridge_call(Some("t2"), "my.tool name", json!({})).unwrap();
+    assert!(p.tool_calls().is_err());
 }
 
 #[test]
@@ -282,14 +375,14 @@ fn result_errors_map_to_the_server_or_the_clis_words() {
 #[test]
 fn too_many_tool_calls_or_too_long_arguments_fail_the_call() {
     let limits = Limits { line_bytes: 1024, argument_bytes: 10, tool_calls: 1 };
-    let mut p = Parser::new("cc", vec!["grep".into()], limits);
+    let mut p = Parser::new("cc", vec![("grep".into(), "grep".into())], limits);
     let start = |id: &str, index: u64| {
         event(json!({"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": id, "name": "mcp__zischt__grep"}}))
     };
     assert!(feed(&mut p, &[start("a", 0)]).is_empty());
     let steps = feed(&mut p, &[start("b", 1)]);
     assert!(matches!(steps.as_slice(), [Step::Fail(ProviderError::Server(m))] if m.contains("more than 1 tool calls")), "{steps:?}");
-    let mut p = Parser::new("cc", vec!["grep".into()], limits);
+    let mut p = Parser::new("cc", vec![("grep".into(), "grep".into())], limits);
     feed(&mut p, &[start("a", 0)]);
     let delta = event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"queries\": [1]}"}}));
     let steps = feed(&mut p, &[delta]);
@@ -391,4 +484,102 @@ fn the_observed_final_answer_with_thinking_streams_only_its_text() {
     let mut p = parser(&[]);
     assert_eq!(feed(&mut p, &lines), vec![text("It is "), text("Monday."), Step::Finished]);
     assert_eq!(p.usage(), Some(ProviderEvent::Usage { prompt_tokens: 4102, completion_tokens: 80 }));
+}
+
+/// A recording of claude-code 2.1.353 (ids, signatures and texts replaced
+/// by invented ones of the same shape) as stdout lines.
+fn recording(text: &str) -> Vec<Value> {
+    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+/// Feeds `lines` until the call would end; returns the steps and how many
+/// lines were read.
+fn until_end(p: &mut Parser, lines: &[Value]) -> (Vec<Step>, usize) {
+    let mut steps = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        let got = p.line(line.to_string().as_bytes());
+        let end = got.iter().any(|s| matches!(s, Step::ToolUse | Step::Finished | Step::Fail(_)));
+        steps.extend(got);
+        if end {
+            return (steps, n + 1);
+        }
+    }
+    (steps, lines.len())
+}
+
+/// The complete input of each tool_use block of the recording's `assistant` lines.
+fn recorded_inputs(lines: &[Value]) -> Vec<(String, String, String)> {
+    lines
+        .iter()
+        .filter(|l| l["type"] == "assistant")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .filter(|b| b["type"] == "tool_use")
+        .map(|b| {
+            let name = b["name"].as_str().unwrap().trim_start_matches(TOOL_PREFIX).to_owned();
+            (b["id"].as_str().unwrap().to_owned(), name, b["input"].to_string())
+        })
+        .collect()
+}
+
+/// The text the recording's last message answered.
+fn recorded_answer(lines: &[Value]) -> String {
+    lines.iter().rev().find(|l| l["type"] == "result").unwrap()["result"].as_str().unwrap().to_owned()
+}
+
+fn the_recording_plays_through(text: &str, calls: usize) {
+    let lines = recording(text);
+    // First process: the call ends at the message_delta with every call.
+    let mut p = parser(&["read_file", "run_shell_command"]);
+    let (steps, read) = until_end(&mut p, &lines);
+    assert_eq!(steps, vec![Step::ToolUse]);
+    let at = &lines[read - 1]["event"];
+    assert_eq!((at["type"].as_str(), at["delta"]["stop_reason"].as_str()), (Some("message_delta"), Some("tool_use")));
+    let got: Vec<(String, String, String)> = p
+        .tool_calls()
+        .unwrap()
+        .into_iter()
+        .map(|c| {
+            // Fragments and the assistant line's input give the same JSON.
+            let arguments: Value = serde_json::from_str(&c.arguments).unwrap();
+            (c.id, c.name, arguments.to_string())
+        })
+        .collect();
+    assert_eq!(got, recorded_inputs(&lines));
+    assert_eq!(got.len(), calls);
+    // Usage of that message: its message_start and message_delta.
+    let start = &lines.iter().find(|l| l["event"]["type"] == "message_start").unwrap()["event"]["message"]["usage"];
+    let delta = &lines[read - 1]["event"]["usage"];
+    let prompt = delta["input_tokens"].as_u64().unwrap()
+        + delta["cache_read_input_tokens"].as_u64().unwrap()
+        + delta["cache_creation_input_tokens"].as_u64().unwrap();
+    assert!(start["input_tokens"].is_u64());
+    assert_eq!(
+        p.usage(),
+        Some(ProviderEvent::Usage { prompt_tokens: prompt as u32, completion_tokens: delta["output_tokens"].as_u64().unwrap() as u32 })
+    );
+    // Second process (the answer): from the next message on, the text
+    // streams once, thinking stays out, the result ends the call.
+    let next = read + lines[read..].iter().position(|l| l["event"]["type"] == "message_start").unwrap();
+    let mut p = parser(&["read_file", "run_shell_command"]);
+    let (steps, _) = until_end(&mut p, &lines[next..]);
+    assert_eq!(steps.last(), Some(&Step::Finished));
+    let streamed: String = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Event(ProviderEvent::TextDelta(t)) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streamed, recorded_answer(&lines));
+    assert!(!p.has_tool_calls());
+}
+
+#[test]
+fn the_recorded_one_call_run_plays_through_the_parser() {
+    the_recording_plays_through(include_str!("../../../tests/fixtures/claude_code/one-call-then-answer.jsonl"), 1);
+}
+
+#[test]
+fn the_recorded_three_call_run_plays_through_the_parser() {
+    the_recording_plays_through(include_str!("../../../tests/fixtures/claude_code/three-calls-then-answer.jsonl"), 3);
 }

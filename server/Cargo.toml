@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
+# SHA-256 for tool-name aliases and directory names; already built for rustls.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"

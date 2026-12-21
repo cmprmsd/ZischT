@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fakeclaude.py")
@@ -16,8 +17,10 @@ USER = json.dumps({"type": "user", "message": {"role": "user", "content": [{"typ
 
 
 class Bridge(http.server.BaseHTTPRequestHandler):
-    """A minimal bridge: answers like zischt-server's, records the methods."""
+    """A minimal bridge: answers like zischt-server's, records the methods.
+    A tools/call takes 0.3 s; its start and end are recorded."""
     seen = []
+    calls = []
 
     def log_message(self, *args):
         pass
@@ -52,6 +55,9 @@ class Bridge(http.server.BaseHTTPRequestHandler):
             tools = [{"name": "grep", "description": "", "inputSchema": {"type": "object"}}]
             return self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "result": {"tools": tools}})
         if method == "tools/call":
+            Bridge.calls.append(("start", body["params"]["name"], time.monotonic()))
+            time.sleep(0.3)
+            Bridge.calls.append(("end", body["params"]["name"], time.monotonic()))
             return self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "result": {"content": []}})
         self.answer(200, {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": "nope"}})
 
@@ -113,6 +119,35 @@ class FakeClaudeTest(unittest.TestCase):
         self.assertEqual(Bridge.seen[:6], ["server/discover", "initialize", "notifications/initialized", "GET",
                                            "tools/list", "tools/call"])
         self.assertEqual(captured["tool_call_outcomes"], [["answered", 200]])
+
+    def bridge_args(self):
+        Bridge.seen = []
+        Bridge.calls = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bridge)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        config = os.path.join(self.tmp.name, "mcp.json")
+        with open(config, "w") as f:
+            json.dump({"mcpServers": {"zischt": {"type": "http", "url": "http://127.0.0.1:%d/mcp/x" % server.server_address[1],
+                                                 "headers": {"Authorization": "Bearer s3"}}}}, f)
+        return BASE + ["--mcp-config", config, "--allowedTools", "mcp__zischt"]
+
+    def test_tool_calls_go_one_after_another_unless_parallel(self):
+        steps = [{"call_tool": "a", "id": "t1"}, {"call_tool": "b", "id": "t2"}, {"sleep": 1.5}]
+        self.run_fake(self.bridge_args(), steps)
+        order = [(kind, name) for kind, name, _ in Bridge.calls]
+        self.assertEqual(order, [("start", "a"), ("end", "a"), ("start", "b"), ("end", "b")])
+        self.run_fake(self.bridge_args(), [{"parallel_calls": True}] + steps)
+        starts = [name for kind, name, _ in Bridge.calls[:2]]
+        self.assertEqual(sorted(starts), ["a", "b"])
+        self.assertEqual([kind for kind, _, _ in Bridge.calls[:2]], ["start", "start"])
+
+    def test_message_delta_carries_all_four_counts(self):
+        _, lines, _ = self.run_fake(BASE, [{"usage": {"input_tokens": 7}}, {"text": "x"}, {"stop": "end_turn"}])
+        delta = [l["event"] for l in lines if l["type"] == "stream_event" and l["event"]["type"] == "message_delta"][0]
+        self.assertEqual(sorted(delta["usage"]), ["cache_creation_input_tokens", "cache_read_input_tokens",
+                                                  "input_tokens", "output_tokens"])
+        self.assertEqual(delta["usage"]["input_tokens"], 7)
 
     def test_rounds_follow_the_tool_results_in_the_transcript(self):
         script = {"rounds": [[{"result": "first"}], [{"result": "second"}]]}

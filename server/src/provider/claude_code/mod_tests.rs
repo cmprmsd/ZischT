@@ -98,6 +98,7 @@ fn provider_for(command: &str, env: &[&str], max_processes: usize) -> ClaudeCode
         command: command.into(),
         env: env.iter().map(|s| s.to_string()).collect(),
         max_processes,
+        config_dir: None,
     };
     ClaudeCodeProvider::new(&config, Arc::new(Bridge::new()))
 }
@@ -203,17 +204,21 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
             _ => None,
         }
     };
-    let env = child_env(&["CLAUDE_CODE_OAUTH_TOKEN".into(), "NOT_SET".into()], server);
+    let env = child_env(&["CLAUDE_CODE_OAUTH_TOKEN".into(), "NOT_SET".into()], None, server);
     let names: Vec<&str> = env.keys().map(String::as_str).collect();
     assert_eq!(
         names,
         vec![
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "DISABLE_AUTOUPDATER",
-            "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "HOME", "LANG", "MCP_TOOL_TIMEOUT", "PATH",
+            "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "HOME", "LANG",
+            "MCP_TOOL_TIMEOUT", "PATH",
         ]
     );
     assert_eq!(env["MCP_TOOL_TIMEOUT"], "86400000");
     assert_eq!(env["DISABLE_TELEMETRY"], "1");
+    assert_eq!(env["ENABLE_TOOL_SEARCH"], "false");
+    let with_dir = child_env(&[], Some(Path::new("/s/claude")), server);
+    assert_eq!(with_dir["CLAUDE_CONFIG_DIR"], "/s/claude");
 }
 
 #[test]
@@ -226,7 +231,8 @@ fn private_directories_go_to_the_runtime_directory_first() {
         PathBuf::from("/run/user/1/zischt-server")
     );
     assert_eq!(private_base(lookup(&[("XDG_RUNTIME_DIR", "/run/user/1")])), PathBuf::from("/run/user/1"));
-    assert_eq!(private_base(lookup(&[("XDG_RUNTIME_DIR", "")])), std::env::temp_dir());
+    assert_eq!(private_base(lookup(&[("XDG_RUNTIME_DIR", "")])), PathBuf::from("/tmp"));
+    assert_eq!(private_base(lookup(&[("TMPDIR", "/var/tmp/x")])), PathBuf::from("/var/tmp/x"));
 }
 
 #[tokio::test]
@@ -261,21 +267,34 @@ async fn a_text_answer_streams_with_usage_from_a_private_directory_that_is_remov
     );
     let captured = fixture.captured();
     let cwd = PathBuf::from(captured["cwd"].as_str().unwrap());
-    assert!(cwd.file_name().unwrap().to_str().unwrap().starts_with("zischt-claude-"));
+    assert!(cwd.file_name().unwrap().to_str().unwrap().starts_with("zischt-claude-cwd-"));
     assert_eq!(captured["cwd_mode"], "700");
+    assert_eq!(captured["files"], json!([]));
+    let dir = PathBuf::from(captured["call_dir"].as_str().unwrap());
+    let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(call_dir_pid(&name), Some(std::process::id() as i32), "{name}");
+    assert_eq!(captured["call_dir_mode"], "700");
     // A helper-like call: no tools, so no MCP configuration.
-    assert_eq!(captured["files"], json!([["system.md", "600"]]));
+    assert_eq!(captured["call_files"], json!([["system.md", "600"]]));
     assert_eq!(captured["append_text"], "SYSTEM-MARK be brief");
     let argv: Vec<String> = serde_json::from_value(captured["argv"].clone()).unwrap();
-    let expected: Vec<String> = argv_strings(&super::argv("haiku", None, Some(&cwd.join("system.md"))));
+    let expected: Vec<String> = argv_strings(&super::argv("haiku", None, Some(&dir.join("system.md"))));
     assert_eq!(argv, expected);
     assert!(captured.get("mcp_config").is_none());
     assert_eq!(
         captured["stdin"],
         json!([{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "USER-MARK list the files"}]}}])
     );
-    assert!(!cwd.exists(), "the private directory is removed");
-    assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
+    assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(4)).await);
+    assert!(removed_within(&dir, Duration::from_secs(2)).await, "the private directory is removed");
+}
+
+async fn removed_within(path: &Path, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while path.exists() && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    !path.exists()
 }
 
 fn argv_strings(args: &[OsString]) -> Vec<String> {
@@ -285,6 +304,7 @@ fn argv_strings(args: &[OsString]) -> Vec<String> {
 #[tokio::test]
 async fn one_tool_call_ends_the_call_and_kills_claude() {
     let fixture = Fixture::new(json!([
+        {"trap_term": true},
         {"text": "Listing."},
         {"tool": "run_shell_command", "input": {"command": "ls"}, "id": "toolu_1"},
         {"stop": "tool_use"},
@@ -318,14 +338,15 @@ async fn one_tool_call_ends_the_call_and_kills_claude() {
         captured["handshake"],
         json!([["server/discover", 200, -32601], ["initialize", 200], ["notifications/initialized", 202], ["GET", 405], ["tools/list", 200]])
     );
-    let mut files = captured["files"].as_array().unwrap().clone();
-    files.sort_by_key(|f| f[0].as_str().unwrap().to_owned());
-    assert_eq!(json!(files), json!([["mcp.json", "600"], ["system.md", "600"]]));
-    let cwd = PathBuf::from(captured["cwd"].as_str().unwrap());
+    assert_eq!(captured["call_files"], json!([["mcp.json", "600"], ["system.md", "600"]]));
+    assert_eq!(captured["files"], json!([]));
+    let dir = PathBuf::from(captured["call_dir"].as_str().unwrap());
     let argv: Vec<String> = serde_json::from_value(captured["argv"].clone()).unwrap();
-    assert_eq!(argv, argv_strings(&super::argv("sonnet", Some(&cwd.join("mcp.json")), Some(&cwd.join("system.md")))));
+    assert_eq!(argv, argv_strings(&super::argv("sonnet", Some(&dir.join("mcp.json")), Some(&dir.join("system.md")))));
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
-    assert!(!cwd.exists());
+    assert!(removed_within(&dir, Duration::from_secs(2)).await);
+    // Ended with SIGTERM, which it handled.
+    assert_eq!(fixture.captured()["terminated"], true);
 }
 
 #[tokio::test]
@@ -389,33 +410,275 @@ async fn images_go_to_a_vision_model_only() {
     }
 }
 
+/// An environment for a call: `pairs`, PATH from the test process (the
+/// stand-in needs python3), nothing else.
+fn env_source(pairs: Vec<(&'static str, OsString)>) -> EnvSource {
+    let path = std::env::var_os("PATH");
+    Arc::new(move |name: &str| {
+        if name == "PATH" {
+            return path.clone();
+        }
+        pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+    })
+}
+
 #[tokio::test]
 async fn the_environment_is_exactly_the_allowlist_listed_names_and_fixed_values() {
-    // Unique names: tests run in parallel in this process.
-    std::env::set_var("ZISCHT_CC_TEST_LISTED", "listed");
-    std::env::set_var("ZISCHT_CC_TEST_UNLISTED", "must-not-pass");
     let scratch = Scratch::new();
     let capture = scratch.0.join("capture.json");
     let script = scratch.0.join("script.json");
     std::fs::write(&script, r#"[{"result": "ok"}]"#).unwrap();
-    std::env::set_var("FAKECLAUDE_CAPTURE", &capture);
-    std::env::set_var("FAKECLAUDE_SCRIPT", &script);
+    let source = env_source(vec![
+        ("HOME", scratch.0.clone().into()),
+        ("LANG", "C.UTF-8".into()),
+        ("RUNTIME_DIRECTORY", scratch.0.clone().into()),
+        ("FAKECLAUDE_CAPTURE", capture.clone().into()),
+        ("FAKECLAUDE_SCRIPT", script.clone().into()),
+        ("ZISCHT_CC_TEST_LISTED", "listed".into()),
+        ("ZISCHT_CC_TEST_UNLISTED", "must-not-pass".into()),
+        ("ZISCHT_TOKEN", "must-not-pass".into()),
+    ]);
     let listed = ["ZISCHT_CC_TEST_LISTED", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_SCRIPT", "ZISCHT_CC_TEST_NOT_SET"];
-    let provider = provider_for(fake().to_str().unwrap(), &listed, 4);
+    let provider = provider_for(fake().to_str().unwrap(), &listed, 4).with_env_source(source);
     let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
     assert_eq!(without_usage(items), vec![text("ok")]);
     let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
     let got: Vec<String> = serde_json::from_value(captured["env_names"].clone()).unwrap();
-    let expected: Vec<String> = child_env(
-        &listed.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-        |name| std::env::var_os(name),
-    )
-    .into_keys()
-    .collect();
-    assert_eq!(got, expected);
-    assert!(got.contains(&"ZISCHT_CC_TEST_LISTED".to_owned()));
-    assert!(!got.contains(&"ZISCHT_CC_TEST_UNLISTED".to_owned()));
-    assert!(got.contains(&"MCP_TOOL_TIMEOUT".to_owned()));
+    assert_eq!(
+        got,
+        vec![
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING",
+            "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_SCRIPT", "HOME", "LANG",
+            "MCP_TOOL_TIMEOUT", "PATH", "ZISCHT_CC_TEST_LISTED",
+        ]
+    );
+    // The private directories went to the source's RUNTIME_DIRECTORY.
+    assert!(captured["cwd"].as_str().unwrap().starts_with(scratch.0.to_str().unwrap()));
+}
+
+#[tokio::test]
+async fn the_working_directory_is_one_per_provider_and_stays_empty() {
+    let runtime = Scratch::new();
+    let fixture = Fixture::new(json!([{"result": "ok"}]));
+    let provider = fixture
+        .provider()
+        .with_env_source(env_source(vec![("RUNTIME_DIRECTORY", runtime.0.clone().into())]));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        collect(&provider, request("sonnet", tools())).await.unwrap();
+        let captured = fixture.captured();
+        assert_eq!(captured["files"], json!([]));
+        seen.push((captured["cwd"].as_str().unwrap().to_owned(), captured["call_dir"].as_str().unwrap().to_owned()));
+    }
+    assert_eq!(seen[0].0, seen[1].0, "the same working directory");
+    assert_ne!(seen[0].1, seen[1].1, "a new directory for each call's files");
+    let cwd = PathBuf::from(&seen[0].0);
+    assert_eq!(cwd.parent(), Some(runtime.0.as_path()));
+    assert_eq!(cwd, work_dir(&runtime.0, "cc").unwrap());
+    assert_eq!(std::fs::metadata(&cwd).unwrap().permissions().mode() & 0o777, 0o700);
+    // After the calls only the working directory is left, empty.
+    for (_, dir) in &seen {
+        assert!(removed_within(Path::new(dir), Duration::from_secs(4)).await);
+    }
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
+    let left: Vec<_> = std::fs::read_dir(&runtime.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, vec![cwd.file_name().unwrap().to_owned()]);
+}
+
+#[tokio::test]
+async fn config_dir_is_created_private_and_passed_as_claude_config_dir() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("state/zischt-server/claude");
+    let fixture = Fixture::new(json!([{"result": "ok"}]));
+    let mut provider = fixture.provider();
+    provider.config_dir = Some(dir.clone());
+    collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    assert_eq!(fixture.captured()["config_dir"], dir.to_str().unwrap());
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    // Without it the variable is not set.
+    let fixture = Fixture::new(json!([{"result": "ok"}]));
+    collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
+    assert_eq!(fixture.captured()["config_dir"], Value::Null);
+}
+
+#[test]
+fn stale_call_directories_of_ended_servers_are_swept() {
+    let base = Scratch::new();
+    let hex = "0123456789abcdef0123456789abcdef";
+    // A pid that does not exist: above the kernel's limit.
+    let dead = base.0.join(format!("zischt-claude-99999999-{hex}"));
+    std::fs::create_dir(&dead).unwrap();
+    std::fs::write(dead.join("mcp.json"), "{}").unwrap();
+    let mine = base.0.join(format!("zischt-claude-{}-{hex}", std::process::id()));
+    std::fs::create_dir(&mine).unwrap();
+    let alive = base.0.join(format!("zischt-claude-1-{hex}"));
+    std::fs::create_dir(&alive).unwrap();
+    let work = work_dir(&base.0, "cc").unwrap();
+    let other = base.0.join("zischt-claude-not-a-call");
+    std::fs::create_dir(&other).unwrap();
+    // A link with a stale name is not followed and not removed.
+    let target = Scratch::new();
+    std::fs::write(target.0.join("keep"), "x").unwrap();
+    let link = base.0.join(format!("zischt-claude-99999998-{hex}"));
+    std::os::unix::fs::symlink(&target.0, &link).unwrap();
+    assert_eq!(sweep_stale(&base.0), 1);
+    assert!(!dead.exists());
+    assert!(mine.exists() && alive.exists() && work.exists() && other.exists());
+    assert!(std::fs::symlink_metadata(&link).is_ok() && target.0.join("keep").exists());
+}
+
+#[test]
+fn sha256_is_the_standard_one() {
+    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+/// A shell in its own process group.
+fn group_child(script: &str) -> (Child, Group) {
+    let child = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let group = Group {
+        pgid: child.id().map(|pid| pid as i32),
+    };
+    (child, group)
+}
+
+#[tokio::test]
+async fn ending_a_process_terms_first_and_kills_only_what_ignores_it() {
+    // Exits by itself within the wait.
+    let (mut child, mut group) = group_child("sleep 0.2");
+    assert_eq!(end_process(&mut child, &mut group, Duration::from_secs(2)).await, Ending::Exited);
+    // Handles SIGTERM and exits cleanly: not killed.
+    let (mut child, mut group) = group_child("trap 'exit 0' TERM; while :; do sleep 0.05; done");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    assert_eq!(end_process(&mut child, &mut group, Duration::ZERO).await, Ending::Terminated);
+    assert_eq!(child.wait().await.unwrap().code(), Some(0));
+    assert!(started.elapsed() < Duration::from_millis(900));
+    // Ignores SIGTERM: killed after the grace.
+    let (mut child, mut group) = group_child("trap '' TERM; while :; do sleep 0.05; done");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    assert_eq!(end_process(&mut child, &mut group, Duration::ZERO).await, Ending::Killed);
+    assert!(started.elapsed() >= TERM_GRACE);
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&child.wait().await.unwrap()), Some(libc::SIGKILL));
+}
+
+#[tokio::test]
+async fn the_process_slot_is_freed_only_after_the_reap() {
+    // Answers, then ignores SIGTERM: reaped only after the natural wait,
+    // the term grace and the kill.
+    let fixture = Fixture::new(json!([{"ignore_term": true}, {"result": "slow to go"}, {"sleep": 30}]));
+    let provider = provider_for(fixture.command.to_str().unwrap(), &[], 1);
+    let started = Instant::now();
+    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    assert_eq!(without_usage(items), vec![text("slow to go")]);
+    let answered = started.elapsed();
+    let pid = fixture.captured()["pid"].as_u64().unwrap();
+    // The stream did not wait for the process.
+    assert!(alive(pid), "the stream waited for the reap");
+    let quick = Fixture::new(json!([{"result": "ok"}]));
+    let provider = ClaudeCodeProvider {
+        command: quick.command.to_str().unwrap().into(),
+        ..provider
+    };
+    let before = Instant::now();
+    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let waited = before.elapsed();
+    assert_eq!(without_usage(items), vec![text("ok")]);
+    assert!(!alive(pid));
+    assert!(waited + answered >= NATURAL_EXIT + TERM_GRACE - Duration::from_millis(300), "{waited:?} {answered:?}");
+}
+
+#[test]
+fn a_runtime_that_shuts_down_ends_a_running_call() {
+    let fixture = Fixture::new(json!([{"spawn_child": true}, {"text": "first"}, {"sleep": 60}]));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let provider = fixture.provider();
+    runtime.block_on(async {
+        let mut stream = provider.stream(request("haiku", Vec::new())).await.unwrap();
+        assert_eq!(stream.next().await, Some(text("fi")));
+        // The stream stays alive: only the runtime goes.
+        std::mem::forget(stream);
+    });
+    let captured = fixture.captured();
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    let until = Instant::now() + Duration::from_secs(3);
+    let (pid, child) = (captured["pid"].as_u64().unwrap(), captured["child_pid"].as_u64().unwrap());
+    while (alive(pid) || alive(child)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(pid) && !alive(child));
+}
+
+#[tokio::test]
+async fn output_keeps_the_bridge_grace_open_until_the_stream_shows_the_calls() {
+    // The bridge gets a call first; the stream keeps printing for longer
+    // than the grace, then shows both calls of the message.
+    let mut steps = vec![json!({"call_tool": "grep", "input": {"queries": ["b"]}, "id": "toolu_M"})];
+    for _ in 0..6 {
+        steps.push(json!({"line": {"type": "keep_alive"}}));
+        steps.push(json!({"sleep": 0.5}));
+    }
+    steps.push(json!({"tool": "grep", "input": {"queries": ["b"]}, "id": "toolu_M"}));
+    steps.push(json!({"tool": "run_shell_command", "input": {"command": "pwd"}, "id": "toolu_N"}));
+    steps.push(json!({"stop": "tool_use"}));
+    steps.push(json!({"sleep": 30}));
+    let fixture = Fixture::new(Value::Array(steps));
+    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Ok(ProviderEvent::ToolCall(call)) => Some(call.id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec!["toolu_M", "toolu_N"]);
+}
+
+#[tokio::test]
+async fn a_block_still_open_when_the_grace_ends_fails_the_call() {
+    let event = |event: Value| json!({"line": {"type": "stream_event", "event": event}});
+    let fixture = Fixture::new(json!([
+        event(json!({"type": "message_start", "message": {"id": "m1"}})),
+        event(json!({"type": "content_block_start", "index": 0, "content_block":
+            {"type": "tool_use", "id": "toolu_open", "name": "mcp__zischt__grep", "input": {}}})),
+        event(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"quer"}})),
+        {"call_tool": "run_shell_command", "input": {"command": "ls"}, "id": "toolu_other"},
+        {"sleep": 30}
+    ]));
+    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    let error = only_error(items);
+    assert!(matches!(&error, ProviderError::Server(m) if m.contains("never completed")), "{error:?}");
+}
+
+#[tokio::test]
+async fn tool_names_the_client_does_not_take_are_listed_as_aliases_and_mapped_back() {
+    let odd = ToolSpec {
+        name: "files.read now".into(),
+        description: "Reads.".into(),
+        parameters: json!({"type": "object"}),
+    };
+    let alias = bridge::tool_aliases(&["files.read now"]).remove(0);
+    let fixture = Fixture::new(json!([
+        {"tool": alias, "input": {"p": 1}, "id": "toolu_odd"}, {"stop": "tool_use"}, {"sleep": 30}
+    ]));
+    let items = collect(&fixture.provider(), request("sonnet", vec![odd])).await.unwrap();
+    assert_eq!(fixture.captured()["tools"][0]["name"], alias.as_str());
+    let calls: Vec<&ToolCallRequest> = items
+        .iter()
+        .filter_map(|item| match item {
+            Ok(ProviderEvent::ToolCall(call)) => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "files.read now");
 }
 
 fn only_error(items: Vec<Item>) -> ProviderError {
@@ -492,7 +755,7 @@ async fn dropping_the_stream_kills_the_process_group_and_cleans_up() {
     let mut stream = provider.stream(request("sonnet", tools())).await.unwrap();
     assert_eq!(stream.next().await, Some(text("fi")));
     let captured = fixture.captured();
-    let cwd = PathBuf::from(captured["cwd"].as_str().unwrap());
+    let cwd = PathBuf::from(captured["call_dir"].as_str().unwrap());
     assert!(cwd.exists());
     assert_eq!(provider.bridge.sessions(), 1);
     drop(stream);
@@ -512,8 +775,8 @@ async fn the_process_group_is_killed_after_a_final_answer_too() {
     let items = collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
     assert_eq!(without_usage(items), vec![text("done")]);
     let captured = fixture.captured();
-    // Killed before the stream ended: nothing is left to wait for.
-    assert!(!alive(captured["pid"].as_u64().unwrap()));
+    // Ended after the stream: a second to exit, then SIGTERM.
+    assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(4)).await);
     assert!(gone_within(captured["child_pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
 }
 

@@ -266,7 +266,8 @@ fn every_setting_of_the_example_is_one_the_loader_takes() {
     assert_eq!(config.providers.len(), 3);
     let claude = &config.providers[2];
     assert_eq!(claude.kind, ProviderKind::ClaudeCode);
-    assert_eq!((claude.env.len(), claude.max_processes), (0, 4));
+    assert_eq!((claude.env.len(), claude.max_processes), (1, 4));
+    assert_eq!(claude.config_dir.as_deref(), Some(Path::new("/home/me/.local/state/zischt-server/claude")));
     assert_eq!(config.token.as_deref(), Some("change-me"));
     assert!(config.prompts_dir.is_some());
     assert!(config.drive.database.is_some());
@@ -458,6 +459,7 @@ fn a_claude_code_provider_gets_its_defaults() {
     assert_eq!(provider.command, "claude");
     assert!(provider.env.is_empty());
     assert_eq!(provider.max_processes, 4);
+    assert_eq!(provider.config_dir, None);
     assert_eq!(provider.idle_timeout, Duration::from_secs(120));
     assert_eq!(provider.base_url, "");
 }
@@ -466,7 +468,8 @@ fn a_claude_code_provider_gets_its_defaults() {
 fn a_claude_code_provider_takes_command_env_and_max_processes() {
     let text = claude_with(
         "command = \"/usr/bin/claude\"\nenv = [\"CLAUDE_CODE_OAUTH_TOKEN\", \"HTTPS_PROXY\"]\n\
-         max_processes = 32\nidle_timeout_secs = 600",
+         max_processes = 32\nidle_timeout_secs = 600\n\
+         config_dir = \"/home/me/.local/state/zischt-server/claude\"",
     );
     let config = Config::from_toml(&text).unwrap();
     let provider = &config.providers[0];
@@ -474,6 +477,10 @@ fn a_claude_code_provider_takes_command_env_and_max_processes() {
     assert_eq!(provider.env, vec!["CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY"]);
     assert_eq!(provider.max_processes, 32);
     assert_eq!(provider.idle_timeout, Duration::from_secs(600));
+    assert_eq!(
+        provider.config_dir.as_deref(),
+        Some(Path::new("/home/me/.local/state/zischt-server/claude"))
+    );
     let text = CLAUDE.replace("id = \"sonnet\"", "id = \"sonnet\"\nvision = true\ncontext_window = 150000");
     let model = &Config::from_toml(&text).unwrap().providers[0].models[0];
     assert!(model.vision);
@@ -502,6 +509,7 @@ fn claude_code_settings_are_errors_for_other_kinds() {
         ("command = \"claude\"", "command"),
         ("env = []", "env"),
         ("max_processes = 2", "max_processes"),
+        ("config_dir = \"/tmp/c\"", "config_dir"),
     ] {
         let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
         let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
@@ -549,7 +557,7 @@ fn max_processes_is_between_1_and_32() {
 
 #[test]
 fn a_blank_or_padded_command_is_rejected() {
-    for bad in ["\"\"", "\"  \"", "\" claude\"", "\"claude \""] {
+    for bad in ["\"\"", "\"  \"", "\" claude\"", "\"claude \"", "\"bin/claude\"", "\"./claude\""] {
         let err = Config::from_toml(&claude_with(&format!("command = {bad}")))
             .map(|_| ())
             .unwrap_err()
@@ -600,4 +608,31 @@ fn a_claude_code_model_id_must_be_one_plain_argument() {
     // Other kinds keep any id.
     let text = MINIMAL.replace("glm-5.3", "-odd id");
     Config::from_toml(&text).unwrap();
+}
+
+#[test]
+fn config_dir_is_absolute_not_the_root_and_not_also_in_env() {
+    for bad in ["\"relative/dir\"", "\"/\"", "\"\""] {
+        let err = Config::from_toml(&claude_with(&format!("config_dir = {bad}")))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("config_dir must be an absolute path"), "{bad}: {err}");
+    }
+    let err = Config::from_toml(&claude_with("config_dir = \"/x/c\"\nenv = [\"CLAUDE_CONFIG_DIR\"]"))
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("CLAUDE_CONFIG_DIR"), "{err}");
+    // Without config_dir, env may pass the variable through.
+    Config::from_toml(&claude_with("env = [\"CLAUDE_CONFIG_DIR\"]")).unwrap();
+}
+
+#[test]
+fn helpers_on_a_claude_code_model_are_named_for_the_warning() {
+    let config = Config::from_toml(CLAUDE).unwrap();
+    assert_eq!(config.claude_code_helpers().as_deref(), Some("cc/sonnet"));
+    let off = format!("{CLAUDE}\n[helpers]\nenabled = false\n");
+    assert_eq!(Config::from_toml(&off).unwrap().claude_code_helpers(), None);
+    assert_eq!(Config::from_toml(MINIMAL).unwrap().claude_code_helpers(), None);
 }
