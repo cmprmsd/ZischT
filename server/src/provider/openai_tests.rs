@@ -325,10 +325,10 @@ async fn no_key_means_no_authorization_header_and_no_tools_means_no_tools_key() 
 
 #[tokio::test]
 async fn a_key_from_the_environment_is_sent() {
-    std::env::set_var("WARP_LOCAL_TEST_OPENAI_KEY_SET", "env-key");
+    std::env::set_var("ZISCHT_TEST_OPENAI_KEY_SET", "env-key");
     let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
     let mut cfg = config(&server.base_url, None);
-    cfg.api_key_env = Some("WARP_LOCAL_TEST_OPENAI_KEY_SET".into());
+    cfg.api_key_env = Some("ZISCHT_TEST_OPENAI_KEY_SET".into());
     let provider = OpenAiProvider::new(&cfg).unwrap();
     collect(&provider, request()).await.unwrap();
     let recorded = server.recorded.lock().unwrap().clone();
@@ -338,11 +338,11 @@ async fn a_key_from_the_environment_is_sent() {
 #[tokio::test]
 async fn a_missing_key_variable_fails_the_request_not_the_constructor() {
     let mut cfg = config("http://127.0.0.1:1/v1", None);
-    cfg.api_key_env = Some("WARP_LOCAL_TEST_OPENAI_KEY_UNSET".into());
+    cfg.api_key_env = Some("ZISCHT_TEST_OPENAI_KEY_UNSET".into());
     let provider = OpenAiProvider::new(&cfg).unwrap();
     match provider.stream(request()).await {
         Err(ProviderError::Server(message)) => {
-            assert!(message.contains("WARP_LOCAL_TEST_OPENAI_KEY_UNSET"), "{message}")
+            assert!(message.contains("ZISCHT_TEST_OPENAI_KEY_UNSET"), "{message}")
         }
         other => panic!("{:?}", other.map(|_| ())),
     }

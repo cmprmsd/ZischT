@@ -63,7 +63,7 @@ fn blank_api_key_settings_are_rejected() {
 
 #[test]
 fn a_key_from_the_environment_is_trimmed_and_an_empty_one_is_missing() {
-    let var = "WARP_LOCAL_SERVER_TEST_PADDED_KEY";
+    let var = "ZISCHT_SERVER_TEST_PADDED_KEY";
     let text = MINIMAL.replace(
         "[[providers.models]]",
         &format!("api_key_env = \"{var}\"\n[[providers.models]]"),
@@ -195,7 +195,7 @@ fn api_key_and_api_key_env_together_are_rejected() {
 
 #[test]
 fn unset_api_key_env_is_an_error_at_resolution_not_load() {
-    let var = "WARP_LOCAL_SERVER_TEST_UNSET_KEY";
+    let var = "ZISCHT_SERVER_TEST_UNSET_KEY";
     let text = MINIMAL.replace(
         "[[providers.models]]",
         &format!("api_key_env = \"{var}\"\n[[providers.models]]"),
@@ -308,7 +308,7 @@ fn settings_of(document: &str) -> Vec<String> {
 fn the_example_names_every_setting() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
     let text = std::fs::read_to_string(path).unwrap();
-    const UNKNOWN: &str = "not_a_setting_of_warp_local = 1";
+    const UNKNOWN: &str = "not_a_setting_of_zischt = 1";
     let sections = [
         format!("{UNKNOWN}\n{MINIMAL}"),
         format!("{MINIMAL}\n[drive]\n{UNKNOWN}\n"),
@@ -343,11 +343,11 @@ fn drive_database_defaults_to_the_state_directory() {
     );
     assert_eq!(
         drive.resolved_database_with(env(&[("XDG_STATE_HOME", "/s"), ("HOME", "/h")])),
-        PathBuf::from("/s/warp-local-server/drive.sqlite")
+        PathBuf::from("/s/zischt-server/drive.sqlite")
     );
     assert_eq!(
         drive.resolved_database_with(env(&[("HOME", "/h")])),
-        PathBuf::from("/h/.local/state/warp-local-server/drive.sqlite")
+        PathBuf::from("/h/.local/state/zischt-server/drive.sqlite")
     );
     let config = Config::from_toml(MINIMAL).unwrap();
     assert_eq!(config.drive, DriveConfig::default());

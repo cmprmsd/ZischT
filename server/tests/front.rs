@@ -5,10 +5,10 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
-use warp_local_server::config::Config;
-use warp_local_server::drive::DriveStore;
-use warp_local_server::http::{router, AppState};
-use warp_local_server::provider::Providers;
+use zischt_server::config::Config;
+use zischt_server::drive::DriveStore;
+use zischt_server::http::{router, AppState};
+use zischt_server::provider::Providers;
 
 fn app(token: Option<&str>) -> Router {
     let token_line = token.map(|t| format!("token = \"{t}\"\n")).unwrap_or_default();
@@ -22,8 +22,8 @@ fn app(token: Option<&str>) -> Router {
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
-        hub: warp_local_server::drive::hub::Hub::new(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        hub: zischt_server::drive::hub::Hub::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     })
 }
 

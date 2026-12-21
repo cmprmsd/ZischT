@@ -11,7 +11,7 @@ use super::budget::{self, CHARS_PER_TOKEN};
 use crate::provider::{specs_chars, ChatMessage, ChatRequest, ToolCallRequest};
 /// Prefix of the root task's `server_data` holding the conversation's token
 /// total so far; the number follows.
-pub const TOKENS_DATA: &str = "warp-local-server:tokens=";
+pub const TOKENS_DATA: &str = "zischt-server:tokens=";
 /// The usage category the terminal labels as the agent's own.
 pub const PRIMARY_AGENT: &str = "primary_agent";
 

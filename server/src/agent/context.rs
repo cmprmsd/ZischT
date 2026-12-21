@@ -1,5 +1,5 @@
 //! The system message: the prompt, the user's environment, the project's
-//! rule files, then the user's Warp Drive rules.
+//! rule files, then the user's Drive rules.
 //!
 //! Everything here but the prompt comes from the request. The environment's
 //! fields are kept to one short line each. The project's rule files

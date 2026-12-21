@@ -2185,35 +2185,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "warp-local-server"
-version = "0.3.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "clap",
- "futures",
- "prost",
- "prost-types",
- "rand 0.9.4",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "subtle",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "warp_multi_agent_api",
-]
-
-[[package]]
 name = "warp_multi_agent_api"
 version = "0.0.0"
 source = "git+https://github.com/warpdotdev/warp-proto-apis.git?rev=c70916a6c1b491a5a430b1e9ae839ed14b30b99d#c70916a6c1b491a5a430b1e9ae839ed14b30b99d"
@@ -2568,6 +2539,35 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zischt-server"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "clap",
+ "futures",
+ "prost",
+ "prost-types",
+ "rand 0.9.4",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "warp_multi_agent_api",
 ]
 
 [[package]]

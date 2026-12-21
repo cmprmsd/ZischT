@@ -9,9 +9,9 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Router;
 use futures::StreamExt;
-use warp_local_server::config::Config;
-use warp_local_server::provider::openai::OpenAiProvider;
-use warp_local_server::provider::{ChatMessage, ChatRequest, Provider, ProviderEvent, Role};
+use zischt_server::config::Config;
+use zischt_server::provider::openai::OpenAiProvider;
+use zischt_server::provider::{ChatMessage, ChatRequest, Provider, ProviderEvent, Role};
 
 /// Serves `reply` to every request and records each request's URI.
 async fn recording_server(reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {

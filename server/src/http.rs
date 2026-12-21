@@ -31,7 +31,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub providers: Arc<Providers>,
     pub drive: DriveStore,
-    /// The opt-in GraphQL capture (`WARP_LOCAL_SERVER_CAPTURE_DIR`); `None` in
+    /// The opt-in GraphQL capture (`ZISCHT_SERVER_CAPTURE_DIR`); `None` in
     /// normal operation.
     pub capture: Option<Capture>,
     /// Committed Drive changes for the live-update websocket.
@@ -41,9 +41,9 @@ pub struct AppState {
 }
 
 /// Name of the environment variable that switches the capture on.
-pub const CAPTURE_DIR_VAR: &str = "WARP_LOCAL_SERVER_CAPTURE_DIR";
+pub const CAPTURE_DIR_VAR: &str = "ZISCHT_SERVER_CAPTURE_DIR";
 
-/// Debugging aid, off unless `WARP_LOCAL_SERVER_CAPTURE_DIR` is set: appends one
+/// Debugging aid, off unless `ZISCHT_SERVER_CAPTURE_DIR` is set: appends one
 /// JSON line per GraphQL request to `<dir>/graphql.jsonl` with the operation
 /// name, the request variables, the status and the response body. This is the
 /// one exception to "nothing but the Drive database is written to disk", and

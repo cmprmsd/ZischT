@@ -38,19 +38,19 @@ async fn a_user_message_gets_text_then_a_shell_call() {
     let arguments: serde_json::Value = serde_json::from_str(&call.arguments).unwrap();
     assert_eq!(
         arguments,
-        serde_json::json!({"command": "echo warp-local-proof", "is_read_only": true, "is_risky": false})
+        serde_json::json!({"command": "echo zischt-proof", "is_read_only": true, "is_risky": false})
     );
 }
 
 #[tokio::test]
 async fn a_tool_result_gets_its_content_echoed() {
-    let mut result = message(Role::Tool, "warp-local-proof\n");
+    let mut result = message(Role::Tool, "zischt-proof\n");
     result.tool_call_id = Some("K".into());
     let events = events_for(vec![message(Role::User, "hi"), result]).await;
     assert_eq!(
         events,
         vec![ProviderEvent::TextDelta(
-            "Scripted: the command printed warp-local-proof\n".into()
+            "Scripted: the command printed zischt-proof\n".into()
         )]
     );
 }

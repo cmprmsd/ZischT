@@ -9,6 +9,6 @@ packaging/warp-local/pkg/
 packaging/warp-local/warp/
 __pycache__/
 server/target/
-packaging/warp-local-server/server-src.tar
-packaging/warp-local-server/src/
-packaging/warp-local-server/pkg/
+packaging/zischt-server/server-src.tar
+packaging/zischt-server/src/
+packaging/zischt-server/pkg/

@@ -10,10 +10,10 @@ use base64::Engine;
 use futures::StreamExt;
 use prost::Message as _;
 use tower::ServiceExt;
-use warp_local_server::config::Config;
-use warp_local_server::drive::{DriveStore, NewObject, ObjectKind};
-use warp_local_server::http::{router, AppState};
-use warp_local_server::provider::{
+use zischt_server::config::Config;
+use zischt_server::drive::{DriveStore, NewObject, ObjectKind};
+use zischt_server::http::{router, AppState};
+use zischt_server::provider::{
     ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
     ToolCallRequest,
 };
@@ -75,8 +75,8 @@ context_window = {small}
         providers: Arc::new(providers),
         drive,
         capture: None,
-        hub: warp_local_server::drive::hub::Hub::new(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        hub: zischt_server::drive::hub::Hub::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     })
 }
 
@@ -87,7 +87,7 @@ fn app() -> Router {
 /// Estimated tokens of the built-in tool specs a request gets when it lists
 /// no supported tools (every tool but `ask_user_question`).
 fn all_spec_tokens() -> u32 {
-    warp_local_server::agent::budget::spec_tokens(&warp_local_server::agent::tools::specs(&[]))
+    zischt_server::agent::budget::spec_tokens(&zischt_server::agent::tools::specs(&[]))
 }
 
 /// Posts raw bytes and returns the status and the decoded events of the body.
@@ -280,7 +280,7 @@ async fn first_request_creates_the_task_and_streams_text() {
     let Some(Tool::RunShellCommand(run)) = &calls[0].tool else {
         panic!("not run_shell_command")
     };
-    assert_eq!(run.command, "echo warp-local-proof");
+    assert_eq!(run.command, "echo zischt-proof");
     assert!(run.is_read_only);
     assert!(!run.is_risky);
 
@@ -380,10 +380,10 @@ async fn tool_result_request_gets_the_follow_up_text() {
         tool_call_id: "K".to_owned(),
         result: Some(tool_call_result::Result::RunShellCommand(
             RunShellCommandResult {
-                command: "echo warp-local-proof".to_owned(),
+                command: "echo zischt-proof".to_owned(),
                 result: Some(run_shell_command_result::Result::CommandFinished(
                     ShellCommandFinished {
-                        output: "warp-local-proof\n".to_owned(),
+                        output: "zischt-proof\n".to_owned(),
                         ..Default::default()
                     },
                 )),
@@ -398,7 +398,7 @@ async fn tool_result_request_gets_the_follow_up_text() {
     };
     let events = post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
     assert!(
-        streamed_text(&events).contains("warp-local-proof"),
+        streamed_text(&events).contains("zischt-proof"),
         "{}",
         streamed_text(&events)
     );
@@ -666,7 +666,7 @@ fn history_call(id: &str) -> Message {
         message: Some(message::Message::ToolCall(ToolCall {
             tool_call_id: id.to_owned(),
             tool: Some(Tool::RunShellCommand(RunShellCommand {
-                command: "echo warp-local-proof".to_owned(),
+                command: "echo zischt-proof".to_owned(),
                 ..Default::default()
             })),
         })),
@@ -1084,7 +1084,7 @@ async fn notices_are_marked_as_server_messages_and_model_text_is_not() {
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert_eq!(messages[0], ("Partial".to_owned(), String::new()));
     assert_eq!(messages[1].0, "Could not reach local: stream reset");
-    assert_eq!(messages[1].1, warp_local_server::agent::history::SERVER_NOTICE);
+    assert_eq!(messages[1].1, zischt_server::agent::history::SERVER_NOTICE);
 }
 
 fn status_error(status: u16, message: &str) -> ProviderError {
@@ -1230,7 +1230,7 @@ async fn a_failed_turn_logs_one_warning_with_its_cause() {
 async fn a_missing_key_variable_is_named_in_the_log() {
     // A real OpenAI-compatible provider whose key variable is not set: the
     // key is resolved before any connection, so nothing is contacted.
-    const VAR: &str = "WARP_LOCAL_TEST_UNSET_KEY_VARIABLE_11A";
+    const VAR: &str = "ZISCHT_TEST_UNSET_KEY_VARIABLE_11A";
     assert!(std::env::var_os(VAR).is_none());
     let config = Config::from_toml(&format!(
         r#"
@@ -1245,7 +1245,7 @@ id = "m"
 "#
     ))
     .unwrap();
-    let provider = warp_local_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
+    let provider = zischt_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
@@ -1324,7 +1324,7 @@ id = "m"
 "#
     ))
     .unwrap();
-    let provider = warp_local_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
+    let provider = zischt_server::provider::openai::OpenAiProvider::new(&config.providers[0]).unwrap();
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
@@ -1652,7 +1652,7 @@ async fn drive_rules_are_added_when_rules_are_enabled() {
     let system = system_of(&seen);
     let file_rule = system.find("File rule.").expect("file rule present");
     let heading = system
-        .find("## Rules from Warp Drive")
+        .find("## Rules from Drive")
         .unwrap_or_else(|| panic!("no Drive rules section in\n{system}"));
     assert!(file_rule < heading, "{system}");
     let rule = &system[heading..];
@@ -1676,7 +1676,7 @@ async fn rules_disabled_in_the_request_adds_none() {
     post_agent(&app, with_rules_enabled(request, false)).await;
     let system = system_of(&seen);
     assert!(!system.contains("RULE-TOKEN-7"), "{system}");
-    assert!(!system.contains("Rules from Warp Drive"), "{system}");
+    assert!(!system.contains("Rules from Drive"), "{system}");
 
     // A request without settings is treated as rules_enabled = false, the
     // protocol's default.
@@ -1735,7 +1735,7 @@ fn mcp_tool(
     warp_multi_agent_api::request::mcp_context::McpTool {
         name: name.to_owned(),
         description: format!("The {name} tool."),
-        input_schema: Some(warp_local_server::agent::mcp::args_to_struct(&schema)),
+        input_schema: Some(zischt_server::agent::mcp::args_to_struct(&schema)),
     }
 }
 
@@ -1848,7 +1848,7 @@ fn mcp_history(
 ) -> Vec<Message> {
     use warp_multi_agent_api::message::tool_call_result::Result as HistoryResult;
     use warp_multi_agent_api::{call_mcp_tool_result, CallMcpToolResult, McpServerIdentity};
-    let args = warp_local_server::agent::mcp::args_to_struct(&serde_json::json!({"q": "x"}));
+    let args = zischt_server::agent::mcp::args_to_struct(&serde_json::json!({"q": "x"}));
     vec![
         Message {
             id: format!("call-{id}"),
@@ -2073,7 +2073,7 @@ async fn a_small_window_model_still_answers_with_large_rules() {
     let events = post_agent(&app, with_rules_enabled(request, true)).await;
     assert!(is_done(events.last().unwrap()), "{:?}", events.last());
     let system = system_of(&seen);
-    assert!(system.contains("## Rules from Warp Drive"), "{system}");
+    assert!(system.contains("## Rules from Drive"), "{system}");
     assert!(system.contains("[truncated]"), "{system}");
     assert!(!system.contains(&"r".repeat(2_000)), "the rule is cut to the window");
 }
@@ -2091,7 +2091,7 @@ async fn rules_that_do_not_fit_the_window_are_replaced_by_a_note() {
     let (app, seen) = recording_with_drive(drive);
     // The tiny model's budget is about 5 280 characters: the prompt, a note
     // and this query fit; with 1 320 characters of rules they do not.
-    let prompt = warp_local_server::agent::context::DEFAULT_PROMPT.chars().count();
+    let prompt = zischt_server::agent::context::DEFAULT_PROMPT.chars().count();
     let query = "q".repeat(5_280 - prompt - 400);
     let request = with_model(
         request_with(vec![user_query(&query)], vec![], ""),
@@ -2103,7 +2103,7 @@ async fn rules_that_do_not_fit_the_window_are_replaced_by_a_note() {
     let system = system_of(&seen);
     assert!(
         system.contains(
-            "The user's Warp Drive rules were left out: they do not fit this model's context window."
+            "The user's Drive rules were left out: they do not fit this model's context window."
         ),
         "{system}"
     );
@@ -2131,7 +2131,7 @@ async fn project_rule_files_that_do_not_fit_the_window_are_replaced_by_a_note() 
     // As with the Drive rules above: the tiny model's budget (about 5 280
     // characters) holds the prompt, the notes and this query, not the
     // project's 1 300 characters of rules besides.
-    let prompt = warp_local_server::agent::context::DEFAULT_PROMPT.chars().count();
+    let prompt = zischt_server::agent::context::DEFAULT_PROMPT.chars().count();
     let query = "q".repeat(5_280 - prompt - 500);
     let mut request = with_model(
         request_with(vec![user_query(&query)], vec![], ""),
@@ -2153,7 +2153,7 @@ async fn project_rule_files_that_do_not_fit_the_window_are_replaced_by_a_note() 
     let events = post_agent(&app, with_rules_enabled(request, true)).await;
     assert!(is_done(events.last().unwrap()), "{:?}", events.last());
     let system = system_of(&seen);
-    assert!(system.contains("The user's Warp Drive rules were left out"), "{system}");
+    assert!(system.contains("The user's Drive rules were left out"), "{system}");
     assert!(
         system.contains("The project's rules files were left out: they do not fit this model's context window."),
         "{system}"
@@ -2599,7 +2599,7 @@ fn root_and_subtask(subtask_tail: Vec<Message>) -> Vec<Task> {
 /// The chat is one a strict provider accepts: every assistant tool call is
 /// answered by exactly one tool message directly after it, and no tool
 /// message answers anything else.
-fn assert_valid_chat(messages: &[warp_local_server::provider::ChatMessage]) {
+fn assert_valid_chat(messages: &[zischt_server::provider::ChatMessage]) {
     let mut open: Vec<&str> = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         if message.role == Role::Tool {
@@ -3749,7 +3749,7 @@ async fn a_model_that_only_updates_todos_is_stopped() {
     assert_eq!(seen.lock().unwrap().len(), 8);
     let texts = text_messages(&events);
     let notice = texts.last().expect("a notice");
-    assert_eq!(notice.1, warp_local_server::agent::history::SERVER_NOTICE);
+    assert_eq!(notice.1, zischt_server::agent::history::SERVER_NOTICE);
     assert!(notice.0.contains("todo"), "{}", notice.0);
 }
 
@@ -4124,7 +4124,7 @@ async fn questions_and_answers_are_not_logged() {
 
 // ---- Task 8: usage and compaction ----
 
-use warp_local_server::agent::{budget, history as agent_history};
+use zischt_server::agent::{budget, history as agent_history};
 use warp_multi_agent_api::response_event::stream_finished::ConversationUsageMetadata;
 
 /// One provider and one model "small" that leaves 4 000 tokens (budget
@@ -4165,8 +4165,8 @@ context_window = {window}
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
-        hub: warp_local_server::drive::hub::Hub::new(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        hub: zischt_server::drive::hub::Hub::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     });
     (app, seen)
 }
@@ -4288,19 +4288,19 @@ async fn usage_from_the_provider_reaches_the_finished_event() {
     };
     assert_eq!(
         server_data_set(&events, &task_id).as_deref(),
-        Some("warp-local-server:tokens=1024")
+        Some("zischt-server:tokens=1024")
     );
 
     // The next request carries the total back; the new turn adds to it.
     let mut task = task_of(vec![history_user("T", "u1", "hi")]);
-    task.server_data = "warp-local-server:tokens=1024".to_owned();
+    task.server_data = "zischt-server:tokens=1024".to_owned();
     let events = post_agent(&app, request_with(vec![user_query("again")], vec![task], "C")).await;
     #[allow(deprecated)]
     let total = usage_of(&events).byok_token_usage["local/m"].total_tokens;
     assert_eq!(total, 2048);
     assert_eq!(
         server_data_set(&events, "T").as_deref(),
-        Some("warp-local-server:tokens=2048")
+        Some("zischt-server:tokens=2048")
     );
 }
 
@@ -4391,7 +4391,7 @@ async fn built_in_tool_specs_count_against_the_window() {
     assert!(is_done(events.last().unwrap()), "{:?}", events.last());
     let seen = seen.lock().unwrap();
     let chat = &seen[0];
-    assert_eq!(chat.tools.len(), warp_local_server::agent::tools::specs(&[]).len());
+    assert_eq!(chat.tools.len(), zischt_server::agent::tools::specs(&[]).len());
     let spec_tokens = u64::from(budget::spec_tokens(&chat.tools));
     assert!(spec_tokens > 2_500, "{spec_tokens}");
     // The oldest turn is left out, the others are kept.
@@ -4400,17 +4400,17 @@ async fn built_in_tool_specs_count_against_the_window() {
     assert!(text.contains("TURN-1-TOKEN") && text.contains("TURN-2-TOKEN") && text.contains("NEW-TOKEN"));
     // Without the specs the whole history would have fitted.
     let messages: u64 = chat.messages.iter().map(budget::estimate).sum();
-    let dropped = budget::estimate(&warp_local_server::provider::ChatMessage::text(
+    let dropped = budget::estimate(&zischt_server::provider::ChatMessage::text(
         Role::User,
         format!("TURN-0-TOKEN {}", "a".repeat(2_400)),
-    )) + budget::estimate(&warp_local_server::provider::ChatMessage::text(
+    )) + budget::estimate(&zischt_server::provider::ChatMessage::text(
         Role::Assistant,
         "b".repeat(1_200),
     ));
     assert!(messages + dropped <= 8_192 * 8 / 10, "{messages} + {dropped}");
     // Messages and specs leave the answer its margin: a fifth of what the
     // specs leave of the window.
-    let prompt = warp_local_server::agent::usage::estimate_prompt(chat);
+    let prompt = zischt_server::agent::usage::estimate_prompt(chat);
     assert_eq!(prompt, messages + spec_tokens);
     assert!(prompt + (8_192 - spec_tokens) / 5 <= 8_192, "{prompt}");
 }
@@ -4617,7 +4617,7 @@ async fn auto_compact_summarises_instead_of_dropping() {
     // Only the first turn was summarised: the kept part starts at the second.
     assert_eq!(
         summaries[0].server_message_data,
-        "warp-local-server:summary:keep_from=u2"
+        "zischt-server:summary:keep_from=u2"
     );
     assert!(usage_of(&events).summarized);
     // The summary comes after the query it keeps, before the answer.
@@ -4996,7 +4996,7 @@ async fn compact_on_a_window_too_small_writes_nothing() {
 
 #[tokio::test]
 async fn a_marker_only_summary_is_a_failed_summary() {
-    let marker = warp_local_server::agent::attachments::TRUNCATED;
+    let marker = zischt_server::agent::attachments::TRUNCATED;
     for text in [marker.to_owned(), format!("  \n{marker}\n "), "   ".to_owned()] {
         // `/compact`: reported, nothing written, the history stays.
         let (app, seen) = scripted(vec![
@@ -5262,7 +5262,7 @@ fn root_with_todos_and_summary(tail: Vec<Message>) -> Task {
             )),
         }),
     );
-    summary.server_message_data = warp_local_server::agent::history::SUMMARY_DATA.to_owned();
+    summary.server_message_data = zischt_server::agent::history::SUMMARY_DATA.to_owned();
     let mut messages = vec![
         history_user("R", "r0", "plan it"),
         in_task(

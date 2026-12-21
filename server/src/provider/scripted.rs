@@ -25,7 +25,7 @@ impl Provider for ScriptedProvider {
                 ProviderEvent::ToolCall(ToolCallRequest {
                     id: format!("call_{}", uuid::Uuid::new_v4().simple()),
                     name: "run_shell_command".to_owned(),
-                    arguments: r#"{"command":"echo warp-local-proof","is_read_only":true,"is_risky":false}"#
+                    arguments: r#"{"command":"echo zischt-proof","is_read_only":true,"is_risky":false}"#
                         .to_owned(),
                 }),
             ],

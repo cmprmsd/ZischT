@@ -1,12 +1,12 @@
 [Unit]
-Description=Companion server for the warp-local terminal
-Documentation=file:///usr/share/doc/warp-local-server/config.example.toml
+Description=Companion server for the ZischT terminal
+Documentation=file:///usr/share/doc/zischt-server/config.example.toml
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/warp-local-server
+ExecStart=/usr/bin/zischt-server
 # Provider keys, for example MELIOUS_API_KEY=... (the file is optional).
-EnvironmentFile=-%h/.config/warp-local-server/env
+EnvironmentFile=-%h/.config/zischt-server/env
 Restart=on-failure
 RestartSec=2
 # Exit status 2 is a configuration error: restarting cannot fix it.
@@ -15,12 +15,12 @@ NoNewPrivileges=yes
 # Shutdown takes at most about 5 s (websockets get their Close, then open
 # requests drain); stop it hard after 10.
 TimeoutStopSec=10
-# The only file the server writes is the Warp Drive database,
-# $STATE_DIRECTORY/drive.sqlite, here ~/.local/state/warp-local-server/.
+# The only file the server writes is the Drive database,
+# $STATE_DIRECTORY/drive.sqlite, here ~/.local/state/zischt-server/.
 # ProtectSystem=strict makes every other path read-only, the home directory
 # included; the state directory is exempt. The configuration under the home
 # directory must stay readable, so ProtectHome is deliberately not set.
-StateDirectory=warp-local-server
+StateDirectory=zischt-server
 StateDirectoryMode=0700
 ProtectSystem=strict
 PrivateTmp=yes

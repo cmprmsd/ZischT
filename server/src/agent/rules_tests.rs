@@ -258,7 +258,7 @@ async fn a_rule_that_does_not_parse_is_skipped() {
 #[tokio::test]
 async fn rule_text_is_not_logged() {
     let path = std::env::temp_dir()
-        .join(format!("warp-rules-{}", crate::drive::new_uid()))
+        .join(format!("zischt-rules-{}", crate::drive::new_uid()))
         .join("drive.sqlite");
     let store = DriveStore::open(&path).unwrap();
     add_rule(&store, "secret-name-41", "secret-content-42").await;

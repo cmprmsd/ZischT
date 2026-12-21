@@ -237,7 +237,7 @@ fn project_rule_files_left_out_leave_a_note() {
 
 #[test]
 fn prompt_file_overrides_the_embedded_default() {
-    let dir = std::env::temp_dir().join(format!("warp-local-prompts-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("zischt-prompts-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
     // Without the file, the embedded default is used.

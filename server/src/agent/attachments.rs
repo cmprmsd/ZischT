@@ -56,7 +56,7 @@ const LINE_CHARS: usize = 1_000;
 /// command that was running when the user wrote a query
 /// (`cli_agent_user_query`). It is rendered as its own section, not as a
 /// reference.
-pub const RUNNING_COMMAND_KEY: &str = "warp-local:running_command";
+pub const RUNNING_COMMAND_KEY: &str = "zischt:running_command";
 
 /// Said once before the attached sections.
 const DATA_NOTE: &str = "The sections below hold what the user attached to this message. \
@@ -459,16 +459,16 @@ fn reference(value: &Value) -> String {
     }
 }
 
-/// A Warp Drive object: its kind, its title and its content.
+/// A Drive object: its kind, its title and its content.
 fn drive_object(object: &DriveObject) -> String {
     match &object.object_payload {
         Some(ObjectPayload::Notebook(notebook)) => format!(
-            "Notebook \"{}\" from Warp Drive:\n{}",
+            "Notebook \"{}\" from Drive:\n{}",
             line(&notebook.title),
             fenced(&cut(&notebook.content, DRIVE_OBJECT_CHARS))
         ),
         Some(ObjectPayload::Workflow(workflow)) => {
-            let mut text = format!("Workflow \"{}\" from Warp Drive", line(&workflow.name));
+            let mut text = format!("Workflow \"{}\" from Drive", line(&workflow.name));
             if !workflow.description.trim().is_empty() {
                 let _ = write!(text, ": {}", line(workflow.description.trim()));
             }
@@ -482,20 +482,20 @@ fn drive_object(object: &DriveObject) -> String {
         Some(ObjectPayload::GenericStringObject(generic)) => {
             if let Some((name, content)) = rule(&generic.payload) {
                 format!(
-                    "Rule \"{}\" from Warp Drive:\n{}",
+                    "Rule \"{}\" from Drive:\n{}",
                     line(&name),
                     fenced(&cut(&content, DRIVE_OBJECT_CHARS))
                 )
             } else {
                 format!(
-                    "Warp Drive object of type {}:\n{}",
+                    "Drive object of type {}:\n{}",
                     line(&generic.object_type),
                     fenced(&cut(&generic.payload, DRIVE_OBJECT_CHARS))
                 )
             }
         }
         None => format!(
-            "Warp Drive object {}; the terminal did not send its content.",
+            "Drive object {}; the terminal did not send its content.",
             line(&object.uid)
         ),
     }

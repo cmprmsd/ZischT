@@ -136,13 +136,13 @@ pub const MCP_TOOL_TYPES: [ToolType; 2] = [ToolType::CallMcpTool, ToolType::Read
 /// A test checks that each protocol tool type is offered or listed here.
 pub const NOT_OFFERED: [(ToolType, &str); 21] = [
     (ToolType::SearchCodebase, "needs Warp's codebase indexing service"),
-    (ToolType::SuggestPlan, "a suggestion card Warp's own agent makes; not built"),
-    (ToolType::SuggestCreatePlan, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::SuggestPlan, "a suggestion card Warp's hosted agent makes; not built"),
+    (ToolType::SuggestCreatePlan, "a suggestion card Warp's hosted agent makes; not built"),
     (ToolType::FileGlob, "replaced by FileGlobV2 (find_files)"),
-    (ToolType::SuggestNewConversation, "a suggestion card Warp's own agent makes; not built"),
-    (ToolType::SuggestPrompt, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::SuggestNewConversation, "a suggestion card Warp's hosted agent makes; not built"),
+    (ToolType::SuggestPrompt, "a suggestion card Warp's hosted agent makes; not built"),
     (ToolType::OpenCodeReview, "opening the code review panel; not built"),
-    (ToolType::InitProject, "Warp's project setup flow; not built"),
+    (ToolType::InitProject, "upstream's project setup flow; not built"),
     (ToolType::Subagent, "sub-agents are not built; the server opens CLI sub-tasks itself"),
     (ToolType::UseComputer, "controls the desktop; left out"),
     (ToolType::InsertReviewComments, "code review comments; not built"),

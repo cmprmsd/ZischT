@@ -1,14 +1,14 @@
-# Companion server for the warp-local terminal: speaks the terminal's wire
+# Companion server for the ZischT terminal: speaks the terminal's wire
 # protocol and runs the agent on OpenAI-compatible providers.
 #
 # Build with scripts/make-server-package.sh, which copies server/ from the
 # repository next to this file first, as a tar archive (makepkg extracts it
 # to $srcdir/server).
 
-pkgname=warp-local-server
-pkgver=0.3.0
+pkgname=zischt-server
+pkgver=0.4.0
 pkgrel=1
-pkgdesc="Companion server for warp-local: runs the Warp agent on OpenAI-compatible providers"
+pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers"
 arch=('x86_64')
 url='https://github.com/warpdotdev/warp'
 # It links the terminal's multi-agent protocol crate (warp-proto-apis), whose
@@ -18,7 +18,7 @@ depends=('glibc' 'gcc-libs')
 makedepends=('rustup' 'git' 'cmake' 'pkgconf' 'protobuf')
 options=('!lto' '!debug')
 
-source=('server-src.tar' 'warp-local-server.service')
+source=('server-src.tar' 'zischt-server.service')
 sha256sums=('SKIP' 'SKIP')
 
 _cargo_env() {

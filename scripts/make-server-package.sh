@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build the warp-local-server Arch package. Run inside the container (or on an
+# Build the zischt-server Arch package. Run inside the container (or on an
 # Arch machine): archives server/ next to the PKGBUILD and runs makepkg. The
-# package lands in packaging/warp-local-server/.
+# package lands in packaging/zischt-server/.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-pkgdir="$root/packaging/warp-local-server"
+pkgdir="$root/packaging/zischt-server"
 
 # The sources only (no build output), plus the AGPL text for the package.
 stage="$(mktemp -d)"

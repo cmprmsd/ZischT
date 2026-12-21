@@ -16,7 +16,7 @@ pub fn graphql_answer(config: &Config, operation: &str) -> Option<Value> {
         "GetConversationUsage" => Some(user_output(json!({"conversationUsage": []}))),
         "GetRequestLimitInfo" => Some(request_limit_info()),
         "GetAvailableHarnesses" => Some(user_output(json!({"availableHarnesses": {"harnesses": [
-            {"harness": "OZ", "displayName": "Warp", "enabled": true, "availableModels": []}]}}))),
+            {"harness": "OZ", "displayName": "ZischT", "enabled": true, "availableModels": []}]}}))),
         "UserGithubInfo" => Some(json!({"data": {"userGithubInfo": {
             "__typename": "GithubConnectedOutput", "username": null,
             "installedRepos": [], "appInstallLink": ""}}})),

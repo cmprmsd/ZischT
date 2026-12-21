@@ -20,12 +20,12 @@ use tokio_tungstenite::tungstenite::handshake::client::{Request, Response};
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
-use warp_local_server::config::Config;
-use warp_local_server::drive::hub::Hub;
-use warp_local_server::drive::ws::message_json;
-use warp_local_server::drive::{Change, DriveStore, NewObject, ObjectKind, Timestamp};
-use warp_local_server::http::{router, AppState};
-use warp_local_server::provider::Providers;
+use zischt_server::config::Config;
+use zischt_server::drive::hub::Hub;
+use zischt_server::drive::ws::message_json;
+use zischt_server::drive::{Change, DriveStore, NewObject, ObjectKind, Timestamp};
+use zischt_server::http::{router, AppState};
+use zischt_server::provider::Providers;
 
 const TOKEN: &str = "ws-test-secret-token";
 const PROTOCOL: &str = "graphql-transport-ws";
@@ -83,7 +83,7 @@ fn app(token: Option<&str>) -> (axum::Router, Hub, DriveStore) {
         drive: drive.clone(),
         capture: None,
         hub: hub.clone(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     });
     (app, hub, drive)
 }
@@ -336,7 +336,7 @@ async fn no_connection_init_within_3_seconds_closes_with_4408() {
     assert!(waited >= Duration::from_millis(2_900) && waited <= Duration::from_millis(3_500), "{waited:?}");
 }
 
-async fn created_notebook(server: &Server) -> (warp_local_server::drive::StoredObject, Change) {
+async fn created_notebook(server: &Server) -> (zischt_server::drive::StoredObject, Change) {
     let mut new = NewObject::new(ObjectKind::Notebook, "# Runbook\n\nsecret notebook text\n");
     new.title = Some("Runbook".to_owned());
     let mutation = server.drive.insert(new).await.unwrap();

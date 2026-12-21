@@ -26,20 +26,20 @@ use crate::provider::{ChatMessage, Role, ToolCallRequest};
 /// `server_message_data` of a text message written by the server rather than
 /// the model, such as a provider-failure notice. The terminal keeps the field
 /// with the message, so such messages are recognised in later requests.
-pub const SERVER_NOTICE: &str = "warp-local-server:notice";
+pub const SERVER_NOTICE: &str = "zischt-server:notice";
 
 /// `server_message_data` of a summary the server wrote. A summary made to
 /// fit the window (auto-compaction) summarises only the messages before
 /// the user turn it was made in, whose first message id follows
 /// [`SUMMARY_KEEP_FROM`]; a summary the user asked for (`/compact`)
 /// summarises everything before it.
-pub const SUMMARY_DATA: &str = "warp-local-server:summary";
+pub const SUMMARY_DATA: &str = "zischt-server:summary";
 /// Separates [`SUMMARY_DATA`] from the id of the first message kept.
 pub const SUMMARY_KEEP_FROM: &str = ":keep_from=";
 
 /// Prefix of the `server_message_data` of an `update_todos` message the
 /// server wrote for the model's `update_todos` call; the call id follows.
-pub const TODO_CALL: &str = "warp-local-server:update_todos:";
+pub const TODO_CALL: &str = "zischt-server:update_todos:";
 
 /// Where new ids come from.
 pub trait IdSource {

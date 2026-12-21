@@ -7,7 +7,7 @@ fn note(data: &str) -> NewObject {
 }
 
 fn temp_db(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("warp-drive-{name}-{}", new_uid()));
+    let dir = std::env::temp_dir().join(format!("zischt-drive-{name}-{}", new_uid()));
     dir.join("drive.sqlite")
 }
 

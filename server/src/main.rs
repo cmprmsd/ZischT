@@ -8,16 +8,16 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
-use warp_local_server::config::Config;
-use warp_local_server::drive::hub::Hub;
-use warp_local_server::drive::DriveStore;
-use warp_local_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
-use warp_local_server::provider::Providers;
+use zischt_server::config::Config;
+use zischt_server::drive::hub::Hub;
+use zischt_server::drive::DriveStore;
+use zischt_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
+use zischt_server::provider::Providers;
 
 #[derive(Parser)]
-#[command(version, about = "Companion server for a patched Warp terminal")]
+#[command(version, about = "Companion server for the ZischT terminal")]
 struct Args {
-    /// Path to the config file (default: $XDG_CONFIG_HOME/warp-local-server/config.toml).
+    /// Path to the config file (default: $XDG_CONFIG_HOME/zischt-server/config.toml).
     #[arg(long)]
     config: Option<PathBuf>,
     /// Validate the config, print a summary and exit.
@@ -33,7 +33,7 @@ fn default_config_path() -> PathBuf {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from(".config"));
-    base.join("warp-local-server").join("config.toml")
+    base.join("zischt-server").join("config.toml")
 }
 
 #[tokio::main]
@@ -58,7 +58,7 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let filter = tracing_subscriber::EnvFilter::try_from_env("WARP_LOCAL_SERVER_LOG")
+    let filter = tracing_subscriber::EnvFilter::try_from_env("ZISCHT_SERVER_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     // Colour codes only for a terminal; the journal would store them as text.
     tracing_subscriber::fmt()
@@ -112,7 +112,7 @@ async fn main() -> ExitCode {
         drive,
         capture,
         hub: hub.clone(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     });
     match listener.local_addr() {
         Ok(addr) => tracing::info!("listening on {addr}"),

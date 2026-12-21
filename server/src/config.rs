@@ -101,8 +101,8 @@ pub struct DriveConfig {
 
 impl DriveConfig {
     /// The configured path; else `$STATE_DIRECTORY/drive.sqlite`, then
-    /// `$XDG_STATE_HOME/warp-local-server/drive.sqlite`, then
-    /// `~/.local/state/warp-local-server/drive.sqlite`.
+    /// `$XDG_STATE_HOME/zischt-server/drive.sqlite`, then
+    /// `~/.local/state/zischt-server/drive.sqlite`.
     pub fn resolved_database(&self) -> PathBuf {
         self.resolved_database_with(|name| std::env::var_os(name))
     }
@@ -120,7 +120,7 @@ impl DriveConfig {
         let base = set("XDG_STATE_HOME")
             .or_else(|| set("HOME").map(|home| home.join(".local").join("state")))
             .unwrap_or_else(|| PathBuf::from(".local/state"));
-        base.join("warp-local-server").join("drive.sqlite")
+        base.join("zischt-server").join("drive.sqlite")
     }
 }
 

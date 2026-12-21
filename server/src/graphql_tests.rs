@@ -59,7 +59,7 @@ fn available_harnesses_mirror_the_default() {
     assert_eq!(
         answer("GetAvailableHarnesses"),
         json!({"data":{"user":{"__typename":"UserOutput","user":{"availableHarnesses":{"harnesses":[
-            {"harness":"OZ","displayName":"Warp","enabled":true,"availableModels":[]}]}}}}})
+            {"harness":"OZ","displayName":"ZischT","enabled":true,"availableModels":[]}]}}}}})
     );
 }
 

@@ -10,10 +10,10 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
-use warp_local_server::config::Config;
-use warp_local_server::drive::{is_valid_uid, new_uid, DriveStore, ObjectKind, Timestamp};
-use warp_local_server::http::{router, AppState, Capture};
-use warp_local_server::provider::Providers;
+use zischt_server::config::Config;
+use zischt_server::drive::{is_valid_uid, new_uid, DriveStore, ObjectKind, Timestamp};
+use zischt_server::http::{router, AppState, Capture};
+use zischt_server::provider::Providers;
 
 const OWNER: &str = "test_user_uid";
 
@@ -37,8 +37,8 @@ fn app_on(token: Option<&str>, capture: Option<Capture>, drive: DriveStore) -> (
         providers: Arc::new(providers),
         drive: drive.clone(),
         capture,
-        hub: warp_local_server::drive::hub::Hub::new(),
-        helper_slots: warp_local_server::helpers::Slots::new(),
+        hub: zischt_server::drive::hub::Hub::new(),
+        helper_slots: zischt_server::helpers::Slots::new(),
     });
     (app, drive)
 }
@@ -1313,7 +1313,7 @@ async fn content_is_never_logged() {
 
 #[tokio::test]
 async fn capture_writes_op_variables_and_answer_but_no_headers() {
-    let dir = std::env::temp_dir().join(format!("warp-local-capture-{}", new_uid()));
+    let dir = std::env::temp_dir().join(format!("zischt-capture-{}", new_uid()));
     let capture = Capture::open(&dir).unwrap();
     let token = "capture-test-secret-token";
     let (app, _) = app_with(Some(token), Some(capture));
@@ -1389,7 +1389,7 @@ async fn upgrade_attempt_logs_header_names_but_no_token() {
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("warp-drive-{name}-{}", new_uid()))
+    std::env::temp_dir().join(format!("zischt-drive-{name}-{}", new_uid()))
 }
 
 #[tokio::test]
@@ -1430,11 +1430,11 @@ fn run_server(dir: &std::path::Path, listen: &str, database: &std::path::Path) -
         ),
     )
     .unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_warp-local-server"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_zischt-server"))
         .arg("--config")
         .arg(&config)
-        .env_remove("WARP_LOCAL_SERVER_CAPTURE_DIR")
-        .env("WARP_LOCAL_SERVER_LOG", "info")
+        .env_remove("ZISCHT_SERVER_CAPTURE_DIR")
+        .env("ZISCHT_SERVER_LOG", "info")
         .output()
         .unwrap();
     (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
@@ -1445,7 +1445,7 @@ async fn a_second_server_that_cannot_bind_leaves_the_database_alone() {
     let dir = temp_dir("second");
     let database = dir.join("drive.sqlite");
     let store = DriveStore::open(&database).unwrap();
-    let object = store.insert(warp_local_server::drive::NewObject::new(ObjectKind::Notebook, "x")).await.unwrap().result;
+    let object = store.insert(zischt_server::drive::NewObject::new(ObjectKind::Notebook, "x")).await.unwrap().result;
     store.hold(&object.uid).await.unwrap();
     // The running instance has the port and the notebook held.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

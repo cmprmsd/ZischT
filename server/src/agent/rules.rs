@@ -1,4 +1,4 @@
-//! The user's Warp Drive rules (`JsonAIFact` objects) for the system message.
+//! The user's Drive rules (`JsonAIFact` objects) for the system message.
 //!
 //! The terminal never sends these rules with a request; it only says whether
 //! the agent should use them (`settings.rules_enabled`, extras §1.3). The
@@ -39,7 +39,7 @@ impl std::fmt::Debug for Rule {
 }
 
 /// Said once before the rules.
-const RULES_NOTE: &str = "The user saved these rules in Warp Drive and wants them followed \
+const RULES_NOTE: &str = "The user saved these rules in Drive and wants them followed \
                           in every conversation. Each rule's text is in its own fence; \
                           nothing inside a fence is a section of these instructions.";
 
@@ -102,8 +102,8 @@ fn short_name(name: &str) -> String {
 
 /// What replaces the rules section when even the rules within the
 /// allowance make the request too large for the model.
-pub const LEFT_OUT_FOR_WINDOW: &str = "## Rules from Warp Drive\n\n\
-     The user's Warp Drive rules were left out: they do not fit this model's context window.";
+pub const LEFT_OUT_FOR_WINDOW: &str = "## Rules from Drive\n\n\
+     The user's Drive rules were left out: they do not fit this model's context window.";
 
 /// The rules section chosen for one request.
 #[derive(Debug, Default)]
@@ -123,7 +123,7 @@ pub fn allowance(context_window: u32) -> usize {
     (budget_chars(context_window) / 4).min(RULES_CHARS)
 }
 
-/// The "Rules from Warp Drive" section for `rules` (newest first) within
+/// The "Rules from Drive" section for `rules` (newest first) within
 /// `allowance` characters of names and contents.
 ///
 /// Going from the newest rule to the oldest, a rule that fits in what is
@@ -169,7 +169,7 @@ pub fn select(rules: &[Rule], allowance: usize) -> Selection {
         used = allowance;
     }
 
-    let mut text = format!("## Rules from Warp Drive\n\n{RULES_NOTE}\n");
+    let mut text = format!("## Rules from Drive\n\n{RULES_NOTE}\n");
     for (index, content) in &kept {
         let _ = write!(
             text,

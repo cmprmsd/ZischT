@@ -444,7 +444,7 @@ fn a_drive_object_without_a_payload_says_its_content_is_missing() {
         }),
     );
     let text = render_user_query(&query, None, false).text;
-    assert!(text.contains("Warp Drive object W9"), "{text}");
+    assert!(text.contains("\n\nDrive object W9;"), "{text}");
     assert!(text.contains("did not send its content"), "{text}");
 }
 

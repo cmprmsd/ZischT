@@ -14,11 +14,11 @@ use futures::StreamExt;
 use prost::Message as _;
 use serde_json::{json, Value};
 use tower::ServiceExt;
-use warp_local_server::config::Config;
-use warp_local_server::drive::DriveStore;
-use warp_local_server::helpers::Slots;
-use warp_local_server::http::{router, AppState};
-use warp_local_server::provider::{
+use zischt_server::config::Config;
+use zischt_server::drive::DriveStore;
+use zischt_server::helpers::Slots;
+use zischt_server::http::{router, AppState};
+use zischt_server::provider::{
     ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
 };
 use warp_multi_agent_api::client_action::Action;
@@ -120,7 +120,7 @@ fn app_with(provider: Arc<dyn Provider>, helpers: &str, token: Option<&str>) -> 
         providers: Arc::new(providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
-        hub: warp_local_server::drive::hub::Hub::new(),
+        hub: zischt_server::drive::hub::Hub::new(),
         helper_slots: Slots::new(),
     })
 }
@@ -1000,7 +1000,7 @@ async fn empty_and_terminal_startup_blocks_are_not_sent() {
 
 #[tokio::test(start_paused = true)]
 async fn no_title_call_when_the_first_turn_has_no_answer_text() {
-    use warp_local_server::provider::ToolCallRequest;
+    use zischt_server::provider::ToolCallRequest;
     struct ToolCallThenHang(Seen);
     #[async_trait::async_trait]
     impl Provider for ToolCallThenHang {
