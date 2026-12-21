@@ -327,7 +327,18 @@ No local backend has been run against this server; the points above come from th
 
 ### Verified with real models
 
-On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the helpers at their defaults. The runs used the server and terminal as they were at commit `36f5aae`: patch 0012 before its later amendments, and the server before the changes of commit `c3b9c07` (Task 11a); nothing since has been run against a real model. Of the two final rounds, the first ran a server with one extra uncommitted debug log line; only the second ran exactly the committed code. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
+**Latest run, 2026-12-21, commit `6ea9b30`** (server 0.3.0, terminal with patches 0001-0012 as in release 6, both as built in the build container; helpers at their defaults): one invocation of `scripts/e2e-real.sh melious glm-5.3 shell edit multi ask`, after the budget and tool-description accounting of the final review. Each cell is verdict / requests to the model / wall time:
+
+| Scenario | glm-5.3 |
+| --- | --- |
+| shell | pass 2/12 s |
+| edit | pass 3/12 s |
+| multi | pass 4/12 s |
+| ask | pass 4/27 s (asked by card; the card's first option, `report-old.txt`, and only it was deleted) |
+
+No repair round, `read_terminal_files=0`, key found 0 times, the terminal's environment clean, the server's only off-machine connection the provider's address, the terminal's network check passed in all four. Melious accepted the request for token usage; the first request of each scenario counted 3 634 to 3 677 tokens (128 000-token window). The other scenarios and models have not been run against this code.
+
+**Earlier runs, commit `36f5aae`.** On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the helpers at their defaults. The runs used the server and terminal as they were at commit `36f5aae`: patch 0012 before its later amendments, and the server before the changes of commit `c3b9c07` (Task 11a) and of the final review. Of the two final rounds, the first ran a server with one extra uncommitted debug log line; only the second ran exactly the committed code. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
 
 | Scenario | glm-5.3 | deepseek-v4.1-flash | glm-5.3-flash (once) |
 | --- | --- | --- | --- |
@@ -349,7 +360,7 @@ On 2026-12-20 the agent was run against three models at Melious (`https://api.me
 
 Every scenario passed on glm-5.3 and deepseek-v4.1-flash twice in a row. glm-5.3-flash's `vague` run failed the terminal's network check (1 hostname, 0 connections): after the user's answer (the driver picked the card's first option, "cargo proof") the model ran `cargo proof` and then, unasked, `rustup toolchain list; rustup default stable`, a command that changes the system and needs the network; it looked up `static.rust-lang.org`, the check's DNS refused it, and no off-machine address was contacted. It shows what approving everything lets a model try.
 
-In these runs more than the prepared files reached the provider: the model's working directory was also the terminal's home, and in `vague` deepseek-v4.1-flash and glm-5.3-flash read the terminal's own `settings.toml` and `user_preferences.json` (deepseek-v4.1-flash also its shell history and log), and glm-5.3 listed its configuration directories: all test content inside the isolated container, with no key found anywhere. The harness now starts the model's shell in a directory that holds only the prepared files, with the terminal's home elsewhere; no paid run has been made since that change. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
+In these runs more than the prepared files reached the provider: the model's working directory was also the terminal's home, and in `vague` deepseek-v4.1-flash and glm-5.3-flash read the terminal's own `settings.toml` and `user_preferences.json` (deepseek-v4.1-flash also its shell history and log), and glm-5.3 listed its configuration directories: all test content inside the isolated container, with no key found anywhere. The harness now starts the model's shell in a directory that holds only the prepared files, with the terminal's home elsewhere; the run of 2026-12-21 above is the first since that change. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
 
 ## Limits
 
