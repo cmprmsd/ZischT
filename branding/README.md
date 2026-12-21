@@ -86,11 +86,18 @@ python3 branding/patch_font_glyph.py OUT IN/Roboto-Regular.ttf IN/Roboto-Medium.
 ```
 
 and copy `OUT/*.ttf` over `upstream/app/assets/bundled/fonts/roboto/` (patch
-0015, "Use the ZischT glyph in the UI font"). A second run gives the same
-files except for the `head` table's modification time, which fontTools sets
-when it saves.
+0015, "Use the ZischT glyph in the UI font"). The script keeps the
+`head` table's modification time, so a second run gives the same bytes.
 
-The fonts are Roboto under the SIL Open Font License 1.1 (`LICENSE.txt` next
-to them in the checkout). The licence permits modified versions; the patched
-files remain under OFL-1.1 with their copyright notice. Roboto declares no
-Reserved Font Name, so the files keep their names.
+The fonts are Roboto. Upstream distributes them with the SIL Open Font
+License 1.1 (`LICENSE.txt` next to them in the checkout); the name tables of
+the five Roboto 2.137 files name the Apache License 2.0 ("Copyright 2011
+Google Inc.", "Roboto is a trademark of Google"), and RobotoFlex-Semibold
+names the OFL 1.1. Both licences permit modified versions. The patched files
+are passed on on the same terms upstream passes them on, with every notice
+in them and the `LICENSE.txt` beside them unchanged; `NOTICE` in the
+repository root records the modification. No Reserved Font Name is declared,
+so the files keep their names.
+
+The logo files here are original work for ZischT, licensed under
+AGPL-3.0-only like the rest of the repository (`LICENSE`).

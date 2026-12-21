@@ -96,6 +96,21 @@ reason = "telemetry for Warp the company (disabled in this build)"
 pattern = '''\bWarp(?:'s|’s) (?:[A-Za-z]+ (?:and [A-Za-z]+ )?)?plans?\b|\byour Warp plan\b|\bWarp (?:Build|Business|Pro|Turbo|Lightspeed)\b|\bWarp credits?\b|\bWarp API [Kk]eys?\b|\bWarp dev\b|\bWarp-hosted\b|\bWarp(?:'s|’s) hosted\b|\bWarp-managed\b|\bWarp identity\b|\bWarp workload identity\b|\bWarp package repository\b'''
 reason = "Warp's commercial cloud: plans, credits, API keys, hosted services and identities (not offered by this build)"
 
+[[protect]]
+pattern = '''(?x)
+    \bWarp(?:'s|’s)\ environment\ setup\ command\b
+  | \bLog\ (?:in\ to|out\ of)\ Warp\b | \b[Ss]ign(?:ed)?\ in\ to\ Warp\b | \bSign\ up\ for\ Warp\b
+  | \bauthenticate\ with\ Warp\b | \bWarp\ accounts?\b | \bWarp\ users?\b | \bWarp\ admin\b
+  | \bWarp\ models?\b | \bWarp(?:'s|’s)\ built-in\ (?:MAA|agent)\ infrastructure\b
+  | \bWarp(?:'s|’s)\ referral\ program\b | \bexclusive\ Warp\ (?:goodies|theme)\b
+  | \bWarp\ Referral\b | \b[Rr]efer(?:red|ring\ someone)\ to\ Warp\b
+  | \bWarp\ will\ (?:automatically\ purchase|prevent\ use\ of\ premium\ models)\b
+  | \bcloud\ handoff\ will\ also\ use\ Warp\b | \b[Ss]hared\ (?:by|from)\ Warp\b
+  | \bWarp-assisted\b | \bWarp\ [Ee]nvironments\b | \bdirectly\ in\ Warp\b
+  | \bthe\ Warp\ upgrade\ page\b | \bWarp\ on\ Web\b | \bWarp\ [Dd]esktop\b
+'''
+reason = "Warp the company's cloud: accounts, users, sign-in, hosted models and infrastructure, referrals, billing, shared objects, cloud environments, the upgrade page, Warp on Web (none of it offered by this build; the text stays true by naming Warp)"
+
 # ---------------------------------------------------------------------------
 # Phrase replacements, in order. Each runs over the text left by the ones
 # before it; text a rule produced is not matched again. Every pattern starts
@@ -111,6 +126,12 @@ replace = 'AI'
 [[phrase]]
 pattern = '''(?<![\w./\\#@$-])Warp(?:'s|’s) [Aa]gent\b'''
 replace = 'the agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Warp Agent harness\b'''
+replace = 'built-in agent harness'
+[[phrase]]
+pattern = '''(?<!^Fix )\b([Uu]ses?|with|for) Warp Agent(?=[.,;:)]|$| or | and )'''
+replace = '\1 the built-in agent'
 [[phrase]]
 pattern = '''(?<![\w./\\#@$-])Warp Agent\b'''
 replace = 'Agent'
@@ -197,8 +218,22 @@ replace = 'in ZischT'
 pattern = '''(?<![\w./\\#@$-])Oz(?:'s|’s)'''
 replace = "the agent's"
 [[phrase]]
-pattern = '''(?<![\w./\\#@$-])Oz\b'''
+pattern = '''(?<![\w./\\#@$-])Oz harness\b'''
+replace = 'built-in agent harness'
+# Oz alone: "Agent" at the start of a sentence or before a capitalised word
+# (title case), "agent" before a lower-case word, "the agent" elsewhere.
+[[phrase]]
+pattern = '''(?:^|(?<=[.!?:]\s)|(?<=\x01)|(?<=^")|(?<=^\s))Oz\b'''
 replace = 'Agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz(?= [A-Z])'''
+replace = 'Agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz(?= [a-z])'''
+replace = 'agent'
+[[phrase]]
+pattern = '''(?<![\w./\\#@$-])Oz\b'''
+replace = 'the agent'
 # The product
 [[phrase]]
 pattern = '''(?<![\w./\\#@$-])Warp anything\b'''
@@ -241,6 +276,12 @@ name = "Warp announcement (files)"
 file = ["app/src/workspace/view/launch_modal/oz_launch.rs", "app/src/workspace/view/build_plan_migration_modal.rs", "app/src/workspace/view/free_ai_removal_modal.rs"]
 action = "keep"
 reason = "Warp's product announcement: statements about Warp the company and its cloud platform"
+
+[[context]]
+name = "Warp on Web dialog"
+file = "app/src/wasm_nux_dialog.rs"
+action = "keep"
+reason = "dialog of Warp on Web (the browser build) about Warp's desktop app (item 6)"
 
 [[context]]
 name = "test"
@@ -400,12 +441,6 @@ call = '^skill description$'
 action = "rewrite"
 reason = "skill description (slash menu)"
 
-[[context]]
-name = "prose (reviewed)"
-text = '\s'
-action = "rewrite"
-reason = "a phrase in another context; every one read in the review"
-
 # ---------------------------------------------------------------------------
 # Per-string rules: file + the literal's exact source text. `action` keeps or
 # rewrites it by the phrase rules; `new` replaces it outright. A literal that
@@ -542,8 +577,8 @@ reason = "link text"
 [[string]]
 file = "app/src/ai/agent_management/cloud_setup_guide_view.rs"
 old = 'Start Oz cloud agents directly in Warp from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the Oz SDK or CLI.'
-new = 'Start cloud agents directly in ZischT from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the SDK or CLI.'
-reason = "'the Agent SDK' is not a thing"
+new = 'Start cloud agents directly in Warp from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the SDK or CLI.'
+reason = "Warp's cloud agents; 'the Agent SDK' is not a thing"
 [[string]]
 file = "app/src/ai/agent_sdk/driver/environment.rs"
 old = 'could not resolve the running Warp/Oz executable'
@@ -693,6 +728,79 @@ old = 'Migrates the supported subset of an existing Warp GUI setup into Warp Age
 action = "keep"
 reason = "migration between Warp's own products (true)"
 
+# Task 4 review fixes (items 6-13): per-string decisions
+[[string]]
+file = "crates/warp_cli/src/federate.rs"
+old = " Federated authentication between Oz and cloud providers."
+new = " Federated authentication between Warp's cloud agents and cloud providers."
+reason = "Oz here is Warp's cloud agent platform (item 7)"
+
+[[string]]
+file = "crates/warp_cli/src/federate.rs"
+old = " Oz supports OIDC federation to allow agents to securely authenticate to other systems"
+new = " Warp's cloud agent platform supports OIDC federation to allow agents to securely authenticate to other systems"
+reason = "Oz here is Warp's cloud agent platform (item 7)"
+
+[[string]]
+file = "app/src/ai/blocklist/orchestration_event_streamer/restored_children.rs"
+old = "transcript harness is not Oz"
+new = "transcript harness is not the built-in agent harness"
+reason = "Oz here is the built-in harness (item 7)"
+
+[[string]]
+file = "crates/warp_cli/src/lib.rs"
+old = " Support commands for agent harnesses to integrate with Oz."
+new = " Support commands for third-party agent harnesses."
+reason = "clap help (item 10)"
+
+[[string]]
+file = "app/src/terminal/warpify/success_block.rs"
+old = "Session Warpified"
+new = "Shell integration enabled"
+reason = "header after shell integration succeeded (item 8)"
+
+[[string]]
+file = "app/src/terminal/view/ssh_remote_server_failed_banner.rs"
+old = "While advanced features like file browsing and code review are currently \\\n    disabled, the rest of your Warpified experience is fully available."
+new = "While advanced features like file browsing and code review are currently \\\n    disabled, shell integration is otherwise fully available."
+reason = "wording for Warpify (item 8)"
+
+[[string]]
+file = "app/src/settings_view/features_page.rs"
+old = "Warp completions"
+new = "Built-in completions"
+reason = "settings row; the palette entry says \"Built-in completions\" too (item 9)"
+
+[[string]]
+file = "app/src/settings/app_icon.rs"
+old = "Warp 1"
+new = "Classic blue"
+reason = "label of Warp's old app icon (macOS only; item 11)"
+
+[[string]]
+file = "app/src/settings_view/appearance_page.rs"
+old = "Warp 1"
+new = "Classic blue"
+reason = "label of Warp's old app icon (macOS only; item 11)"
+
+[[string]]
+file = "app/src/ai/agent_sdk/driver/harness/acp/mod.rs"
+old = "Warp"
+new = "ZischT"
+reason = "ACP client_info.title: the name the agent harness shows for this client (client_info.name \"warp\" is an identifier and stays; item 12)"
+
+[[string]]
+file = "crates/warp_logging/src/native.rs"
+old = "No warp logs were found for {logfile_name}"
+new = "No ZischT logs were found for {logfile_name}"
+reason = "error shown when no log file exists (item 13)"
+
+[[string]]
+file = "app/src/terminal/view/ambient_agent/auth_secret_ftux_view.rs"
+old = "Learn more about authentication for {harness_name} in Warp."
+action = "keep"
+reason = "links to Warp's documentation of its cloud harness authentication (item 6)"
+
 # About page: the origin statement (Step 2 of the plan)
 [[string]]
 file = "app/src/settings_view/about_page.rs"
@@ -741,7 +849,7 @@ reason = "clap long_about (last line of the paragraph)"
 
 # ---------------------------------------------------------------------------
 # Code snippets: only where a label comes from a Debug name and no literal
-# exists to rewrite. `old` must occur exactly once; a file already holding
+# exists to rewrite, or a test lists what was renamed. `old` must occur exactly once; a file already holding
 # `new` is left alone.
 [[code]]
 file = "app/src/settings_view/mod.rs"
@@ -751,6 +859,19 @@ new = '''            SettingsSection::Warpify => write!(f, "Shell integration"),
             SettingsSection::AgentProfiles => write!(f, "Profiles"),
 '''
 reason = "sidebar label of the Warpify page came from its Debug name"
+
+[[code]]
+file = "app/src/settings_view/mod_tests.rs"
+old = '''    &[SettingsSection::WarpCloudAgentAPIKeys];
+'''
+new = '''    &[
+        SettingsSection::WarpCloudAgentAPIKeys,
+        SettingsSection::WarpDrive,
+        SettingsSection::WarpAgent,
+        SettingsSection::Warpify,
+    ];
+'''
+reason = "test: these sections' labels now differ from their stored slugs (the test's own comment asks to list them here)"
 
 # Tests that assert a rewritten string: their literal follows
 [[string]]
@@ -859,3 +980,580 @@ file = "app/src/settings_view/warpify_page.rs"
 old = 'warpify ssh'
 new = 'shell integration warpify ssh'
 reason = "settings search terms"
+
+# Prose in contexts the context rules do not recognise as interface text.
+# Each literal was read in the Task 4 review; listed one by one (they were
+# a catch-all "any literal with a space" context before), so a new literal
+# in such a context lands in unrewritten.txt instead of being rewritten
+# unseen.
+[[string]]
+file = "app/src/ai/agent_sdk/ambient.rs"
+old = "Oz: {oz_root_url}/runs/{}"
+new = "Web app: {oz_root_url}/runs/{}"
+reason = "Oz here is Warp's web app (item 7)"
+[[string]]
+file = "app/src/ai/blocklist/hooks/turn.rs"
+old = "this turn already had {} follow-ups, the most Warp allows ({HOOK_FOLLOW_UP_CAP})"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai/blocklist/view_util.rs"
+old = "Internal Warp error."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai/blocklist/view_util.rs"
+old = "{ERROR_APOLOGY_TEXT}\\n\\nGemini Enterprise credentials expired or invalid.\\n\\n\\\n                     Warp couldn't authenticate with Google Cloud. Refresh your Gemini Enterprise credentials, then retry the request."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai/document/ai_document_model.rs"
+old = "Plan document {ai_document_id} is not backed by a saved Warp Drive notebook."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai_assistant/mod.rs"
+old = "Warp AI"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai_assistant/panel.rs"
+old = "## Warp AI Transcript ({})\\n\\n"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/ai_assistant/panel.rs"
+old = "Warp AI: {}\\n\\n"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/app_menus.rs"
+old = "Hide Warpified SSH Blocks"
+new = "Hide SSH blocks with shell integration"
+reason = "menu entry (item 8)"
+[[string]]
+file = "app/src/app_menus.rs"
+old = "Show Warpified SSH Blocks"
+new = "Show SSH blocks with shell integration"
+reason = "menu entry (item 8)"
+[[string]]
+file = "app/src/auth/mod.rs"
+old = "You have {num_unsaved_objects} unsynced Warp Drive {plural}. \\\n            Logging out will cause you to lose the {plural}."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/local_control/handlers/metadata.rs"
+old = "Warp Drive is disabled"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/pane_group/pane/local_harness_launch.rs"
+old = "You are a local Claude Code child agent launched by a lead agent in Warp.\n\nCoordinate with the lead agent through the Oz CLI messaging environment:\n- Your run id is in OZ_RUN_ID.\n- The lead agent id is in OZ_PARENT_RUN_ID.\n- The Oz CLI command is in OZ_CLI.\n\nIf OZ_CLI, OZ_RUN_ID, or OZ_PARENT_RUN_ID is missing, report that blocker in your final response.\nDo not use Claude Code Agent or SendMessage tools to contact the lead agent; use the Oz CLI commands below.\nDo not ask to inspect help before messaging. The command shapes below are complete.\n\nSend a message to the lead agent at start, when blocked, and when complete:\n\"$OZ_CLI\" run message send --sender-run-id \"$OZ_RUN_ID\" --to \"$OZ_PARENT_RUN_ID\" --subject \"<subject>\" --body \"<body>\"\nAll four send arguments are required: --sender-run-id \"$OZ_RUN_ID\", --to \"$OZ_PARENT_RUN_ID\", --subject, and --body.\nDo not pass \"$OZ_PARENT_RUN_ID\" as a positional argument to send.\n\nAfter sending a message, and before ending or standing by, check recent inbox messages:\n\"$OZ_CLI\" run message list \"$OZ_RUN_ID\" --limit 25\n\nThe plugin may already have read incoming messages while staging them, so do not rely on --unread.\nIf recent messages from \"$OZ_PARENT_RUN_ID\" are present and you have not handled them, read them and use the latest lead-agent mailbox message as task context:\n\"$OZ_CLI\" run message read \"$MESSAGE_ID\"\n\nIf a surfaced message requires acknowledgement, mark it delivered:\n\"$OZ_CLI\" run message mark-delivered \"$MESSAGE_ID\"\n"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/quit_warning/mod.rs"
+old = "Quit Warp?"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/resource_center/section_views/feature_section.rs"
+old = "Maximize Warp"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings/schema_generation.rs"
+old = "JSON Schema for Warp settings ({} channel, {entry_count} settings)"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings/schema_generation.rs"
+old = "Warp Settings"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/billing_and_usage_page_v2.rs"
+old = "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, Warp will automatically purchase add-on credits and add them to your team's shared pool."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/billing_and_usage_page_v2.rs"
+old = "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, Warp will automatically purchase {amount} for {price} and add them to your team's shared pool."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/billing_and_usage_page_v2.rs"
+old = "Your admin has enabled auto-reload. When your team's purchased usage runs low, Warp will automatically purchase more and add it to your team's shared pool."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/billing_and_usage_page_v2.rs"
+old = "Your admin has enabled auto-reload. When your team's purchased usage runs low, Warp will automatically purchase {amount} for {price} and add it to your team's shared pool."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/main_page.rs"
+old = "Earn rewards by sharing Warp with friends & colleagues"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/privacy_page.rs"
+old = "When this setting is enabled, Warp will scan blocks, the contents of \\\n        Warp Drive objects, and Oz prompts for potential sensitive \\\n        information and prevent saving or sending this data to any \\\n        servers. You can customize this list via regexes."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/referrals_page.rs"
+old = "Get exclusive Warp goodies when you refer someone*"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/scripting_page.rs"
+old = "Failed to install Warp Control command: {error}"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/scripting_page.rs"
+old = "Successfully installed the Warp Control CLI! You can now run '{command_name}' from the command line."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/warp_agent_page.rs"
+old = "ChatGPT subscription not connected. Warp needs your permission in the browser \\\n                 to use your plan."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/warp_agent_page.rs"
+old = "Couldn't connect your ChatGPT subscription. That ChatGPT account is already \\\n                 connected to a different Warp account, or this Warp account already has a \\\n                 ChatGPT account connected. Disconnect it first, then try again."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/settings_view/warp_agent_page.rs"
+old = "Couldn't connect your ChatGPT subscription. Your browser is signed in to a \\\n                 different Warp account than this one. Sign in to this account in the browser, \\\n                 then try again."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "This pane is out of date. Reopen the Oz session link in a new pane and try submitting again."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Build a REST API for my mobile app using FastAPI"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Build a data pipeline to process CSV files and load them into BigQuery"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Create a GitHub Actions workflow to automatically deploy on merge"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Create a backup script for my PostgreSQL database and schedule it"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Create unit tests for my authentication service"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Deploy my React app to Vercel and set up environment variables"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Find and fix the memory leak in my Node.js application"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me debug why my Python tests are failing in CI"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me implement OAuth2 authentication in my Express.js app"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me migrate my data from MySQL to PostgreSQL"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me optimize my SQL queries that are running slowly"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me refactor this legacy code to use modern design patterns"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Help me troubleshoot why my Kubernetes pods keep crashing"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Optimize my Docker images to reduce build times and size"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up A/B testing infrastructure for my web application"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up Redis caching for my web application"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up SSL certificates and configure HTTPS for my domain"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up a new microservice with Docker and create the deployment pipeline"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up log aggregation with ELK stack for my distributed system"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/input.rs"
+old = "Warp anything e.g. Set up monitoring and alerts for my AWS infrastructure"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/shared_session/sharer/network.rs"
+old = "One or more emails were not associated with Warp accounts."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/shared_session/viewer/terminal_manager.rs"
+old = "One or more of the emails are not Warp users."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/shell_recovery.rs"
+old = "This command terminated the persistent cloud shell. Warp started a replacement shell and did not replay the command. Some shell state might be lost. Do not use `exit`, `logout`, `exec`, `kill $$`, or source a script that exits. Run risky exit logic in a subshell, and use the tool result to inspect its exit code. Check the reported restored state and partial side effects before retrying."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/ambient_agent/harness_selector.rs"
+old = "This conversation is with the Warp Agent, so the cloud handoff will also use Warp"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs"
+old = "You can now share drive objects, in Warp or on the web, with anyone - Warp user or not. Click Share in the Warp Drive menu or the pane header to share via link or email."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/docker_sandbox/mod.rs"
+old = "Timed out waiting for Warp Drive to sync for docker sandbox"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/shell_terminated_banner.rs"
+old = "Something went wrong while starting {shell_detail} and Warpifying it, causing the \\\n                process to terminate. Warpify script output is displayed here, which may point at \\\n                a cause."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/ssh_remote_server_choice_view.rs"
+old = "Install Warp's SSH extension"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/ssh_remote_server_choice_view.rs"
+old = "Install Warp's extension to enable agent features like file browsing, \\\n                         code review, and intelligent command completions in this session."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/terminal/view/ssh_remote_server_choice_view.rs"
+old = "You'll still get a Warpified experience just without the coding \\\n                         features."
+new = "You'll still get shell integration, just without the coding \\\n                         features."
+reason = "wording for Warpify (item 8)"
+[[string]]
+file = "app/src/terminal/warpify/success_block.rs"
+old = "In remote subshells, Warp runs commands in the background to power completions, syntax highlighting, and other features."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/themes/default_themes.rs"
+old = "Warp Referral"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/cli_install.rs"
+old = "do shell script \\\"ln -sf {escaped_source} {escaped_target}\\\" with prompt \\\"Warp needs administrator privileges to install the command in /usr/local/bin.\\\" with administrator privileges"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/cli_install.rs"
+old = "do shell script \\\"rm {escaped_target}\\\" with prompt \\\"Warp needs administrator privileges to uninstall the command from /usr/local/bin.\\\" with administrator privileges"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/home.rs"
+old = "\nWelcome to Warp on Web - your browser-based home for Warp! \nUse Warp on Web to:\n* Join Shared Sessions\n* Create, View, and Edit Warp Drive Objects\n* Manage your Warp Settings\n\nWarp on Web can also be used by your teammates and peers who don't have Warp downloaded yet to view your shared sessions, notebooks, and workflows."
+action = "keep"
+reason = "describes Warp on Web, Warp's browser product (item 6)"
+[[string]]
+file = "app/src/workspace/view.rs"
+old = "Custom models can't run in the cloud. Switch to a Warp model to hand off."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/view.rs"
+old = "Have Warp installed but redirecting to download page?\\nEnable Local Network Access for {} in your browser."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/view.rs"
+old = "Installed the Oz CLI globally. You can now run '{command_name}' from any terminal outside of Warp."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/view.rs"
+old = "Installed the Warp Control CLI globally. You can now run '{command_name}' from any terminal outside of Warp."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "app/src/workspace/view/left_panel.rs"
+old = "Warp Drive"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/grok_subscription/oauth.rs"
+old = "<!doctype html><html><head><meta charset=\\\"utf-8\\\">\\\n<title>Warp — Grok authorization failed</title></head>\\\n<body style=\\\"font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:3rem\\\">\\\n<h1>Authorization failed</h1><p>Something went wrong. Return to Warp and try again.</p></body></html>"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/grok_subscription/oauth.rs"
+old = "<!doctype html><html><head><meta charset=\\\"utf-8\\\">\\\n<title>Warp — Grok connected</title></head>\\\n<body style=\\\"font-family:system-ui,-apple-system,sans-serif;text-align:center;padding:3rem\\\">\\\n<h1>Grok connected</h1><p>You can close this window and return to Warp.</p></body></html>"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config.rs"
+old = "{event}[{index}]: Warp does not fire {event} yet; this hook will never run"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config.rs"
+old = "{event}[{index}]: Warp has no {event} moment; this hook will never run"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config.rs"
+old = "{event}[{index}]: loop_limit null asks for no limit; Warp caps follow-ups at \\\n             {LOOP_LIMIT_HOST_CAP}"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config.rs"
+old = "{event}[{index}]: loop_limit {limit} is above Warp's cap; {LOOP_LIMIT_HOST_CAP} \\\n             is used"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/mcp/src/oauth.rs"
+old = "This MCP server asked for interactive OAuth, which cannot run in a headless or \\\n             cloud agent. Either attach the server as a Warp-managed MCP so the platform \\\n             supplies its credentials, or configure a static credential header backed by a \\\n             managed secret. Authenticating the server in the Warp desktop app also works for \\\n             runs on that same machine."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/mcp/src/oauth/loopback.rs"
+old = "Authentication complete. You can return to Warp."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/mcp/src/oauth/loopback.rs"
+old = "Authentication failed. Return to Warp for details."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/mcp/src/tool_call.rs"
+old = "Warp MCP tool call deadline exceeded"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/onboarding/src/callout/view.rs"
+old = "Run commands here, just like a regular terminal. If you type a question or task using natural language, Warp can suggest opening it in agent mode. You can always override using {}."
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/onboarding/src/lib.rs"
+old = "Use frontier and open-weight models with Warp Agent"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/onboarding/src/lib.rs"
+old = "Warp Drive"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/onboarding/src/slides/offer_slide.rs"
+old = "Use the Warp Agent locally and in the cloud"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/warp_cli/src/agent.rs"
+old = "Use Warp's built-in MAA infrastructure (default)"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/warpui/src/platform/mac/menus.rs"
+old = "Hide Warp"
+action = "rewrite"
+reason = "prose (reviewed)"
+[[string]]
+file = "crates/warpui/src/platform/mac/menus.rs"
+old = "Quit Warp"
+action = "rewrite"
+reason = "prose (reviewed)"
+
+# Tests that assert a rewritten string (found by the stale-test check of
+# scripts/rebrand.py; Task 4 review, item 1): their literal follows.
+[[string]]
+file = "app/src/ai/blocklist/block/status_bar_tests.rs"
+old = "Warping with Claude Haiku 4.5."
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/ai/blocklist/block/status_bar_tests.rs"
+old = "Warping with Claude Haiku 4.5..."
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/ai/blocklist/hooks/turn_tests.rs"
+old = "the most Warp allows (8)"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/terminal/view/ambient_agent/first_time_setup_tests.rs"
+old = "You have $1.80 of free usage for Oz cloud agents."
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "app/src/terminal/view/ambient_agent/first_time_setup_tests.rs"
+old = "You have 100 free credits to use on Oz cloud agents."
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "sessionEnd[0]: Warp does not fire sessionEnd yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "subagentStop[0]: Warp does not fire subagentStop yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "beforeReadFile[0]: Warp does not fire beforeReadFile yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "afterFileEdit[0]: Warp does not fire afterFileEdit yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "preCompact[0]: Warp does not fire preCompact yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "stop[0]: loop_limit null asks for no limit; Warp caps follow-ups at 8"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "beforeTabFileRead[0]: Warp has no beforeTabFileRead moment; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "afterTabFileEdit[0]: Warp has no afterTabFileEdit moment; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "workspaceOpen[0]: Warp has no workspaceOpen moment; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "stop[0]: loop_limit 20 is above Warp's cap; 8 is used"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/config_tests.rs"
+old = "afterFileEdit[1]: Warp does not fire afterFileEdit yet; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+[[string]]
+file = "crates/ai/src/hooks/adapters/cursor/mod_tests.rs"
+old = "workspaceOpen[0]: Warp has no workspaceOpen moment; this hook will never run"
+action = "rewrite"
+reason = "test asserts the rewritten interface text"
+
+# Test literals that hold an old wording but do not assert interface text
+# (a message of a failed assertion or expect, a fixture, a skill file):
+# the stale-test check of scripts/rebrand.py leaves them alone.
+[[test_fragment_ok]]
+file = "app/src/ai/agent_conversations_model_tests.rs"
+fragment = "the Warp Agent"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/ai/agent_sdk/driver/mcp_startup_tests.rs"
+fragment = "the global Warp"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/ai/mcp/file_based_manager_tests.rs"
+fragment = "the global Warp"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/ai/skills/resolve_skill_spec_tests.rs"
+fragment = "Warp version"
+reason = "fixture: the text of a skill file, not interface text"
+[[test_fragment_ok]]
+file = "app/src/integration_testing/notebook/assertion.rs"
+fragment = "Open in Warp"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/integration_testing/warp_drive/assertion.rs"
+fragment = "Warp Drive to"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/settings/tui_theme_tests.rs"
+fragment = "Warp Agent CLI"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/terminal/cli_agent_sessions/plugin_manager/gemini_tests.rs"
+fragment = "Warp terminal"
+reason = "fixture: a plugin manifest the test feeds in"
+[[test_fragment_ok]]
+file = "app/src/terminal/input_tests.rs"
+fragment = "Warp completions"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/workspace/view_tests.rs"
+fragment = "Warp Drive is"
+reason = "message of a failed assertion or expect, not compared"
+[[test_fragment_ok]]
+file = "app/src/workspace/view_tests.rs"
+fragment = "Warp Drive to"
+reason = "message of a failed assertion or expect, not compared"

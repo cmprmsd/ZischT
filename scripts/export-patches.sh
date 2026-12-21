@@ -9,11 +9,19 @@
 #      changed those files, run the generator again instead (branding/README.md);
 #   2. do NOT apply 0016 "Say ZischT in the interface": it is generated.
 #      Run scripts/rebrand.py instead, read build/rebrand/unrewritten.txt
-#      (must be empty: classify each new literal in scripts/rebrand-rules.toml)
-#      and the "matched nothing" warnings (rules whose literal upstream
-#      changed), read the new entries of build/rebrand/rewritten.txt, then
-#      commit as ZischT <zischt@localhost> with the same message;
-#   3. scripts/rebrand.py --check must then pass, and this script exports.
+#      (must be empty: classify each new literal in scripts/rebrand-rules.toml),
+#      the "matched nothing" warnings (rules whose literal upstream changed),
+#      build/rebrand/stale-tests.txt (tests still asserting an old wording:
+#      add a [[string]] rule for the test literal, or a [[test_fragment_ok]]
+#      entry when it asserts nothing shown) and the new entries of
+#      build/rebrand/rewritten.txt, then commit as ZischT <zischt@localhost>
+#      with the same message;
+#   3. the regeneration check must then pass:
+#        scripts/rebrand.py --check --from <font commit (0015)> --strict
+#      (it rebuilds the text from the commit below 0016 and fails on any
+#      difference, unclassified literal, dead [[string]] rule or stale test
+#      literal; plain --check on the finished tree only confirms that nothing
+#      is left to rewrite), and this script exports.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/upstream.lock")"

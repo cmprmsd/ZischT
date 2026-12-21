@@ -21,13 +21,13 @@ on the result.
 ---
  app/src/ai/agent/mod.rs                       |  6 +-
  app/src/ai/agent/mod_tests.rs                 |  2 +-
- .../cloud_setup_guide_view.rs                 | 14 ++--
- app/src/ai/agent_sdk/agent_config.rs          |  2 +-
+ .../cloud_setup_guide_view.rs                 | 12 ++--
  app/src/ai/agent_sdk/ambient.rs               |  2 +-
  app/src/ai/agent_sdk/common.rs                |  2 +-
  app/src/ai/agent_sdk/driver.rs                |  6 +-
  app/src/ai/agent_sdk/driver/environment.rs    |  4 +-
  .../agent_sdk/driver/error_classification.rs  | 12 ++--
+ .../ai/agent_sdk/driver/harness/acp/mod.rs    |  2 +-
  .../harness/claude_code/parent_bridge.rs      |  2 +-
  app/src/ai/agent_sdk/driver/output.rs         |  2 +-
  app/src/ai/agent_sdk/driver/terminal.rs       |  6 +-
@@ -43,10 +43,11 @@ on the result.
  .../agent_view/orchestration_pill_bar.rs      |  2 +-
  .../blocklist/agent_view/zero_state_block.rs  |  2 +-
  app/src/ai/blocklist/block/status_bar.rs      |  2 +-
- .../ai/blocklist/block/status_bar_tests.rs    |  2 +-
+ .../ai/blocklist/block/status_bar_tests.rs    | 12 ++--
  .../ai/blocklist/block/view_impl/common.rs    |  2 +-
  .../blocklist/block/view_impl/common_tests.rs |  2 +-
  app/src/ai/blocklist/hooks/turn.rs            |  2 +-
+ app/src/ai/blocklist/hooks/turn_tests.rs      |  2 +-
  .../gemini_enterprise_credentials_error.rs    |  4 +-
  .../inline_action/requested_command.rs        |  2 +-
  .../blocklist/local_agent_task_sync_model.rs  |  2 +-
@@ -64,11 +65,10 @@ on the result.
  app/src/app_menus.rs                          | 10 +--
  app/src/app_services/windows/mod.rs           |  2 +-
  app/src/auth/auth_override_warning_body.rs    |  6 +-
- app/src/auth/auth_view_body.rs                | 10 +--
+ app/src/auth/auth_view_body.rs                |  8 +--
  app/src/auth/auth_view_shared_helpers.rs      | 10 +--
- app/src/auth/login_slide.rs                   | 14 ++--
+ app/src/auth/login_slide.rs                   | 12 ++--
  app/src/auth/mod.rs                           |  2 +-
- app/src/auth/needs_sso_link_view.rs           |  2 +-
  app/src/autoupdate/linux.rs                   |  6 +-
  app/src/autoupdate/mod.rs                     |  2 +-
  app/src/code/footer.rs                        |  2 +-
@@ -95,13 +95,12 @@ on the result.
  app/src/resource_center/sections.rs           | 10 +--
  app/src/resource_center/utils.rs              |  4 +-
  app/src/resource_center/view.rs               |  2 +-
- app/src/reward_view.rs                        |  4 +-
  app/src/root_view.rs                          | 12 ++--
  app/src/search/command_search/warp_ai.rs      |  6 +-
- .../static_commands/commands.rs               | 14 ++--
+ .../static_commands/commands.rs               | 10 +--
  app/src/server/server_api.rs                  |  4 +-
  app/src/settings/ai.rs                        | 14 ++--
- app/src/settings/app_icon.rs                  |  4 +-
+ app/src/settings/app_icon.rs                  |  6 +-
  app/src/settings/code.rs                      |  4 +-
  app/src/settings/import/config.rs             |  2 +-
  app/src/settings/import/view.rs               |  2 +-
@@ -115,11 +114,8 @@ on the result.
  app/src/settings_view/about_page.rs           |  4 +-
  app/src/settings_view/agent_profiles_page.rs  | 14 ++--
  app/src/settings_view/appearance_page.rs      | 18 ++---
- .../billing_and_usage/overage_limit_modal.rs  |  2 +-
- .../billing_and_usage_page_v2.rs              |  8 +--
  .../settings_view/code_editor_review_page.rs  |  2 +-
  app/src/settings_view/code_indexing_page.rs   |  4 +-
- app/src/settings_view/environments_page.rs    |  6 +-
  .../settings_view/execution_profile_view.rs   |  2 +-
  .../settings_view/features/external_editor.rs |  8 +--
  app/src/settings_view/features_page.rs        | 20 +++---
@@ -127,18 +123,17 @@ on the result.
  app/src/settings_view/knowledge_page.rs       |  8 +--
  app/src/settings_view/main_page.rs            | 14 ++--
  .../destructive_mcp_confirmation_dialog.rs    |  4 +-
- .../settings_view/mcp_servers/list_page.rs    |  8 +--
+ .../settings_view/mcp_servers/list_page.rs    |  2 +-
  app/src/settings_view/mod.rs                  |  5 +-
- app/src/settings_view/mod_tests.rs            |  2 +-
- .../platform/create_api_key_modal.rs          |  2 +-
- app/src/settings_view/platform_page.rs        |  4 +-
+ app/src/settings_view/mod_tests.rs            |  9 ++-
+ app/src/settings_view/platform_page.rs        |  2 +-
  app/src/settings_view/privacy_page.rs         |  6 +-
- app/src/settings_view/referrals_page.rs       |  6 +-
+ app/src/settings_view/referrals_page.rs       |  2 +-
  app/src/settings_view/scripting_page.rs       | 10 +--
  app/src/settings_view/settings_file_footer.rs |  2 +-
- app/src/settings_view/teams_page.rs           | 10 +--
+ app/src/settings_view/teams_page.rs           |  4 +-
  .../settings_view/update_environment_form.rs  |  2 +-
- app/src/settings_view/warp_agent_page.rs      | 40 +++++------
+ app/src/settings_view/warp_agent_page.rs      | 34 +++++-----
  app/src/settings_view/warp_drive_page.rs      | 10 +--
  app/src/settings_view/warpify_page.rs         | 22 +++---
  app/src/tab_configs/session_config.rs         |  2 +-
@@ -147,17 +142,15 @@ on the result.
  .../plugin_manager/codex.rs                   |  4 +-
  .../plugin_manager/codex_tests.rs             |  2 +-
  app/src/terminal/general_settings.rs          |  8 +--
- app/src/terminal/input.rs                     | 46 ++++++-------
+ app/src/terminal/input.rs                     | 44 ++++++------
  app/src/terminal/input/slash_commands/mod.rs  |  4 +-
  app/src/terminal/prompt_render_helper.rs      |  6 +-
  app/src/terminal/session_settings.rs          |  4 +-
- .../terminal/shared_session/sharer/network.rs |  2 +-
- .../shared_session/viewer/terminal_manager.rs |  2 +-
  app/src/terminal/shell_recovery.rs            |  2 +-
  app/src/terminal/view.rs                      | 42 ++++++------
- .../ambient_agent/auth_secret_ftux_view.rs    |  4 +-
+ .../ambient_agent/auth_secret_ftux_view.rs    |  2 +-
  .../view/ambient_agent/first_time_setup.rs    | 10 +--
- .../ambient_agent/first_time_setup_tests.rs   |  2 +-
+ .../ambient_agent/first_time_setup_tests.rs   |  6 +-
  app/src/terminal/view/ambient_agent/footer.rs |  2 +-
  .../view/ambient_agent/harness_selector.rs    |  2 +-
  app/src/terminal/view/ambient_agent/tips.rs   | 32 ++++-----
@@ -169,13 +162,12 @@ on the result.
  app/src/terminal/view/init_project/mod.rs     |  2 +-
  .../view/inline_banner/agent_mode_setup.rs    |  2 +-
  .../view/inline_banner/alias_expansion.rs     |  2 +-
- .../view/inline_banner/aws_bedrock_login.rs   |  2 +-
  .../inline_banner/notifications_discovery.rs  |  2 +-
  .../view/inline_banner/open_in_warp.rs        | 12 ++--
  .../inline_banner/shell_process_terminated.rs |  2 +-
  .../terminal/view/inline_banner/vim_mode.rs   |  2 +-
  app/src/terminal/view/open_in_warp.rs         |  6 +-
- .../conversation_ended_tombstone_view.rs      |  4 +-
+ .../conversation_ended_tombstone_view.rs      |  2 +-
  .../terminal/view/shell_terminated_banner.rs  |  4 +-
  .../view/ssh_remote_server_choice_view.rs     |  8 +--
  .../view/ssh_remote_server_failed_banner.rs   |  4 +-
@@ -186,21 +178,16 @@ on the result.
  app/src/terminal/warpify/render.rs            |  2 +-
  app/src/terminal/warpify/settings.rs          |  2 +-
  app/src/terminal/warpify/success_block.rs     |  6 +-
- app/src/themes/default_themes.rs              |  2 +-
- app/src/themes/theme.rs                       |  4 +-
  app/src/tips/tip_view.rs                      |  4 +-
- app/src/tui/mcp.rs                            |  2 +-
  app/src/uri/browser_url_handler.rs            |  2 +-
  app/src/uri/mod.rs                            |  2 +-
  app/src/user_config/mod.rs                    |  2 +-
- app/src/wasm_nux_dialog.rs                    | 12 ++--
  app/src/workflows/workflow_view.rs            |  4 +-
  app/src/workspace/cli_install.rs              | 14 ++--
  .../hoa_onboarding/hoa_onboarding_flow.rs     |  2 +-
  .../hoa_onboarding/welcome_banner.rs          |  4 +-
- app/src/workspace/home.rs                     | 12 ++--
  app/src/workspace/mod.rs                      | 38 +++++------
- app/src/workspace/view.rs                     | 62 ++++++++---------
+ app/src/workspace/view.rs                     | 60 ++++++++--------
  .../view/auto_handoff_sleep_modal/view.rs     |  2 +-
  .../workspace/view/chatgpt_plan_modal/view.rs |  2 +-
  app/src/workspace/view/codex_modal.rs         |  4 +-
@@ -211,13 +198,15 @@ on the result.
  app/src/workspace/view/wasm_view.rs           |  2 +-
  crates/ai/src/agent/citation.rs               |  2 +-
  crates/ai/src/aws_credentials.rs              |  4 +-
- crates/ai/src/geap_credentials.rs             | 20 +++---
+ crates/ai/src/geap_credentials.rs             | 14 ++--
  crates/ai/src/grok_subscription/oauth.rs      |  8 +--
  crates/ai/src/hooks/adapters/cursor/config.rs |  8 +--
+ .../src/hooks/adapters/cursor/config_tests.rs | 28 ++++----
+ .../ai/src/hooks/adapters/cursor/mod_tests.rs |  2 +-
  crates/computer_use_mcp/src/publish.rs        |  4 +-
  crates/local_control/src/auth.rs              |  2 +-
  crates/local_control/src/selection.rs         |  8 +--
- crates/mcp/src/oauth.rs                       |  4 +-
+ crates/mcp/src/oauth.rs                       |  2 +-
  crates/mcp/src/oauth/loopback.rs              |  4 +-
  crates/mcp/src/runtime.rs                     |  2 +-
  crates/mcp/src/tool_call.rs                   |  2 +-
@@ -233,18 +222,18 @@ on the result.
  crates/onboarding/src/slides/offer_slide.rs   |  8 +--
  .../src/slides/offer_slide_tests.rs           |  6 +-
  .../src/slides/theme_picker_slide.rs          |  2 +-
- crates/warp_cli/src/agent.rs                  | 14 ++--
+ crates/warp_cli/src/agent.rs                  | 10 +--
  crates/warp_cli/src/computer_use_mcp.rs       |  4 +-
  crates/warp_cli/src/federate.rs               |  8 +--
  crates/warp_cli/src/harness_support.rs        |  8 +--
- crates/warp_cli/src/lib.rs                    | 61 ++++++++---------
- crates/warp_cli/src/lib_tests.rs              |  2 +-
+ crates/warp_cli/src/lib.rs                    | 57 +++++++---------
  crates/warp_cli/src/local_control/commands.rs |  6 +-
  crates/warp_cli/src/local_control/mod.rs      | 68 +++++++++----------
  crates/warp_cli/src/local_control_tests.rs    |  4 +-
  crates/warp_cli/src/model.rs                  |  4 +-
  crates/warp_cli/src/schedule.rs               | 14 ++--
- crates/warp_features/src/lib.rs               |  6 +-
+ crates/warp_features/src/lib.rs               |  2 +-
+ crates/warp_logging/src/native.rs             |  2 +-
  crates/warp_search_core/src/data_source.rs    |  2 +-
  crates/warp_terminal/src/local_tty/spawner.rs |  2 +-
  crates/warpui/src/platform/mac/menus.rs       |  4 +-
@@ -256,7 +245,7 @@ on the result.
  resources/bundled/skills/tab-configs/SKILL.md |  2 +-
  .../bundled/skills/update-tab-config/SKILL.md |  2 +-
  resources/bundled/skills/warpctrl/SKILL.md    |  2 +-
- 237 files changed, 739 insertions(+), 745 deletions(-)
+ 226 files changed, 707 insertions(+), 708 deletions(-)
 
 diff --git a/app/src/ai/agent/mod.rs b/app/src/ai/agent/mod.rs
 index 66d4f63..caada55 100644
@@ -297,7 +286,7 @@ index 8bb1272..f6a1481 100644
          "unexpected rendering: {rendered}"
      );
 diff --git a/app/src/ai/agent_management/cloud_setup_guide_view.rs b/app/src/ai/agent_management/cloud_setup_guide_view.rs
-index ece12de..e1130ec 100644
+index ece12de..cd521fe 100644
 --- a/app/src/ai/agent_management/cloud_setup_guide_view.rs
 +++ b/app/src/ai/agent_management/cloud_setup_guide_view.rs
 @@ -118,7 +118,7 @@ impl CloudSetupGuideView {
@@ -323,7 +312,7 @@ index ece12de..e1130ec 100644
  
          let subtitle = Text::new(
 -            "Start Oz cloud agents directly in Warp from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the Oz SDK or CLI.",
-+            "Start cloud agents directly in ZischT from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the SDK or CLI.",
++            "Start cloud agents directly in Warp from an integration (Linear, Slack, Jira), with an event (GitHub, built-in schedule), or programmatically with the SDK or CLI.",
              appearance.ui_font_family(),
              subtitle_font_size,
          )
@@ -345,15 +334,6 @@ index ece12de..e1130ec 100644
              appearance.ui_font_family(),
              font_size,
          )
-@@ -459,7 +459,7 @@ impl CloudSetupGuideView {
-         .finish();
- 
-         let sub_description = Container::new(Self::render_description_with_link(
--            "Use Warp's environment setup command to have an agent help you through it. ",
-+            "Use ZischT's environment setup command to have an agent help you through it. ",
-             "Visit docs",
-             self.env_docs_link_mouse_state.clone(),
-             SetupGuideDocs::Environment,
 @@ -532,7 +532,7 @@ impl CloudSetupGuideView {
              .finish();
  
@@ -363,21 +343,8 @@ index ece12de..e1130ec 100644
              "Visit docs",
              self.integration_docs_link_mouse_state.clone(),
              SetupGuideDocs::Integration,
-diff --git a/app/src/ai/agent_sdk/agent_config.rs b/app/src/ai/agent_sdk/agent_config.rs
-index 0d34306..8fa2c31 100644
---- a/app/src/ai/agent_sdk/agent_config.rs
-+++ b/app/src/ai/agent_sdk/agent_config.rs
-@@ -252,7 +252,7 @@ impl AgentConfigRunner {
-         if repo.is_some() {
-             println!("Fetching agent skills from the specified repository...");
-         } else {
--            println!("Fetching agent skills from your Warp environments...");
-+            println!("Fetching agent skills from your ZischT environments...");
-         }
- 
-         let list_future = async move { ai_client.list_skills(repo, team_scope).await };
 diff --git a/app/src/ai/agent_sdk/ambient.rs b/app/src/ai/agent_sdk/ambient.rs
-index d7e6adf..bf8409f 100644
+index d7e6adf..d9025a1 100644
 --- a/app/src/ai/agent_sdk/ambient.rs
 +++ b/app/src/ai/agent_sdk/ambient.rs
 @@ -982,7 +982,7 @@ impl AmbientAgentRunner {
@@ -385,7 +352,7 @@ index d7e6adf..bf8409f 100644
  
              // Oz webapp link
 -            table.add_row(vec![format!("Oz: {oz_root_url}/runs/{}", task.task_id)]);
-+            table.add_row(vec![format!("Agent: {oz_root_url}/runs/{}", task.task_id)]);
++            table.add_row(vec![format!("Web app: {oz_root_url}/runs/{}", task.task_id)]);
  
              // Title (wrapped, single cell)
              if !task.title.is_empty() {
@@ -403,7 +370,7 @@ index ae57557..29555ec 100644
  
  /// Fetch the conversation's server metadata and validate that its harness matches the caller's
 diff --git a/app/src/ai/agent_sdk/driver.rs b/app/src/ai/agent_sdk/driver.rs
-index 46c73ce..d497e8a 100644
+index 46c73ce..14e391f 100644
 --- a/app/src/ai/agent_sdk/driver.rs
 +++ b/app/src/ai/agent_sdk/driver.rs
 @@ -1362,10 +1362,10 @@ pub enum AgentDriverError {
@@ -411,7 +378,7 @@ index 46c73ce..d497e8a 100644
      },
      #[error(
 -        "This run has agent hooks, which only the Oz harness runs, but its harness is {harness}"
-+        "This run has agent hooks, which only the Agent harness runs, but its harness is {harness}"
++        "This run has agent hooks, which only the built-in agent harness runs, but its harness is {harness}"
      )]
      HooksRequireOzHarness { harness: String },
 -    #[error("This run has agent hooks, but this build of Warp cannot run them")]
@@ -451,7 +418,7 @@ index 81962e2..2e85743 100644
      let command = build_checkout_helper_command(
          &executable,
 diff --git a/app/src/ai/agent_sdk/driver/error_classification.rs b/app/src/ai/agent_sdk/driver/error_classification.rs
-index 213569a..26f0129 100644
+index 213569a..fd928b2 100644
 --- a/app/src/ai/agent_sdk/driver/error_classification.rs
 +++ b/app/src/ai/agent_sdk/driver/error_classification.rs
 @@ -67,7 +67,7 @@ pub fn classify_driver_error(error: &AgentDriverError) -> (AgentTaskState, TaskS
@@ -477,7 +444,7 @@ index 213569a..26f0129 100644
              TaskStatusUpdate::with_error_code(
                  format!(
 -                    "This run's agent has hooks, but its harness ({harness}) does not run Warp agent hooks. Use the Oz harness or remove the hooks."
-+                    "This run's agent has hooks, but its harness ({harness}) does not run agent hooks. Use the Agent harness or remove the hooks."
++                    "This run's agent has hooks, but its harness ({harness}) does not run agent hooks. Use the built-in agent harness or remove the hooks."
                  ),
                  PlatformErrorCode::EnvironmentSetupFailed,
              ),
@@ -508,6 +475,19 @@ index 213569a..26f0129 100644
                  ),
                  PlatformErrorCode::ResourceNotFound,
              ),
+diff --git a/app/src/ai/agent_sdk/driver/harness/acp/mod.rs b/app/src/ai/agent_sdk/driver/harness/acp/mod.rs
+index 9711a8f..b1ec843 100644
+--- a/app/src/ai/agent_sdk/driver/harness/acp/mod.rs
++++ b/app/src/ai/agent_sdk/driver/harness/acp/mod.rs
+@@ -1003,7 +1003,7 @@ impl HarnessRunner for AcpHarnessRunner {
+                                 },
+                                 client_info: ClientInfo {
+                                     name: "warp".to_owned(),
+-                                    title: "Warp".to_owned(),
++                                    title: "ZischT".to_owned(),
+                                     version: ChannelState::app_version()
+                                         .unwrap_or(env!("CARGO_PKG_VERSION"))
+                                         .to_owned(),
 diff --git a/app/src/ai/agent_sdk/driver/harness/claude_code/parent_bridge.rs b/app/src/ai/agent_sdk/driver/harness/claude_code/parent_bridge.rs
 index e6356e9..424ab0c 100644
 --- a/app/src/ai/agent_sdk/driver/harness/claude_code/parent_bridge.rs
@@ -814,7 +794,7 @@ index 39b61e3..9c2abbb 100644
  /// The fallback message's copy. It shipped before model naming existed and keeps
  /// its full stop, where everything named since ends in the row's ellipsis. The
 diff --git a/app/src/ai/blocklist/block/status_bar_tests.rs b/app/src/ai/blocklist/block/status_bar_tests.rs
-index ceb6410..6d691b6 100644
+index ceb6410..90ad9d8 100644
 --- a/app/src/ai/blocklist/block/status_bar_tests.rs
 +++ b/app/src/ai/blocklist/block/status_bar_tests.rs
 @@ -157,7 +157,7 @@ fn names_the_model_reported_for_the_exchange() {
@@ -826,6 +806,47 @@ index ceb6410..6d691b6 100644
              model_display_name: Some("Claude Sonnet 4.5".to_owned()),
              show_fallback_explanation: false,
          })
+@@ -211,7 +211,7 @@ fn names_a_fallback_model_without_the_naming_flag() {
+     assert_eq!(
+         warping_model_message(for_current(Some(fallback("Claude Haiku 4.5")))),
+         Some(WarpingModelMessage {
+-            text: "Warping with Claude Haiku 4.5.".to_owned(),
++            text: "Working with Claude Haiku 4.5.".to_owned(),
+             model_display_name: None,
+             show_fallback_explanation: true,
+         })
+@@ -232,11 +232,11 @@ fn ends_the_fallback_message_in_a_period_and_the_named_message_in_an_ellipsis()
+ 
+     assert_eq!(
+         fallback_text.as_deref(),
+-        Some("Warping with Claude Haiku 4.5.")
++        Some("Working with Claude Haiku 4.5.")
+     );
+     assert_eq!(
+         named_text.as_deref(),
+-        Some("Warping with Claude Haiku 4.5...")
++        Some("Working with Claude Haiku 4.5...")
+     );
+ }
+ 
+@@ -252,7 +252,7 @@ fn names_a_fallback_model_without_the_explanation_line() {
+     assert_eq!(
+         warping_model_message(for_current(Some(fallback("Claude Haiku 4.5")))),
+         Some(WarpingModelMessage {
+-            text: "Warping with Claude Haiku 4.5...".to_owned(),
++            text: "Working with Claude Haiku 4.5...".to_owned(),
+             model_display_name: Some("Claude Haiku 4.5".to_owned()),
+             show_fallback_explanation: false,
+         })
+@@ -318,7 +318,7 @@ fn names_the_previous_exchanges_fallback_model_on_agent_follow_ups() {
+             is_new_user_query: false,
+         }),
+         Some(WarpingModelMessage {
+-            text: "Warping with Claude Haiku 4.5.".to_owned(),
++            text: "Working with Claude Haiku 4.5.".to_owned(),
+             // Borrowed, so it stays out of the row's other messages: the lookback
+             // was justified for this one sentence, not for five more.
+             model_display_name: None,
 diff --git a/app/src/ai/blocklist/block/view_impl/common.rs b/app/src/ai/blocklist/block/view_impl/common.rs
 index d5b0655..22ec08c 100644
 --- a/app/src/ai/blocklist/block/view_impl/common.rs
@@ -865,6 +886,19 @@ index a61af2f..ac46c7e 100644
              chain.total
          ));
      }
+diff --git a/app/src/ai/blocklist/hooks/turn_tests.rs b/app/src/ai/blocklist/hooks/turn_tests.rs
+index 01438d3..b86ee72 100644
+--- a/app/src/ai/blocklist/hooks/turn_tests.rs
++++ b/app/src/ai/blocklist/hooks/turn_tests.rs
+@@ -271,7 +271,7 @@ fn the_host_cap_applies_to_the_whole_chain_across_bindings() {
+         assert!(
+             diagnostics
+                 .iter()
+-                .any(|diagnostic| diagnostic.message.contains("the most Warp allows (8)")),
++                .any(|diagnostic| diagnostic.message.contains("the most ZischT allows (8)")),
+             "{diagnostics:?}"
+         );
+         assert_eq!(
 diff --git a/app/src/ai/blocklist/inline_action/gemini_enterprise_credentials_error.rs b/app/src/ai/blocklist/inline_action/gemini_enterprise_credentials_error.rs
 index 0b49b7d..3722704 100644
 --- a/app/src/ai/blocklist/inline_action/gemini_enterprise_credentials_error.rs
@@ -908,7 +942,7 @@ index a50ca87..5540061 100644
              )),
          ),
 diff --git a/app/src/ai/blocklist/orchestration_event_streamer/restored_children.rs b/app/src/ai/blocklist/orchestration_event_streamer/restored_children.rs
-index 5077191..88fd7ef 100644
+index 5077191..d2aedd8 100644
 --- a/app/src/ai/blocklist/orchestration_event_streamer/restored_children.rs
 +++ b/app/src/ai/blocklist/orchestration_event_streamer/restored_children.rs
 @@ -241,7 +241,7 @@ impl OrchestrationEventStreamer {
@@ -916,7 +950,7 @@ index 5077191..88fd7ef 100644
                  anyhow::ensure!(
                      metadata.harness == AIAgentHarness::Oz,
 -                    "transcript harness is not Oz"
-+                    "transcript harness is not Agent"
++                    "transcript harness is not the built-in agent harness"
                  );
                  let mut hydrated = convert_conversation_data_to_ai_conversation(
                      conversation_id,
@@ -1201,7 +1235,7 @@ index 43cda17..2b15748 100644
  lazy_static::lazy_static! {
      static ref SCROLL_BUFFER_OFFSET_PX: Pixels = (10.).into_pixels();
 diff --git a/app/src/app_menus.rs b/app/src/app_menus.rs
-index fad5fae..33de601 100644
+index fad5fae..427c734 100644
 --- a/app/src/app_menus.rs
 +++ b/app/src/app_menus.rs
 @@ -54,8 +54,8 @@ const SHOW_BOOTSTRAP_BLOCK_MENU_ITEM_NAME: &str = "Show Initialization Block";
@@ -1210,8 +1244,8 @@ index fad5fae..33de601 100644
  const HIDE_IN_BAND_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Hide In-band Command Blocks";
 -const SHOW_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Show Warpified SSH Blocks";
 -const HIDE_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Hide Warpified SSH Blocks";
-+const SHOW_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Show integrated SSH Blocks";
-+const HIDE_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Hide integrated SSH Blocks";
++const SHOW_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Show SSH blocks with shell integration";
++const HIDE_SSH_COMMAND_BLOCKS_MENU_ITEM_NAME: &str = "Hide SSH blocks with shell integration";
  const EXPORT_DEFAULT_SETTINGS_CSV_MENU_ITEM_NAME: &str =
      "Export Default Settings as CSV to home dir";
  
@@ -1256,7 +1290,7 @@ index 3be8b88..419d202 100644
      #[error("failed to construct url")]
      CouldNotCreateUrl(#[from] url::ParseError),
 diff --git a/app/src/auth/auth_override_warning_body.rs b/app/src/auth/auth_override_warning_body.rs
-index c43bba7..5a02640 100644
+index c43bba7..e2b87d3 100644
 --- a/app/src/auth/auth_override_warning_body.rs
 +++ b/app/src/auth/auth_override_warning_body.rs
 @@ -27,11 +27,11 @@ const ACTION_BUTTON_BORDER_WIDTH: f32 = 2.;
@@ -1264,7 +1298,7 @@ index c43bba7..5a02640 100644
  const ACTION_BUTTON_FONT_SIZE: f32 = 14.;
  
 -const AUTH_OVERRIDE_DESCRIPTION: &str = "It looks like you logged into a Warp account through a web browser. If you continue, any personal Warp drive objects and preferences from this anonymous session with be permanently deleted.";
-+const AUTH_OVERRIDE_DESCRIPTION: &str = "It looks like you logged into a ZischT account through a web browser. If you continue, any personal Drive objects and preferences from this anonymous session with be permanently deleted.";
++const AUTH_OVERRIDE_DESCRIPTION: &str = "It looks like you logged into a Warp account through a web browser. If you continue, any personal Drive objects and preferences from this anonymous session with be permanently deleted.";
  const AUTH_OVERRIDE_CONFIRMATION_WARNING: &str = "This cannot be undone.";
  const AUTH_OVERRIDE_INITIAL_STEP_HEADER: &str = "New login detected";
  const AUTH_OVERRIDE_CONFIRM_CONFIRMATION_STEP_HEADER: &str =
@@ -1283,7 +1317,7 @@ index c43bba7..5a02640 100644
          ))
      }
 diff --git a/app/src/auth/auth_view_body.rs b/app/src/auth/auth_view_body.rs
-index 67c0479..a628517 100644
+index 67c0479..78f29fe 100644
 --- a/app/src/auth/auth_view_body.rs
 +++ b/app/src/auth/auth_view_body.rs
 @@ -605,10 +605,10 @@ impl AuthViewBody {
@@ -1299,7 +1333,7 @@ index 67c0479..a628517 100644
              }
              AuthViewVariant::ShareRequirementCloseable => {
                  "In order to share, please create an account."
-@@ -637,10 +637,10 @@ impl AuthViewBody {
+@@ -637,7 +637,7 @@ impl AuthViewBody {
          };
  
          let text = match self.variant {
@@ -1307,11 +1341,7 @@ index 67c0479..a628517 100644
 +            AuthViewVariant::Initial => "Welcome to ZischT!",
              AuthViewVariant::RequireLoginCloseable
              | AuthViewVariant::HitDriveObjectLimitCloseable
--            | AuthViewVariant::ShareRequirementCloseable => "Sign up for Warp",
-+            | AuthViewVariant::ShareRequirementCloseable => "Sign up for ZischT",
-         };
- 
-         ui_builder
+             | AuthViewVariant::ShareRequirementCloseable => "Sign up for Warp",
 @@ -992,7 +992,7 @@ impl View for AuthViewBody {
  
      fn accessibility_contents(&self, _: &AppContext) -> Option<AccessibilityContent> {
@@ -1357,7 +1387,7 @@ index d4f09fc..22f0bd4 100644
                          .build()
                          .finish(),
 diff --git a/app/src/auth/login_slide.rs b/app/src/auth/login_slide.rs
-index de6f06a..94a158e 100644
+index de6f06a..bdeb33a 100644
 --- a/app/src/auth/login_slide.rs
 +++ b/app/src/auth/login_slide.rs
 @@ -93,7 +93,7 @@ impl LoginPurpose {
@@ -1369,15 +1399,6 @@ index de6f06a..94a158e 100644
                  "Connect your account to save and share notebooks, workflows, and more across devices.",
              ),
              LoginPurpose::WarpAgent => (
-@@ -102,7 +102,7 @@ impl LoginPurpose {
-             ),
-             LoginPurpose::ThirdParty => (
-                 "Create an account",
--                "Create a Warp account to enable AI-powered planning, coding, and automations.",
-+                "Create a ZischT account to enable AI-powered planning, coding, and automations.",
-             ),
-             LoginPurpose::AccountFirst => (
-                 "Create an account",
 @@ -796,7 +796,7 @@ impl LoginSlideView {
  
          let cmd_enter = Keystroke::parse("cmdorctrl-enter").unwrap_or_default();
@@ -1419,19 +1440,6 @@ index 8d1efd0..9be72fd 100644
              Logging out will cause you to lose the {plural}."
              ));
          }
-diff --git a/app/src/auth/needs_sso_link_view.rs b/app/src/auth/needs_sso_link_view.rs
-index dd061a1..1f25e60 100644
---- a/app/src/auth/needs_sso_link_view.rs
-+++ b/app/src/auth/needs_sso_link_view.rs
-@@ -78,7 +78,7 @@ impl View for NeedsSsoLinkView {
- 
-         LoginErrorModal::new(app)
-             .with_header("Your organization has enabled SSO for your account")
--            .with_detail("Click the button below to link your Warp account to your SSO provider.")
-+            .with_detail("Click the button below to link your ZischT account to your SSO provider.")
-             .with_action(link_sso_button)
-             .build()
-             .finish()
 diff --git a/app/src/autoupdate/linux.rs b/app/src/autoupdate/linux.rs
 index 602c0f3..1616c5a 100644
 --- a/app/src/autoupdate/linux.rs
@@ -1881,22 +1889,6 @@ index 0d8bbb2..b9a88b1 100644
                  }
              }
          };
-diff --git a/app/src/reward_view.rs b/app/src/reward_view.rs
-index c276333..037ff75 100644
---- a/app/src/reward_view.rs
-+++ b/app/src/reward_view.rs
-@@ -20,9 +20,9 @@ const TITLE_FONT_SIZE: f32 = 20.;
- const TITLE_MARGIN_BOTTOM: f32 = 25.;
- // Constants for the subtitle
- const SUBTITLE_SENT_REFERRAL: &str =
--    "You earned an exclusive Warp theme for referring someone to Warp.";
-+    "You earned an exclusive ZischT theme for referring someone to ZischT.";
- const SUBTITLE_RECEIVED_REFERRAL: &str =
--    "You earned an exclusive Warp theme for being referred to Warp.";
-+    "You earned an exclusive ZischT theme for being referred to ZischT.";
- const SUBTITLE_FONT_SIZE: f32 = 14.;
- const SUBTITLE_MARGIN_BOTTOM: f32 = 40.;
- // Constants for the button
 diff --git a/app/src/root_view.rs b/app/src/root_view.rs
 index fba453d..1055540 100644
 --- a/app/src/root_view.rs
@@ -1980,18 +1972,9 @@ index eabca13..fa841f6 100644
  }
  
 diff --git a/app/src/search/slash_command_menu/static_commands/commands.rs b/app/src/search/slash_command_menu/static_commands/commands.rs
-index 0655b71..be2cbac 100644
+index 0655b71..0307503 100644
 --- a/app/src/search/slash_command_menu/static_commands/commands.rs
 +++ b/app/src/search/slash_command_menu/static_commands/commands.rs
-@@ -150,7 +150,7 @@ pub const MANAGE_BILLING: StaticCommand = StaticCommand {
- };
- pub const UPGRADE: StaticCommand = StaticCommand {
-     name: "/upgrade",
--    description: "Open the Warp upgrade page in your browser",
-+    description: "Open the ZischT upgrade page in your browser",
-     kind: SlashCommandKind::Upgrade,
-     supported_surfaces: SlashCommandSurfaces::TuiOnly,
-     availability: Availability::ALWAYS,
 @@ -187,7 +187,7 @@ pub const IAP: StaticCommand = StaticCommand {
  
  pub const EXIT: StaticCommand = StaticCommand {
@@ -1999,15 +1982,6 @@ index 0655b71..be2cbac 100644
 -    description: "Exit Warp",
 +    description: "Exit ZischT",
      kind: SlashCommandKind::Exit,
-     supported_surfaces: SlashCommandSurfaces::TuiOnly,
-     availability: Availability::ALWAYS,
-@@ -207,7 +207,7 @@ pub const STATUS: StaticCommand = StaticCommand {
- 
- pub const LOGOUT: StaticCommand = StaticCommand {
-     name: "/logout",
--    description: "Log out of Warp",
-+    description: "Log out of ZischT",
-     kind: SlashCommandKind::Logout,
      supported_surfaces: SlashCommandSurfaces::TuiOnly,
      availability: Availability::ALWAYS,
 @@ -217,7 +217,7 @@ pub const LOGOUT: StaticCommand = StaticCommand {
@@ -2136,15 +2110,24 @@ index 378938c..977226a 100644
  
      // This is not a user-visible setting - it's merely a one-time flag to track if the
 diff --git a/app/src/settings/app_icon.rs b/app/src/settings/app_icon.rs
-index 04b49ab..e193c92 100644
+index 04b49ab..51e067f 100644
 --- a/app/src/settings/app_icon.rs
 +++ b/app/src/settings/app_icon.rs
+@@ -63,7 +63,7 @@ pub enum AppIcon {
+     #[schemars(description = "Sticker")]
+     Sticker,
+     /// Previous default icon with solid blue background.
+-    #[schemars(description = "Warp 1")]
++    #[schemars(description = "Classic blue")]
+     WarpOne,
+ }
+ 
 @@ -86,7 +86,7 @@ impl std::fmt::Display for AppIcon {
              AppIcon::Original => "Original",
              AppIcon::Starburst => "Starburst",
              AppIcon::Sticker => "Sticker",
 -            AppIcon::WarpOne => "Warp 1",
-+            AppIcon::WarpOne => "ZischT 1",
++            AppIcon::WarpOne => "Classic blue",
          };
          write!(f, "{value}")
      }
@@ -2461,7 +2444,7 @@ index ff61216..d0d5c6b 100644
                  BlocklistAIPermissions::as_ref(app).get_mcp_denylist(app, None),
                  view.mcp_denylist_mouse_state_handles.clone(),
 diff --git a/app/src/settings_view/appearance_page.rs b/app/src/settings_view/appearance_page.rs
-index 7ddbcc3..443ebd0 100644
+index 7ddbcc3..b6026e3 100644
 --- a/app/src/settings_view/appearance_page.rs
 +++ b/app/src/settings_view/appearance_page.rs
 @@ -248,7 +248,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
@@ -2487,7 +2470,7 @@ index 7ddbcc3..443ebd0 100644
              AppIcon::Starburst => "Starburst",
              AppIcon::Sticker => "Sticker",
 -            AppIcon::WarpOne => "Warp 1",
-+            AppIcon::WarpOne => "ZischT 1",
++            AppIcon::WarpOne => "Classic blue",
          }
      }
  
@@ -2545,51 +2528,6 @@ index 7ddbcc3..443ebd0 100644
                      .to_string(),
              ),
          )
-diff --git a/app/src/settings_view/billing_and_usage/overage_limit_modal.rs b/app/src/settings_view/billing_and_usage/overage_limit_modal.rs
-index 81d9606..3c483d6 100644
---- a/app/src/settings_view/billing_and_usage/overage_limit_modal.rs
-+++ b/app/src/settings_view/billing_and_usage/overage_limit_modal.rs
-@@ -195,7 +195,7 @@ impl View for SpendingLimitModal {
-         let theme = appearance.theme();
- 
-         let description_text = Text::new(
--            "Warp will prevent use of premium models when this dollar limit is reached. Resets on a monthly basis.",
-+            "ZischT will prevent use of premium models when this dollar limit is reached. Resets on a monthly basis.",
-             appearance.ui_font_family(),
-             14.,
-         )
-diff --git a/app/src/settings_view/billing_and_usage_page_v2.rs b/app/src/settings_view/billing_and_usage_page_v2.rs
-index 3c9895d..f61094f 100644
---- a/app/src/settings_view/billing_and_usage_page_v2.rs
-+++ b/app/src/settings_view/billing_and_usage_page_v2.rs
-@@ -1386,11 +1386,11 @@ impl BillingAndUsagePageV2View {
-                         option.price_usd_cents_with_premium(premium_bps) as f64 / 100.0
-                     );
-                     format!(
--                        "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, Warp will automatically purchase {amount} for {price} and add them to your team's shared pool."
-+                        "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, ZischT will automatically purchase {amount} for {price} and add them to your team's shared pool."
-                     )
-                 }
-                 (UsageDisplayUnit::Credits, None) => {
--                    "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, Warp will automatically purchase add-on credits and add them to your team's shared pool.".to_string()
-+                    "Your admin has enabled auto-reload for add-on credits. When your team's add-on credit balance runs low, ZischT will automatically purchase add-on credits and add them to your team's shared pool.".to_string()
-                 }
-                 (UsageDisplayUnit::Dollars, Some(option)) => {
-                     let amount = PackAmount::of(option, unit).label();
-@@ -1399,11 +1399,11 @@ impl BillingAndUsagePageV2View {
-                         option.price_usd_cents_with_premium(premium_bps) as f64 / 100.0
-                     );
-                     format!(
--                        "Your admin has enabled auto-reload. When your team's purchased usage runs low, Warp will automatically purchase {amount} for {price} and add it to your team's shared pool."
-+                        "Your admin has enabled auto-reload. When your team's purchased usage runs low, ZischT will automatically purchase {amount} for {price} and add it to your team's shared pool."
-                     )
-                 }
-                 (UsageDisplayUnit::Dollars, None) => {
--                    "Your admin has enabled auto-reload. When your team's purchased usage runs low, Warp will automatically purchase more and add it to your team's shared pool.".to_string()
-+                    "Your admin has enabled auto-reload. When your team's purchased usage runs low, ZischT will automatically purchase more and add it to your team's shared pool.".to_string()
-                 }
-             };
-             return AddonCreditsPanelState::AutoreloadNonAdmin {
 diff --git a/app/src/settings_view/code_editor_review_page.rs b/app/src/settings_view/code_editor_review_page.rs
 index cf90c02..dc87dc1 100644
 --- a/app/src/settings_view/code_editor_review_page.rs
@@ -2620,30 +2558,6 @@ index 61e1460..3553c5c 100644
  const INDEXING_DISABLED_ADMIN_TEXT: &str = "Team admins have disabled codebase indexing.";
  const INDEXING_WORKSPACE_ENABLED_ADMIN_TEXT: &str = "Team admins have enabled codebase indexing.";
  const INDEXING_DISABLED_GLOBAL_AI_TEXT: &str =
-diff --git a/app/src/settings_view/environments_page.rs b/app/src/settings_view/environments_page.rs
-index 55c4e2f..413b936 100644
---- a/app/src/settings_view/environments_page.rs
-+++ b/app/src/settings_view/environments_page.rs
-@@ -78,7 +78,7 @@ use {
- };
- 
- const PAGE_TITLE_TEXT: &str = "Environments";
--const PAGE_DESCRIPTION_TEXT: &str = "Environments define where your ambient agents run. Set one up in minutes via GitHub (recommended), Warp-assisted setup, or manual configuration.";
-+const PAGE_DESCRIPTION_TEXT: &str = "Environments define where your ambient agents run. Set one up in minutes via GitHub (recommended), ZischT-assisted setup, or manual configuration.";
- const CARD_BORDER_WIDTH: f32 = 1.;
- const CARD_PADDING: f32 = 16.;
- const CARD_SPACING: f32 = 12.;
-@@ -1315,8 +1315,8 @@ impl EnvironmentsPageWidget {
-             EnvironmentListScope::Personal => Self::render_overline_header("Personal", appearance),
-             EnvironmentListScope::Team => {
-                 let shared_by_text = team_name
--                    .map(|team_name| format!("Shared by Warp and {team_name}"))
--                    .unwrap_or_else(|| "Shared by Warp and your team".to_string());
-+                    .map(|team_name| format!("Shared by ZischT and {team_name}"))
-+                    .unwrap_or_else(|| "Shared by ZischT and your team".to_string());
-                 Self::render_overline_header(&shared_by_text, appearance)
-             }
-         };
 diff --git a/app/src/settings_view/execution_profile_view.rs b/app/src/settings_view/execution_profile_view.rs
 index f0e04f2..5cc03d7 100644
 --- a/app/src/settings_view/execution_profile_view.rs
@@ -2698,7 +2612,7 @@ index 611c962..eda3217 100644
                  mouse_state: self.markdown_viewer_mouse_state.clone(),
                  on_click_action: Some(ExternalEditorAction::OpenUrl(
 diff --git a/app/src/settings_view/features_page.rs b/app/src/settings_view/features_page.rs
-index 5fd0162..051b12f 100644
+index 5fd0162..624e626 100644
 --- a/app/src/settings_view/features_page.rs
 +++ b/app/src/settings_view/features_page.rs
 @@ -228,7 +228,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
@@ -2772,7 +2686,7 @@ index 5fd0162..051b12f 100644
          let mut column = Flex::column();
          column.add_child(render_body_item::<FeaturesPageAction>(
 -            "Warp completions".into(),
-+            "ZischT completions".into(),
++            "Built-in completions".into(),
              None,
              LocalOnlyIconState::for_setting(
                  WarpCompletionsEnabled::storage_key(),
@@ -2915,7 +2829,7 @@ index 600f606..06b6d50 100644
                  "Cancel".to_string(),
              ),
 diff --git a/app/src/settings_view/mcp_servers/list_page.rs b/app/src/settings_view/mcp_servers/list_page.rs
-index d4241b3..1eb6ac8 100644
+index d4241b3..ce27f23 100644
 --- a/app/src/settings_view/mcp_servers/list_page.rs
 +++ b/app/src/settings_view/mcp_servers/list_page.rs
 @@ -69,7 +69,7 @@ use crate::workflows::local_workflows::tail_command_for_shell;
@@ -2927,26 +2841,6 @@ index d4241b3..1eb6ac8 100644
  
  #[derive(Debug, Clone)]
  pub enum MCPServersListPageViewEvent {
-@@ -1288,8 +1288,8 @@ impl MCPServersListPageView {
-                         .team_for_view_handle(&self.handle, app)
-                         .map(|team| team.name.clone());
-                     let shared_by_text = match team_name {
--                        Some(name) => format!("Shared by Warp and {name}"),
--                        None => "Shared by Warp and from other devices".to_string(),
-+                        Some(name) => format!("Shared by ZischT and {name}"),
-+                        None => "Shared by ZischT and from other devices".to_string(),
-                     };
- 
-                     page.add_child(self.render_server_cards_section(
-@@ -1300,7 +1300,7 @@ impl MCPServersListPageView {
-                     ));
-                 } else if !filtered_gallery_cards.is_empty() {
-                     page.add_child(self.render_server_cards_section(
--                        "Shared from Warp",
-+                        "Shared from ZischT",
-                         &filtered_gallery_cards,
-                         appearance,
-                         app,
 diff --git a/app/src/settings_view/mod.rs b/app/src/settings_view/mod.rs
 index 233f8b0..e0150b7 100644
 --- a/app/src/settings_view/mod.rs
@@ -2964,7 +2858,7 @@ index 233f8b0..e0150b7 100644
              SettingsSection::AgentMCPServers => write!(f, "MCP servers"),
              SettingsSection::Knowledge => write!(f, "Knowledge"),
 diff --git a/app/src/settings_view/mod_tests.rs b/app/src/settings_view/mod_tests.rs
-index 69dd5b1..10c3e2a 100644
+index 69dd5b1..11645b7 100644
 --- a/app/src/settings_view/mod_tests.rs
 +++ b/app/src/settings_view/mod_tests.rs
 @@ -93,7 +93,7 @@ fn match_data_countable_zero_is_not_truthy() {
@@ -2976,32 +2870,24 @@ index 69dd5b1..10c3e2a 100644
      assert_eq!(SettingsSection::AgentProfiles.to_string(), "Profiles");
      assert_eq!(SettingsSection::AgentMCPServers.to_string(), "MCP servers");
      assert_eq!(SettingsSection::Knowledge.to_string(), "Knowledge");
-diff --git a/app/src/settings_view/platform/create_api_key_modal.rs b/app/src/settings_view/platform/create_api_key_modal.rs
-index aa03260..ddd094f 100644
---- a/app/src/settings_view/platform/create_api_key_modal.rs
-+++ b/app/src/settings_view/platform/create_api_key_modal.rs
-@@ -49,7 +49,7 @@ impl ApiKeyType {
-     fn description(&self) -> &'static str {
-         match self {
-             ApiKeyType::Personal => {
--                "This API key is tied to your user and can make requests against your Warp account."
-+                "This API key is tied to your user and can make requests against your ZischT account."
-             }
-             ApiKeyType::Team => {
-                 "This API key is tied to your team and can make requests on behalf of your team."
+@@ -154,7 +154,12 @@ const ALL_SECTIONS: &[SettingsSection] = &[
+ /// slug it was seeded from, because the slug is a stored contract that the
+ /// rename must not follow.
+ const SECTIONS_WITH_RENAMED_DISPLAY_LABELS: &[SettingsSection] =
+-    &[SettingsSection::WarpCloudAgentAPIKeys];
++    &[
++        SettingsSection::WarpCloudAgentAPIKeys,
++        SettingsSection::WarpDrive,
++        SettingsSection::WarpAgent,
++        SettingsSection::Warpify,
++    ];
+ 
+ #[test]
+ fn all_sections_list_is_exhaustive() {
 diff --git a/app/src/settings_view/platform_page.rs b/app/src/settings_view/platform_page.rs
-index f9604f7..b500b97 100644
+index f9604f7..6d1f35a 100644
 --- a/app/src/settings_view/platform_page.rs
 +++ b/app/src/settings_view/platform_page.rs
-@@ -499,7 +499,7 @@ impl PlatformPageWidget {
-     ) -> Box<dyn Element> {
-         let text = vec![
-             FormattedTextFragment::plain_text(
--                "Create and manage API keys to allow cloud agents to access your Warp account.\nFor more information, visit the ",
-+                "Create and manage API keys to allow cloud agents to access your ZischT account.\nFor more information, visit the ",
-             ),
-             FormattedTextFragment::hyperlink("Documentation.", API_KEY_DOCS_URL),
-         ];
 @@ -882,7 +882,7 @@ impl PlatformPageWidget {
                      .with_child(
                          Container::new(
@@ -3012,7 +2898,7 @@ index f9604f7..b500b97 100644
                                  CONTENT_FONT_SIZE,
                              )
 diff --git a/app/src/settings_view/privacy_page.rs b/app/src/settings_view/privacy_page.rs
-index 8c5d3cf..5d07fb5 100644
+index 8c5d3cf..cb8bab0 100644
 --- a/app/src/settings_view/privacy_page.rs
 +++ b/app/src/settings_view/privacy_page.rs
 @@ -65,8 +65,8 @@ const FONT_SIZE: f32 = 12.;
@@ -3022,7 +2908,7 @@ index 8c5d3cf..5d07fb5 100644
 -    "When this setting is enabled, Warp will scan blocks, the contents of \
 -        Warp Drive objects, and Oz prompts for potential sensitive \
 +    "When this setting is enabled, ZischT will scan blocks, the contents of \
-+        Drive objects, and Agent prompts for potential sensitive \
++        Drive objects, and agent prompts for potential sensitive \
          information and prevent saving or sending this data to any \
          servers. You can customize this list via regexes."
  });
@@ -3036,29 +2922,18 @@ index 8c5d3cf..5d07fb5 100644
                              .to_owned(),
                      )
 diff --git a/app/src/settings_view/referrals_page.rs b/app/src/settings_view/referrals_page.rs
-index d42dfea..33a7c2a 100644
+index d42dfea..68d4839 100644
 --- a/app/src/settings_view/referrals_page.rs
 +++ b/app/src/settings_view/referrals_page.rs
-@@ -37,8 +37,8 @@ use crate::view_components::ToastFlavor;
+@@ -37,7 +37,7 @@ use crate::view_components::ToastFlavor;
  
  const HEADER_FONT_SIZE: f32 = 18.;
  const HEADER_MARGIN_BOTTOM: f32 = 32.;
 -const HEADER_TEXT: &str = "Invite a friend to Warp";
--const ANONYMOUS_USER_HEADER_TEXT: &str = "Sign up to participate in Warp's referral program";
 +const HEADER_TEXT: &str = "Invite a friend to ZischT";
-+const ANONYMOUS_USER_HEADER_TEXT: &str = "Sign up to participate in ZischT's referral program";
+ const ANONYMOUS_USER_HEADER_TEXT: &str = "Sign up to participate in Warp's referral program";
  
  const INVITE_FIELD_LABEL_BOTTOM_MARGIN: f32 = 8.;
- 
-@@ -60,7 +60,7 @@ const LINK_COPIED_TOAST: &str = "Link copied.";
- const EMAIL_SUCCESS_TOAST: &str = "Successfully sent emails.";
- const EMAIL_FAILURE_TOAST: &str = "Failed to send emails. Please try again.";
- 
--const REWARD_INTRO: &str = "Get exclusive Warp goodies when you refer someone*";
-+const REWARD_INTRO: &str = "Get exclusive ZischT goodies when you refer someone*";
- const REWARD_INTRO_FONT_SIZE: f32 = 14.;
- const REWARD_SECTION_VERTICAL_SPACING: f32 = 24.;
- 
 diff --git a/app/src/settings_view/scripting_page.rs b/app/src/settings_view/scripting_page.rs
 index 0100694..4ef5845 100644
 --- a/app/src/settings_view/scripting_page.rs
@@ -3120,7 +2995,7 @@ index 04b3995..02ef588 100644
              /*bordered=*/ false,
              WorkspaceAction::FixSettingsWithOz { error_description },
 diff --git a/app/src/settings_view/teams_page.rs b/app/src/settings_view/teams_page.rs
-index 7f5cfc4..1f8e47a 100644
+index 7f5cfc4..34b4ee5 100644
 --- a/app/src/settings_view/teams_page.rs
 +++ b/app/src/settings_view/teams_page.rs
 @@ -2502,9 +2502,9 @@ impl TeamsWidget {
@@ -3135,27 +3010,6 @@ index 7f5cfc4..1f8e47a 100644
          };
  
          let additional_members_cost_money_msg = if team_metadata.billing_metadata.is_on_scale_plan()
-@@ -3493,7 +3493,7 @@ impl TeamsWidget {
- 
-         let domain = current_user_email.split('@').nth(1).unwrap_or("");
-         let team_discoverability_instructions =
--            format!("Allow Warp users with an @{domain} email to find and join the team.");
-+            format!("Allow ZischT users with an @{domain} email to find and join the team.");
-         let subtext = self.render_sub_text(
-             team_discoverability_instructions,
-             appearance,
-@@ -4530,9 +4530,9 @@ impl TeamsWidget {
-             .with_margin_left(-4.)
-             .finish();
-             let checkbox_row_text = if let Some(domain) = view.auth_state.user_email_domain() {
--                format!("Allow Warp users with an @{domain} email to find and join the team.")
-+                format!("Allow ZischT users with an @{domain} email to find and join the team.")
-             } else {
--                "Allow Warp users with the same email domain as you to find and join the team."
-+                "Allow ZischT users with the same email domain as you to find and join the team."
-                     .to_string()
-             };
-             let checkbox_row = Container::new(
 diff --git a/app/src/settings_view/update_environment_form.rs b/app/src/settings_view/update_environment_form.rs
 index 2c28071..4314423 100644
 --- a/app/src/settings_view/update_environment_form.rs
@@ -3170,7 +3024,7 @@ index 2c28071..4314423 100644
          let button = Hoverable::new(
              self.suggest_image_button_mouse_state.clone(),
 diff --git a/app/src/settings_view/warp_agent_page.rs b/app/src/settings_view/warp_agent_page.rs
-index 8c070ad..28244af 100644
+index 8c070ad..f12eca0 100644
 --- a/app/src/settings_view/warp_agent_page.rs
 +++ b/app/src/settings_view/warp_agent_page.rs
 @@ -288,8 +288,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
@@ -3184,25 +3038,7 @@ index 8c070ad..28244af 100644
                  ),
                  builder(SettingsAction::WarpAgent(
                      WarpAgentPageAction::ToggleShowOzUpdatesInZeroState,
-@@ -1991,7 +1991,7 @@ impl WarpAgentPageView {
-                     ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
-                         let toast = DismissibleToast::default(
-                             "Opening your browser to connect your ChatGPT subscription. You may \
--                             be asked to sign in to Warp first…"
-+                             be asked to sign in to ZischT first…"
-                                 .to_string(),
-                         )
-                         .with_object_id(CHATGPT_OAUTH_CONNECT_TOAST_OBJECT_ID.to_string())
-@@ -2099,7 +2099,7 @@ impl WarpAgentPageView {
-         let message = match failure {
-             ChatGPTConnectFailure::AlreadyLinked => {
-                 "Couldn't connect your ChatGPT subscription. That ChatGPT account is already \
--                 connected to a different Warp account, or this Warp account already has a \
-+                 connected to a different ZischT account, or this ZischT account already has a \
-                  ChatGPT account connected. Disconnect it first, then try again."
-             }
-             ChatGPTConnectFailure::EmailUnverified => {
-@@ -2107,12 +2107,12 @@ impl WarpAgentPageView {
+@@ -2107,7 +2107,7 @@ impl WarpAgentPageView {
                   account with OpenAI, then try again."
              }
              ChatGPTConnectFailure::Denied => {
@@ -3211,12 +3047,6 @@ index 8c070ad..28244af 100644
                   to use your plan."
              }
              ChatGPTConnectFailure::AccountMismatch => {
-                 "Couldn't connect your ChatGPT subscription. Your browser is signed in to a \
--                 different Warp account than this one. Sign in to this account in the browser, \
-+                 different ZischT account than this one. Sign in to this account in the browser, \
-                  then try again."
-             }
-             ChatGPTConnectFailure::Unknown => {
 @@ -2430,7 +2430,7 @@ impl WarpAgentPageView {
          let global_ai_sign_up_button = MouseStateHandle::default();
          PageType::new_categorized(
@@ -3276,7 +3106,7 @@ index 8c070ad..28244af 100644
          if show_provider_keys {
              add_paragraph(vec![FormattedTextFragment::plain_text(
 -                "Use your own API keys from model providers for Warp Agent. API keys are used to make requests to your chosen model provider. Using auto models or models you do not have available API keys for will consume Warp credits.",
-+                "Use your own API keys from model providers for Agent. API keys are used to make requests to your chosen model provider. Using auto models or models you do not have available API keys for will consume Warp credits.",
++                "Use your own API keys from model providers for the built-in agent. API keys are used to make requests to your chosen model provider. Using auto models or models you do not have available API keys for will consume Warp credits.",
              )]);
          }
  
@@ -3587,7 +3417,7 @@ index 5376f61..c05bb33 100644
      // Records whether the app has been added as a login item.
      // If it has, we don't try to add it again unless the user explicitly
 diff --git a/app/src/terminal/input.rs b/app/src/terminal/input.rs
-index da2c779..1424914 100644
+index da2c779..b1b004e 100644
 --- a/app/src/terminal/input.rs
 +++ b/app/src/terminal/input.rs
 @@ -447,26 +447,26 @@ const AGENT_MODE_AI_DISABLED_AUTODETECTION_DISABLED_HINT_TEXT: &str = "Run comma
@@ -3651,21 +3481,12 @@ index da2c779..1424914 100644
                      // and submit the prompt to the running remote VM. Or, auto close and reopen the link.
                      self.show_ephemeral_error_toast(
 -                        "This pane is out of date. Reopen the Oz session link in a new pane and try submitting again.",
-+                        "This pane is out of date. Reopen the Agent session link in a new pane and try submitting again.",
++                        "This pane is out of date. Reopen the agent session link in a new pane and try submitting again.",
                          ctx,
                      );
                  }
-@@ -4966,7 +4966,7 @@ impl Input {
-         ToastStack::handle(ctx).update(ctx, |ts, ctx| {
-             ts.add_ephemeral_toast(
-                 DismissibleToast::error(
--                    "Custom models can't run in the cloud. Switch to a Warp model to hand off."
-+                    "Custom models can't run in the cloud. Switch to a ZischT model to hand off."
-                         .to_owned(),
-                 ),
-                 window_id,
 diff --git a/app/src/terminal/input/slash_commands/mod.rs b/app/src/terminal/input/slash_commands/mod.rs
-index bd38e4e..60fcd9f 100644
+index bd38e4e..7bfe966 100644
 --- a/app/src/terminal/input/slash_commands/mod.rs
 +++ b/app/src/terminal/input/slash_commands/mod.rs
 @@ -524,7 +524,7 @@ impl Input {
@@ -3673,7 +3494,7 @@ index bd38e4e..60fcd9f 100644
                  if needs_session_attachment {
                      show_error_toast(
 -                        "Reopen the Oz session link in a new pane to send a query.".to_string(),
-+                        "Reopen the Agent session link in a new pane to send a query.".to_string(),
++                        "Reopen the agent session link in a new pane to send a query.".to_string(),
                          ctx,
                      );
                      return true;
@@ -3682,7 +3503,7 @@ index bd38e4e..60fcd9f 100644
                  if !conversation_is_cloud_oz_for_slash_command(conversation_id, ctx) {
                      show_error_toast(
 -                        "/continue-locally is only available for cloud Oz conversations".to_owned(),
-+                        "/continue-locally is only available for cloud Agent conversations".to_owned(),
++                        "/continue-locally is only available for cloud agent conversations".to_owned(),
                          ctx,
                      );
                      return true;
@@ -3727,32 +3548,6 @@ index 650f7cc..1be22ce 100644
      },
      saved_prompt: SavedPrompt {
          type: PromptSelection,
-diff --git a/app/src/terminal/shared_session/sharer/network.rs b/app/src/terminal/shared_session/sharer/network.rs
-index b56b89c..aa96f5c 100644
---- a/app/src/terminal/shared_session/sharer/network.rs
-+++ b/app/src/terminal/shared_session/sharer/network.rs
-@@ -2035,7 +2035,7 @@ pub fn failed_to_add_guests_user_error(reason: &FailedToAddGuestsReason) -> Stri
-     match reason {
-         FailedToAddGuestsReason::Invalid => "Something went wrong. Please try again.",
-         FailedToAddGuestsReason::NotWarpUsers => {
--            "One or more emails were not associated with Warp accounts."
-+            "One or more emails were not associated with ZischT accounts."
-         }
-         FailedToAddGuestsReason::GuestAlreadyAdded => {
-             "One or more emails have already been added to the session."
-diff --git a/app/src/terminal/shared_session/viewer/terminal_manager.rs b/app/src/terminal/shared_session/viewer/terminal_manager.rs
-index fc2c5d9..531ab73 100644
---- a/app/src/terminal/shared_session/viewer/terminal_manager.rs
-+++ b/app/src/terminal/shared_session/viewer/terminal_manager.rs
-@@ -1449,7 +1449,7 @@ impl TerminalManager {
-                     view.update(ctx, |terminal_view, ctx| {
-                         let reason_string = match reason {
-                             session_sharing_protocol::common::FailedToAddGuestsReason::NotWarpUsers => {
--                                "One or more of the emails are not Warp users.".to_owned()
-+                                "One or more of the emails are not ZischT users.".to_owned()
-                             }
-                             session_sharing_protocol::common::FailedToAddGuestsReason::GuestAlreadyAdded => {
-                                 "One or more of the guests has already been added.".to_owned()
 diff --git a/app/src/terminal/shell_recovery.rs b/app/src/terminal/shell_recovery.rs
 index a174f77..b7606dc 100644
 --- a/app/src/terminal/shell_recovery.rs
@@ -3910,7 +3705,7 @@ index 6a63e6b..3fae1dc 100644
              )),
              OpenFilesPalette { .. } => Custom(AccessibilityContent::new_without_help(
 diff --git a/app/src/terminal/view/ambient_agent/auth_secret_ftux_view.rs b/app/src/terminal/view/ambient_agent/auth_secret_ftux_view.rs
-index 0034f35..1136358 100644
+index 0034f35..7554488 100644
 --- a/app/src/terminal/view/ambient_agent/auth_secret_ftux_view.rs
 +++ b/app/src/terminal/view/ambient_agent/auth_secret_ftux_view.rs
 @@ -759,7 +759,7 @@ impl AuthSecretFtuxView {
@@ -3922,15 +3717,6 @@ index 0034f35..1136358 100644
              };
              Text::new_inline(description, font_family, DESCRIPTION_FONT_SIZE)
                  .with_color(theme.foreground().into())
-@@ -782,7 +782,7 @@ impl AuthSecretFtuxView {
-             .map(|info| info.learn_more_url)
-             .unwrap_or_else(|| learn_more_url_for_harness(self.harness));
-         let learn_more_label =
--            format!("Learn more about authentication for {harness_name} in Warp.");
-+            format!("Learn more about authentication for {harness_name} in ZischT.");
-         let learn_more = Hoverable::new(self.learn_more_mouse_state.clone(), move |state| {
-             let color = if state.is_hovered() {
-                 accent_color
 diff --git a/app/src/terminal/view/ambient_agent/first_time_setup.rs b/app/src/terminal/view/ambient_agent/first_time_setup.rs
 index a69f44a..d596864 100644
 --- a/app/src/terminal/view/ambient_agent/first_time_setup.rs
@@ -3972,9 +3758,27 @@ index a69f44a..d596864 100644
              FormattedTextFragment::hyperlink("Visit docs", "https://docs.warp.dev/platform/"),
          ];
 diff --git a/app/src/terminal/view/ambient_agent/first_time_setup_tests.rs b/app/src/terminal/view/ambient_agent/first_time_setup_tests.rs
-index bd7d416..119f9fb 100644
+index bd7d416..bbc52f4 100644
 --- a/app/src/terminal/view/ambient_agent/first_time_setup_tests.rs
 +++ b/app/src/terminal/view/ambient_agent/first_time_setup_tests.rs
+@@ -8,7 +8,7 @@ fn trial_banner_shows_dollars_when_grants_carry_a_dollar_value() {
+     };
+     assert_eq!(
+         credits.banner_text(),
+-        "You have $1.80 of free usage for Oz cloud agents."
++        "You have $1.80 of free usage for cloud agents."
+     );
+ }
+ 
+@@ -20,7 +20,7 @@ fn trial_banner_falls_back_to_credits() {
+     };
+     assert_eq!(
+         credits.banner_text(),
+-        "You have 100 free credits to use on Oz cloud agents."
++        "You have 100 free credits to use on cloud agents."
+     );
+     let one_credit = TrialCredits {
+         credits: 1,
 @@ -28,6 +28,6 @@ fn trial_banner_falls_back_to_credits() {
      };
      assert_eq!(
@@ -3997,7 +3801,7 @@ index 862a84f..3a9bebb 100644
          body_color,
          background,
 diff --git a/app/src/terminal/view/ambient_agent/harness_selector.rs b/app/src/terminal/view/ambient_agent/harness_selector.rs
-index 9ac252e..1c3292c 100644
+index 9ac252e..35f44a8 100644
 --- a/app/src/terminal/view/ambient_agent/harness_selector.rs
 +++ b/app/src/terminal/view/ambient_agent/harness_selector.rs
 @@ -223,7 +223,7 @@ impl HarnessSelector {
@@ -4005,7 +3809,7 @@ index 9ac252e..1c3292c 100644
              button.set_tooltip(
                  Some(if is_locked_to_oz {
 -                    "This conversation is with the Warp Agent, so the cloud handoff will also use Warp"
-+                    "This conversation is with the Agent, so the cloud handoff will also use ZischT"
++                    "This conversation is with the Agent, so the cloud handoff will also use Warp"
                  } else {
                      BUTTON_TOOLTIP
                  }),
@@ -4139,7 +3943,7 @@ index a48a86b..8b8619c 100644
  
      pub fn action(&self) -> TerminalAction {
 diff --git a/app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs b/app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs
-index 203afc8..dd8ad52 100644
+index 203afc8..dd4c0f7 100644
 --- a/app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs
 +++ b/app/src/terminal/view/block_onboarding/onboarding_drive_sharing_block.rs
 @@ -44,9 +44,9 @@ impl Entity for OnboardingDriveSharingBlock {
@@ -4150,7 +3954,7 @@ index 203afc8..dd8ad52 100644
 +const TITLE_TEXT: &str = "Sharing in Drive";
  const BODY_TEXT: &[&str] = &[
 -    "You can now share drive objects, in Warp or on the web, with anyone - Warp user or not. Click Share in the Warp Drive menu or the pane header to share via link or email.",
-+    "You can now share drive objects, in ZischT or on the web, with anyone - ZischT user or not. Click Share in the Drive menu or the pane header to share via link or email.",
++    "You can now share drive objects, in ZischT or on the web, with anyone - Warp user or not. Click Share in the Drive menu or the pane header to share via link or email.",
      "You’ll be able to modify the access permissions any time.",
  ];
  
@@ -4280,19 +4084,6 @@ index ea62a16..68716fe 100644
              buttons,
              content: Some(content),
              close_button: Some(close_button),
-diff --git a/app/src/terminal/view/inline_banner/aws_bedrock_login.rs b/app/src/terminal/view/inline_banner/aws_bedrock_login.rs
-index 81d37da..088ea3d 100644
---- a/app/src/terminal/view/inline_banner/aws_bedrock_login.rs
-+++ b/app/src/terminal/view/inline_banner/aws_bedrock_login.rs
-@@ -64,7 +64,7 @@ pub fn render_aws_bedrock_login_banner(
- 
-     // Use sub_text_color for description to differentiate from title
-     let description_text = warpui::elements::Text::new(
--        "Your Warp admin has enabled AWS Bedrock for your team.",
-+        "Your ZischT admin has enabled AWS Bedrock for your team.",
-         appearance.ui_font_family(),
-         appearance.monospace_font_size() - 2.,
-     )
 diff --git a/app/src/terminal/view/inline_banner/notifications_discovery.rs b/app/src/terminal/view/inline_banner/notifications_discovery.rs
 index fb1b8f5..1c3940a 100644
 --- a/app/src/terminal/view/inline_banner/notifications_discovery.rs
@@ -4404,20 +4195,18 @@ index ec68a8d..7bc7736 100644
                  ))
              }
 diff --git a/app/src/terminal/view/shared_session/conversation_ended_tombstone_view.rs b/app/src/terminal/view/shared_session/conversation_ended_tombstone_view.rs
-index 28befe1..4ea5eb7 100644
+index 28befe1..7171311 100644
 --- a/app/src/terminal/view/shared_session/conversation_ended_tombstone_view.rs
 +++ b/app/src/terminal/view/shared_session/conversation_ended_tombstone_view.rs
-@@ -235,8 +235,8 @@ impl ConversationEndedTombstoneView {
+@@ -235,7 +235,7 @@ impl ConversationEndedTombstoneView {
              } else {
                  conversation_id.map(|conv_id| {
                      ctx.add_typed_action_view(move |_| {
 -                        ActionButton::new("Open in Warp", PrimaryTheme)
--                            .with_tooltip("Open this conversation in the Warp desktop app")
 +                        ActionButton::new("Open in ZischT", PrimaryTheme)
-+                            .with_tooltip("Open this conversation in the ZischT desktop app")
+                             .with_tooltip("Open this conversation in the Warp desktop app")
                              .on_click(move |ctx| {
                                  ctx.dispatch_typed_action(
-                                     ConversationEndedTombstoneAction::OpenInWarp(conv_id),
 diff --git a/app/src/terminal/view/shell_terminated_banner.rs b/app/src/terminal/view/shell_terminated_banner.rs
 index 3def621..2e192d8 100644
 --- a/app/src/terminal/view/shell_terminated_banner.rs
@@ -4434,7 +4223,7 @@ index 3def621..2e192d8 100644
              )
              .into(),
 diff --git a/app/src/terminal/view/ssh_remote_server_choice_view.rs b/app/src/terminal/view/ssh_remote_server_choice_view.rs
-index 8d30826..49a4384 100644
+index 8d30826..fef330e 100644
 --- a/app/src/terminal/view/ssh_remote_server_choice_view.rs
 +++ b/app/src/terminal/view/ssh_remote_server_choice_view.rs
 @@ -74,9 +74,9 @@ impl SshRemoteServerChoiceView {
@@ -4454,7 +4243,7 @@ index 8d30826..49a4384 100644
                      "Continue without installing".to_string(),
                      Some(
 -                        "You'll still get a Warpified experience just without the coding \
-+                        "You'll still get an integrated experience just without the coding \
++                        "You'll still get shell integration, just without the coding \
                           features."
                              .to_string(),
                      ),
@@ -4468,7 +4257,7 @@ index 8d30826..49a4384 100644
                  Some(Box::new(|ctx| {
                      ctx.dispatch_typed_action(SshRemoteServerChoiceViewAction::OpenWarpifySettings);
 diff --git a/app/src/terminal/view/ssh_remote_server_failed_banner.rs b/app/src/terminal/view/ssh_remote_server_failed_banner.rs
-index 1896121..c2f1980 100644
+index 1896121..9c2e7fa 100644
 --- a/app/src/terminal/view/ssh_remote_server_failed_banner.rs
 +++ b/app/src/terminal/view/ssh_remote_server_failed_banner.rs
 @@ -15,10 +15,10 @@ use warpui::{AppContext, Element, Entity, SingletonEntity, TypedActionView, View
@@ -4480,7 +4269,7 @@ index 1896121..c2f1980 100644
  
  const BANNER_BODY: &str = "While advanced features like file browsing and code review are currently \
 -    disabled, the rest of your Warpified experience is fully available.";
-+    disabled, the rest of your integrated experience is fully available.";
++    disabled, shell integration is otherwise fully available.";
  
  #[derive(Clone, Debug)]
  pub enum SshRemoteServerFailedBannerAction {
@@ -4585,7 +4374,7 @@ index acbc94d..a302af9 100644
  
  // NOTE: This setting has been unified into `enable_ssh_warpification` and is no
 diff --git a/app/src/terminal/warpify/success_block.rs b/app/src/terminal/warpify/success_block.rs
-index 397cc91..da3bc3a 100644
+index 397cc91..1565c84 100644
 --- a/app/src/terminal/warpify/success_block.rs
 +++ b/app/src/terminal/warpify/success_block.rs
 @@ -111,9 +111,9 @@ impl WarpifySuccessBlock {
@@ -4605,38 +4394,10 @@ index 397cc91..da3bc3a 100644
      pub fn render_title_ui(&self, theme: &WarpTheme, appearance: &Appearance) -> Box<dyn Element> {
          let header_contents = render::build_header_row(
 -            "Session Warpified",
-+            "Session integrated",
++            "Shell integration enabled",
              Icon::new(UiIcon::Warp.into(), theme.active_ui_detail()),
              theme,
              appearance,
-diff --git a/app/src/themes/default_themes.rs b/app/src/themes/default_themes.rs
-index 69ced4c..2b7b660 100644
---- a/app/src/themes/default_themes.rs
-+++ b/app/src/themes/default_themes.rs
-@@ -581,7 +581,7 @@ pub(super) fn sent_referral_reward() -> WarpTheme {
-             source: bundled_or_fetched_asset!("jpg/sent_referral_reward_bg.jpg"),
-             opacity: 100,
-         }),
--        Some("Warp Referral".to_string()),
-+        Some("ZischT Referral".to_string()),
-     )
- }
- 
-diff --git a/app/src/themes/theme.rs b/app/src/themes/theme.rs
-index e5041e9..16ea400 100644
---- a/app/src/themes/theme.rs
-+++ b/app/src/themes/theme.rs
-@@ -130,8 +130,8 @@ impl std::fmt::Display for ThemeKind {
-             ThemeKind::Phenomenon => "Phenomenon",
-             ThemeKind::SolarFlare => "Solar Flare",
-             ThemeKind::Adeberry => "Adeberry",
--            ThemeKind::SentReferralReward => "Warp Referral",
--            ThemeKind::ReceivedReferralReward => "Referred to Warp",
-+            ThemeKind::SentReferralReward => "ZischT Referral",
-+            ThemeKind::ReceivedReferralReward => "Referred to ZischT",
-             ThemeKind::Custom(custom_theme) => custom_theme.name.as_str(),
-             ThemeKind::CustomBase16(custom_theme) => custom_theme.name.as_str(),
-             ThemeKind::InMemory(in_memory_theme) => in_memory_theme.name.as_str(),
 diff --git a/app/src/tips/tip_view.rs b/app/src/tips/tip_view.rs
 index bbff60e..bf60024 100644
 --- a/app/src/tips/tip_view.rs
@@ -4659,19 +4420,6 @@ index bbff60e..bf60024 100644
                  TipAction::ThemePicker,
                  ctx,
              ),
-diff --git a/app/src/tui/mcp.rs b/app/src/tui/mcp.rs
-index 44490f3..3b3494d 100644
---- a/app/src/tui/mcp.rs
-+++ b/app/src/tui/mcp.rs
-@@ -74,7 +74,7 @@ impl TuiMcpServerSource {
-                 .as_ref()
-                 .map(|creator| format!("shared by {creator}"))
-                 .unwrap_or_else(|| "shared by a team member".to_owned()),
--            Self::Gallery => "shared by Warp".to_owned(),
-+            Self::Gallery => "shared by ZischT".to_owned(),
-             Self::FileBased { sources } => {
-                 let labels = sources
-                     .iter()
 diff --git a/app/src/uri/browser_url_handler.rs b/app/src/uri/browser_url_handler.rs
 index 0d663ea..9c78360 100644
 --- a/app/src/uri/browser_url_handler.rs
@@ -4711,53 +4459,6 @@ index c6b0105..2f5c706 100644
  #
  #
  # Use this to start a certain configuration of windows, tabs, and panes.
-diff --git a/app/src/wasm_nux_dialog.rs b/app/src/wasm_nux_dialog.rs
-index 2d9e46a..09b5c4c 100644
---- a/app/src/wasm_nux_dialog.rs
-+++ b/app/src/wasm_nux_dialog.rs
-@@ -165,18 +165,18 @@ impl View for WasmNUXDialog {
- 
-         let dialog = if self.requested_download {
-             Dialog::new(
--                "Open in Warp Desktop?".to_string(),
-+                "Open in ZischT Desktop?".to_string(),
-                 Some("Future links will automatically open on desktop.".to_string()),
-                 dialog_styles,
-             )
-             .with_bottom_row_child(Self::render_dialog_button(
--                "Open in Warp",
-+                "Open in ZischT",
-                 WasmNUXDialogAction::OpenNativeAndClose,
-                 &self.confirm_mouse_state,
-                 appearance,
-             ))
-         } else if app_install_detected == &UserAppInstallStatus::NotDetected {
--            Dialog::new("Download Warp Desktop?".to_string(), None, dialog_styles)
-+            Dialog::new("Download ZischT Desktop?".to_string(), None, dialog_styles)
-                 .with_child(
-                     Flex::column()
-                         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-@@ -184,7 +184,7 @@ impl View for WasmNUXDialog {
-                         .with_child(
-                             appearance
-                                 .ui_builder()
--                                .span("Warp is the intelligent terminal with AI and your dev team's knowledge built-in.")
-+                                .span("ZischT is the intelligent terminal with AI and your dev team's knowledge built-in.")
-                                 .with_style(UiComponentStyles {
-                                     font_weight: Some(Weight::Thin),
-                                     font_color: Some(
-@@ -229,9 +229,9 @@ impl View for WasmNUXDialog {
-                 ))
-         } else {
-             let object_kind = match web_intent_parser::current_web_intent() {
--                Some(WebIntent::DriveObject(_)) => "Warp Drive objects",
-+                Some(WebIntent::DriveObject(_)) => "Drive objects",
-                 Some(WebIntent::SessionView(_)) => "shared sessions",
--                _ => "Warp links",
-+                _ => "ZischT links",
-             };
- 
-             Dialog::new(
 diff --git a/app/src/workflows/workflow_view.rs b/app/src/workflows/workflow_view.rs
 index c618f6d..9f034d4 100644
 --- a/app/src/workflows/workflow_view.rs
@@ -4873,32 +4574,6 @@ index fa55f00..f920d01 100644
          appearance.ui_font_family(),
          20.,
      )
-diff --git a/app/src/workspace/home.rs b/app/src/workspace/home.rs
-index 7dbd0e8..92ab472 100644
---- a/app/src/workspace/home.rs
-+++ b/app/src/workspace/home.rs
-@@ -8,15 +8,15 @@ use warpui::ViewContext;
- use super::view::Workspace;
- use crate::pane_group::{AnyPaneContent, FilePane};
- 
--const WARP_HOME_TITLE: &str = "Welcome to Warp on Web";
-+const WARP_HOME_TITLE: &str = "Welcome to ZischT on Web";
- const WARP_HOME_CONTENT: &str = r#"
--Welcome to Warp on Web - your browser-based home for Warp! 
--Use Warp on Web to:
-+Welcome to ZischT on Web - your browser-based home for ZischT! 
-+Use ZischT on Web to:
- * Join Shared Sessions
--* Create, View, and Edit Warp Drive Objects
--* Manage your Warp Settings
-+* Create, View, and Edit Drive Objects
-+* Manage your ZischT Settings
- 
--Warp on Web can also be used by your teammates and peers who don't have Warp downloaded yet to view your shared sessions, notebooks, and workflows."#;
-+ZischT on Web can also be used by your teammates and peers who don't have ZischT downloaded yet to view your shared sessions, notebooks, and workflows."#;
- 
- /// Create a static "home page" pane.
- pub fn create_home_pane(ctx: &mut ViewContext<Workspace>) -> Box<dyn AnyPaneContent> {
 diff --git a/app/src/workspace/mod.rs b/app/src/workspace/mod.rs
 index 1c1f229..03c043d 100644
 --- a/app/src/workspace/mod.rs
@@ -5055,7 +4730,7 @@ index 1c1f229..03c043d 100644
          )
          .with_context_predicate(id!("Workspace")),
 diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
-index d4cbc7e..362caa9 100644
+index d4cbc7e..a57f091 100644
 --- a/app/src/workspace/view.rs
 +++ b/app/src/workspace/view.rs
 @@ -587,7 +587,7 @@ const TAB_BAR_PILL_WIDTH: f32 = 100.;
@@ -5201,15 +4876,6 @@ index d4cbc7e..362caa9 100644
                                  .with_link(link);
  
                              stack.add_ephemeral_toast(toast, ctx);
-@@ -16247,7 +16247,7 @@ impl Workspace {
-                 "Your conversation hasn't synced to the cloud yet. Try sending another message, then hand off again."
-             }
-             HandoffPrepareError::InvalidModel => {
--                "Custom models can't run in the cloud. Switch to a Warp model to hand off."
-+                "Custom models can't run in the cloud. Switch to a ZischT model to hand off."
-             }
-             HandoffPrepareError::EmptySourceAndPrompt => {
-                 "Nothing to hand off — start a conversation first."
 @@ -18591,7 +18591,7 @@ impl Workspace {
                                          .contains_ai_document(&ai_doc_id, ctx)
                                  }) {
@@ -5323,7 +4989,7 @@ index d4cbc7e..362caa9 100644
              RunAISuggestedCommand(code) => {
                  let command = code.trim().to_string();
 -                let workflow = Workflow::new("Command from Oz", command);
-+                let workflow = Workflow::new("Command from Agent", command);
++                let workflow = Workflow::new("Command from the agent", command);
                  self.run_workflow_in_active_input(
                      &WorkflowType::AIGenerated {
                          workflow,
@@ -5492,33 +5158,27 @@ index 7163ce4..d10e16a 100644
              ),
              Self::Loaded {
 diff --git a/crates/ai/src/geap_credentials.rs b/crates/ai/src/geap_credentials.rs
-index a32b920..6608943 100644
+index a32b920..f58e3b7 100644
 --- a/crates/ai/src/geap_credentials.rs
 +++ b/crates/ai/src/geap_credentials.rs
-@@ -163,9 +163,9 @@ impl LoadGeapCredentialsError {
-     pub fn user_facing(&self) -> (String, String, GeapRecoveryAction) {
+@@ -164,7 +164,7 @@ impl LoadGeapCredentialsError {
          match self {
              Self::MintIdentityToken { .. } => (
--                "Couldn't authenticate with Warp".to_string(),
+                 "Couldn't authenticate with Warp".to_string(),
 -                "Warp couldn't create Gemini Enterprise credentials. Check your network \
--                 connection and that you're signed in to Warp, then try again."
-+                "Couldn't authenticate with ZischT".to_string(),
 +                "ZischT couldn't create Gemini Enterprise credentials. Check your network \
-+                 connection and that you're signed in to ZischT, then try again."
+                  connection and that you're signed in to Warp, then try again."
                      .to_string(),
                  GeapRecoveryAction::Retry,
-             ),
-@@ -187,8 +187,8 @@ impl LoadGeapCredentialsError {
+@@ -187,7 +187,7 @@ impl LoadGeapCredentialsError {
              ),
              Self::ImpersonateServiceAccount { status, .. } if is_admin_config_status(*status) => (
                  "Gemini Enterprise service account access is misconfigured".to_string(),
 -                "Warp couldn't obtain credentials for the service account configured by your \
--                 team admin. Ask them to verify the service account email, confirm the Warp \
 +                "ZischT couldn't obtain credentials for the service account configured by your \
-+                 team admin. Ask them to verify the service account email, confirm the ZischT \
+                  team admin. Ask them to verify the service account email, confirm the Warp \
                   workload identity has the Workload Identity User role on that service account, \
                   and ensure the IAM Service Account Credentials API is enabled."
-                     .to_string(),
 @@ -243,12 +243,12 @@ impl GeapCredentialsState {
          match self {
              Self::Missing => (
@@ -5618,6 +5278,81 @@ index f16867e..efa5d88 100644
               is used"
          ));
          return Ok(Some(LOOP_LIMIT_HOST_CAP));
+diff --git a/crates/ai/src/hooks/adapters/cursor/config_tests.rs b/crates/ai/src/hooks/adapters/cursor/config_tests.rs
+index ad89db1..e8693cc 100644
+--- a/crates/ai/src/hooks/adapters/cursor/config_tests.rs
++++ b/crates/ai/src/hooks/adapters/cursor/config_tests.rs
+@@ -99,16 +99,16 @@ fn the_full_config_parses_every_event_with_its_options() {
+     assert_eq!(
+         parsed.warnings,
+         vec![
+-            "sessionEnd[0]: Warp does not fire sessionEnd yet; this hook will never run",
+-            "subagentStop[0]: Warp does not fire subagentStop yet; this hook will never run",
++            "sessionEnd[0]: ZischT does not fire sessionEnd yet; this hook will never run",
++            "subagentStop[0]: ZischT does not fire subagentStop yet; this hook will never run",
+             "beforeShellExecution[1]: prompt hooks are not supported yet; it was skipped",
+-            "beforeReadFile[0]: Warp does not fire beforeReadFile yet; this hook will never run",
+-            "afterFileEdit[0]: Warp does not fire afterFileEdit yet; this hook will never run",
+-            "preCompact[0]: Warp does not fire preCompact yet; this hook will never run",
+-            "stop[0]: loop_limit null asks for no limit; Warp caps follow-ups at 8",
+-            "beforeTabFileRead[0]: Warp has no beforeTabFileRead moment; this hook will never run",
+-            "afterTabFileEdit[0]: Warp has no afterTabFileEdit moment; this hook will never run",
+-            "workspaceOpen[0]: Warp has no workspaceOpen moment; this hook will never run",
++            "beforeReadFile[0]: ZischT does not fire beforeReadFile yet; this hook will never run",
++            "afterFileEdit[0]: ZischT does not fire afterFileEdit yet; this hook will never run",
++            "preCompact[0]: ZischT does not fire preCompact yet; this hook will never run",
++            "stop[0]: loop_limit null asks for no limit; ZischT caps follow-ups at 8",
++            "beforeTabFileRead[0]: ZischT has no beforeTabFileRead moment; this hook will never run",
++            "afterTabFileEdit[0]: ZischT has no afterTabFileEdit moment; this hook will never run",
++            "workspaceOpen[0]: ZischT has no workspaceOpen moment; this hook will never run",
+         ]
+     );
+ }
+@@ -300,14 +300,14 @@ fn loop_limit_is_read_for_stop_hooks_and_capped() {
+     assert_eq!(parsed.definitions[0].loop_limit, Some(LOOP_LIMIT_HOST_CAP));
+     assert_eq!(
+         parsed.warnings,
+-        vec!["stop[0]: loop_limit 20 is above Warp's cap; 8 is used"]
++        vec!["stop[0]: loop_limit 20 is above ZischT's cap; 8 is used"]
+     );
+ 
+     let parsed = parse(&stop_file(r#"{ "command": "x", "loop_limit": null }"#)).expect("parses");
+     assert_eq!(parsed.definitions[0].loop_limit, Some(LOOP_LIMIT_HOST_CAP));
+     assert_eq!(
+         parsed.warnings,
+-        vec!["stop[0]: loop_limit null asks for no limit; Warp caps follow-ups at 8"]
++        vec!["stop[0]: loop_limit null asks for no limit; ZischT caps follow-ups at 8"]
+     );
+ 
+     for bad in ["-1", "1.5", "\"3\""] {
+@@ -352,11 +352,11 @@ fn events_warp_does_not_fire_are_parsed_with_a_warning_each() {
+     assert_eq!(
+         parsed.warnings.iter().collect::<BTreeSet<_>>(),
+         BTreeSet::from([
+-            &"afterFileEdit[0]: Warp does not fire afterFileEdit yet; this hook will never run"
++            &"afterFileEdit[0]: ZischT does not fire afterFileEdit yet; this hook will never run"
+                 .to_owned(),
+-            &"afterFileEdit[1]: Warp does not fire afterFileEdit yet; this hook will never run"
++            &"afterFileEdit[1]: ZischT does not fire afterFileEdit yet; this hook will never run"
+                 .to_owned(),
+-            &"workspaceOpen[0]: Warp has no workspaceOpen moment; this hook will never run"
++            &"workspaceOpen[0]: ZischT has no workspaceOpen moment; this hook will never run"
+                 .to_owned(),
+         ])
+     );
+diff --git a/crates/ai/src/hooks/adapters/cursor/mod_tests.rs b/crates/ai/src/hooks/adapters/cursor/mod_tests.rs
+index 9e480cc..09140ce 100644
+--- a/crates/ai/src/hooks/adapters/cursor/mod_tests.rs
++++ b/crates/ai/src/hooks/adapters/cursor/mod_tests.rs
+@@ -74,7 +74,7 @@ fn parse_turns_file_warnings_into_diagnostics_on_the_source() {
+         assert_eq!(warning.severity, DiagnosticSeverity::Warning);
+     }
+     assert!(config.warnings.iter().any(|warning| warning.message
+-        == "workspaceOpen[0]: Warp has no workspaceOpen moment; this hook will never run"));
++        == "workspaceOpen[0]: ZischT has no workspaceOpen moment; this hook will never run"));
+     assert_eq!(config.document, json(FULL_CONFIG));
+ }
+ 
 diff --git a/crates/computer_use_mcp/src/publish.rs b/crates/computer_use_mcp/src/publish.rs
 index c9ae169..9d1fcc9 100644
 --- a/crates/computer_use_mcp/src/publish.rs
@@ -5691,18 +5426,9 @@ index b090f86..27549bd 100644
      }
  }
 diff --git a/crates/mcp/src/oauth.rs b/crates/mcp/src/oauth.rs
-index 8ba1a6f..002f5e4 100644
+index 8ba1a6f..e85892a 100644
 --- a/crates/mcp/src/oauth.rs
 +++ b/crates/mcp/src/oauth.rs
-@@ -335,7 +335,7 @@ pub async fn make_authenticated_client(
-             "This MCP server asked for interactive OAuth, which cannot run in a headless or \
-              cloud agent. Either attach the server as a Warp-managed MCP so the platform \
-              supplies its credentials, or configure a static credential header backed by a \
--             managed secret. Authenticating the server in the Warp desktop app also works for \
-+             managed secret. Authenticating the server in the ZischT desktop app also works for \
-              runs on that same machine."
-                 .to_string(),
-         ));
 @@ -393,7 +393,7 @@ pub async fn make_authenticated_client(
          // Try dynamic client registration.
          let mut oauth_state = OAuthState::Unauthorized(auth_manager);
@@ -5801,7 +5527,7 @@ index 3a339b9..9b54ce6 100644
                      ),
                      step: StepStatus::new(0, total_steps),
 diff --git a/crates/onboarding/src/lib.rs b/crates/onboarding/src/lib.rs
-index 6224fd9..403e5c6 100644
+index 6224fd9..47caba4 100644
 --- a/crates/onboarding/src/lib.rs
 +++ b/crates/onboarding/src/lib.rs
 @@ -28,7 +28,7 @@ pub use callout::{OnboardingCalloutView, OnboardingKeybindings};
@@ -5809,7 +5535,7 @@ index 6224fd9..403e5c6 100644
  /// skip-login confirmation dialog so the two always stay in sync.
  pub const AI_FEATURES: &[&str] = &[
 -    "Use frontier and open-weight models with Warp Agent",
-+    "Use frontier and open-weight models with Agent",
++    "Use frontier and open-weight models with the built-in agent",
      "Hand off agent work to cloud agents",
      "Automatically diagnose and fix terminal errors",
      "Agentic control of long-running commands and TUIs",
@@ -5890,7 +5616,7 @@ index 80b56dc..0c1e6ee 100644
              appearance.ui_font_family(),
              14.,
 diff --git a/crates/onboarding/src/slides/ai_setup_slide.rs b/crates/onboarding/src/slides/ai_setup_slide.rs
-index f95522b..d3f6a47 100644
+index f95522b..563b711 100644
 --- a/crates/onboarding/src/slides/ai_setup_slide.rs
 +++ b/crates/onboarding/src/slides/ai_setup_slide.rs
 @@ -116,7 +116,7 @@ impl AiSetupSlide {
@@ -5898,7 +5624,7 @@ index f95522b..d3f6a47 100644
  
          let subtitle = FormattedTextElement::from_str(
 -            "Choose if you'd like to use Warp Agent or third party agents.",
-+            "Choose if you'd like to use Agent or third party agents.",
++            "Choose if you'd like to use the built-in agent or third party agents.",
              appearance.ui_font_family(),
              16.,
          )
@@ -5907,7 +5633,7 @@ index f95522b..d3f6a47 100644
              let label = appearance
                  .ui_builder()
 -                .paragraph("Use Warp Agent")
-+                .paragraph("Use Agent")
++                .paragraph("Use the built-in agent")
                  .with_style(UiComponentStyles {
                      font_size: Some(16.),
                      font_weight: Some(Weight::Semibold),
@@ -6039,18 +5765,9 @@ index fc1c639..c92bb58 100644
          let enter = Keystroke::parse("enter").unwrap_or_default();
          let next_button = self.next_button.render(
 diff --git a/crates/warp_cli/src/agent.rs b/crates/warp_cli/src/agent.rs
-index 36b67d4..99feb8a 100644
+index 36b67d4..4d5bc94 100644
 --- a/crates/warp_cli/src/agent.rs
 +++ b/crates/warp_cli/src/agent.rs
-@@ -303,7 +303,7 @@ impl ValueEnum for Harness {
-     fn to_possible_value(&self) -> Option<PossibleValue> {
-         let mut pv = match self {
-             Harness::Oz => {
--                PossibleValue::new("oz").help("Use Warp's built-in MAA infrastructure (default)")
-+                PossibleValue::new("oz").help("Use ZischT's built-in MAA infrastructure (default)")
-             }
-             Harness::Claude => PossibleValue::new("claude")
-                 .alias("claude-code")
 @@ -357,7 +357,7 @@ impl Harness {
  
      pub fn display_name(self) -> &'static str {
@@ -6083,7 +5800,7 @@ index 36b67d4..99feb8a 100644
      /// Execution harness for the agent run.
      ///
 -    /// "oz" (default) uses Warp Agent.
-+    /// "oz" (default) uses Agent.
++    /// "oz" (default) uses the built-in agent.
      /// "claude" delegates to the `claude` CLI.
      #[arg(long = "harness", value_name = "HARNESS", default_value_t = Harness::Oz, hide = true)]
      pub harness: Harness,
@@ -6096,17 +5813,8 @@ index 36b67d4..99feb8a 100644
      #[arg(long = "open")]
      pub open: bool,
  
-@@ -855,7 +855,7 @@ pub struct RunCloudArgs {
- 
-     /// Execution harness for the agent run.
-     ///
--    /// "oz" (the default) runs on Warp's built-in agent infrastructure. Other
-+    /// "oz" (the default) runs on ZischT's built-in agent infrastructure. Other
-     /// values delegate the run to an external agent CLI; see the possible
-     /// values below.
-     #[arg(long = "harness", value_name = "HARNESS", default_value_t = Harness::Oz)]
 diff --git a/crates/warp_cli/src/computer_use_mcp.rs b/crates/warp_cli/src/computer_use_mcp.rs
-index 6de7de4..3f7ea1e 100644
+index 6de7de4..ad09d43 100644
 --- a/crates/warp_cli/src/computer_use_mcp.rs
 +++ b/crates/warp_cli/src/computer_use_mcp.rs
 @@ -22,12 +22,12 @@ pub struct ComputerUseMcpArgs {
@@ -6114,28 +5822,28 @@ index 6de7de4..3f7ea1e 100644
      pub settle_ms: u64,
  
 -    /// The Oz run to attach screen recordings and reported screenshots to. Without one,
-+    /// The Agent run to attach screen recordings and reported screenshots to. Without one,
++    /// The agent run to attach screen recordings and reported screenshots to. Without one,
      /// recordings are saved locally and screenshots can't be reported.
      #[arg(long)]
      pub run_id: Option<String>,
  
 -    /// Where to save screen recordings that aren't attached to an Oz run. Defaults to a directory
-+    /// Where to save screen recordings that aren't attached to an Agent run. Defaults to a directory
++    /// Where to save screen recordings that aren't attached to an agent run. Defaults to a directory
      /// under the system's temporary directory.
      #[arg(long)]
      pub recordings_dir: Option<PathBuf>,
 diff --git a/crates/warp_cli/src/federate.rs b/crates/warp_cli/src/federate.rs
-index 44a1a1a..578aec9 100644
+index 44a1a1a..c36bfde 100644
 --- a/crates/warp_cli/src/federate.rs
 +++ b/crates/warp_cli/src/federate.rs
 @@ -1,14 +1,14 @@
  use clap::{Args, Subcommand};
  
 -/// Federated authentication between Oz and cloud providers.
-+/// Federated authentication between Agent and cloud providers.
++/// Federated authentication between Warp's cloud agents and cloud providers.
  ///
 -/// Oz supports OIDC federation to allow agents to securely authenticate to other systems
-+/// Agent supports OIDC federation to allow agents to securely authenticate to other systems
++/// Warp's cloud agent platform supports OIDC federation to allow agents to securely authenticate to other systems
  /// using short-lived credentials.
  #[derive(Debug, Clone, Subcommand)]
  pub enum FederateCommand {
@@ -6179,7 +5887,7 @@ index 687c203..1a96351 100644
      ReportExternalReference(ReportExternalReferenceArgs),
  
 diff --git a/crates/warp_cli/src/lib.rs b/crates/warp_cli/src/lib.rs
-index 24e0e9d..e3f5ab2 100644
+index 24e0e9d..369264c 100644
 --- a/crates/warp_cli/src/lib.rs
 +++ b/crates/warp_cli/src/lib.rs
 @@ -57,14 +57,14 @@ pub const SESSION_SHARING_SERVER_URL_OVERRIDE_ENV: &str = "WARP_SESSION_SHARING_
@@ -6286,18 +5994,6 @@ index 24e0e9d..e3f5ab2 100644
      #[command(subcommand)]
      Agent(crate::agent::AgentCommand),
  
-@@ -591,9 +584,9 @@ pub enum CliCommand {
-     #[command(subcommand)]
-     Memory(crate::memory_store::MemoryCommand),
- 
--    /// Log in to Warp.
-+    /// Log in to ZischT.
-     Login,
--    /// Log out of Warp.
-+    /// Log out of ZischT.
-     Logout,
-     /// Print information about the logged-in user.
-     Whoami,
 @@ -606,7 +599,7 @@ pub enum CliCommand {
      #[command(subcommand)]
      Integration(crate::integration::IntegrationCommand),
@@ -6312,7 +6008,7 @@ index 24e0e9d..e3f5ab2 100644
      Federate(crate::federate::FederateCommand),
  
 -    /// Support commands for agent harnesses to integrate with Oz.
-+    /// Support commands for agent harnesses to integrate with the agent.
++    /// Support commands for third-party agent harnesses.
      #[command(hide = true)]
      HarnessSupport(crate::harness_support::HarnessSupportArgs),
  
@@ -6350,19 +6046,6 @@ index 24e0e9d..e3f5ab2 100644
      #[cfg(not(target_family = "wasm"))]
      DumpSettingsSchema {
          /// Write the schema to this path instead of standard output.
-diff --git a/crates/warp_cli/src/lib_tests.rs b/crates/warp_cli/src/lib_tests.rs
-index b7735e1..85065c0 100644
---- a/crates/warp_cli/src/lib_tests.rs
-+++ b/crates/warp_cli/src/lib_tests.rs
-@@ -522,7 +522,7 @@ fn run_cloud_help_lists_harness_and_auth_secret_flags() {
- 
-     // Surfaced harness values keep their per-value descriptions.
-     assert!(
--        help.contains("Use Warp's built-in MAA infrastructure"),
-+        help.contains("Use ZischT's built-in MAA infrastructure"),
-         "help should describe the oz harness value:\n{help}"
-     );
-     assert!(
 diff --git a/crates/warp_cli/src/local_control/commands.rs b/crates/warp_cli/src/local_control/commands.rs
 index cc82eae..a6dd4c3 100644
 --- a/crates/warp_cli/src/local_control/commands.rs
@@ -6640,7 +6323,7 @@ index c5305d3..e45393e 100644
  }
  
 diff --git a/crates/warp_cli/src/model.rs b/crates/warp_cli/src/model.rs
-index ea48661..9a57db6 100644
+index ea48661..82ab230 100644
 --- a/crates/warp_cli/src/model.rs
 +++ b/crates/warp_cli/src/model.rs
 @@ -5,7 +5,7 @@ use crate::scope::TeamSelection;
@@ -6648,7 +6331,7 @@ index ea48661..9a57db6 100644
  #[derive(Debug, Clone, Subcommand)]
  pub enum ModelCommand {
 -    /// List available models for the Warp Agent harness. For third party harnesses,
-+    /// List available models for the Agent harness. For third party harnesses,
++    /// List available models for the built-in agent harness. For third party harnesses,
      /// consult third party harness docs for available models.
      List(ListModelsArgs),
  }
@@ -6657,7 +6340,7 @@ index ea48661..9a57db6 100644
      /// Override the base model used by this command.
      ///
 -    /// For the default Oz harness, use `oz model list` to see available model IDs.
-+    /// For the default Agent harness, use `oz model list` to see available model IDs.
++    /// For the default built-in agent harness, use `oz model list` to see available model IDs.
      ///
      /// For third-party harnesses (`--harness claude` or `--harness codex`), this
      /// sets the harness-specific model. The value is passed directly to the harness.
@@ -6698,22 +6381,9 @@ index 4385376..70172e3 100644
  }
  
 diff --git a/crates/warp_features/src/lib.rs b/crates/warp_features/src/lib.rs
-index a83f841..a370311 100644
+index a83f841..511db0f 100644
 --- a/crates/warp_features/src/lib.rs
 +++ b/crates/warp_features/src/lib.rs
-@@ -1308,10 +1308,10 @@ impl FeatureFlag {
-                 Some("Enables rendering markdown images inline in AI block list responses.")
-             }
-             CloudEnvironments => {
--                Some("Enables creating and managing Warp Environments via the CLI.")
-+                Some("Enables creating and managing ZischT Environments via the CLI.")
-             }
-             CreateEnvironmentSlashCommand => Some(
--                "Enables the /create environment slash command for setting up Warp Environments with custom configurations.",
-+                "Enables the /create environment slash command for setting up ZischT Environments with custom configurations.",
-             ),
-             GlobalSearch => Some("Enables global search in the left panel"),
-             BlocklistMarkdownTableRendering => {
 @@ -1321,7 +1321,7 @@ impl FeatureFlag {
                  Some("Enables rendering and interaction support for markdown tables in notebooks.")
              }
@@ -6723,6 +6393,19 @@ index a83f841..a370311 100644
              ),
              GitOperationsInCodeReview => Some(
                  "Enables commit, push, and create-PR actions directly from the code review panel.",
+diff --git a/crates/warp_logging/src/native.rs b/crates/warp_logging/src/native.rs
+index f8ae471..bc99feb 100644
+--- a/crates/warp_logging/src/native.rs
++++ b/crates/warp_logging/src/native.rs
+@@ -461,7 +461,7 @@ fn collect_log_paths_in(log_directory: &Path, logfile_name: &str) -> Result<Vec<
+ 
+     if files.is_empty() {
+         return Err(anyhow::anyhow!(
+-            "No warp logs were found for {logfile_name}"
++            "No ZischT logs were found for {logfile_name}"
+         ));
+     }
+ 
 diff --git a/crates/warp_search_core/src/data_source.rs b/crates/warp_search_core/src/data_source.rs
 index ab8dcbb..83726e5 100644
 --- a/crates/warp_search_core/src/data_source.rs
@@ -6737,7 +6420,7 @@ index ab8dcbb..83726e5 100644
              QueryFilter::PromptHistory => "prompt history",
              QueryFilter::Files => "files",
 diff --git a/crates/warp_terminal/src/local_tty/spawner.rs b/crates/warp_terminal/src/local_tty/spawner.rs
-index 2d84633..1877808 100644
+index 2d84633..328e2b3 100644
 --- a/crates/warp_terminal/src/local_tty/spawner.rs
 +++ b/crates/warp_terminal/src/local_tty/spawner.rs
 @@ -211,7 +211,7 @@ impl PtySpawner {
@@ -6745,7 +6428,7 @@ index 2d84633..1877808 100644
                      // err already contains the original message. We add some context on how to fix.
                      return Err(err.context(
 -                        "This can happen when env vars in the image or Oz secrets are \
-+                        "This can happen when env vars in the image or Agent secrets are \
++                        "This can happen when env vars in the image or agent secrets are \
                           too long.",
                      ));
                  }

@@ -23,8 +23,17 @@ Usage
                                                 from what the rules produce
                                                 (from REV's files when given,
                                                 else from the tree itself)
+  --strict                                      also exit 1 on [[string]]
+                                                rules that matched nothing and
+                                                on test files still holding a
+                                                rewritten text in its old
+                                                wording (stale-tests.txt)
+  scripts/rebrand.py --self-test                check the text helpers
+  The regeneration check after an upstream update is
+      scripts/rebrand.py --check --from <font commit> --strict
+  (the font commit is the one below "Say ZischT in the interface").
   Reports go to build/rebrand/ (rewritten.txt, excluded.txt,
-  unrewritten.txt, summary.txt).
+  unrewritten.txt, stale-tests.txt, summary.txt).
 
 Python 3.11+ standard library only. Deterministic and idempotent.
 """
@@ -379,13 +388,23 @@ class Rules:
             self.contexts.append(dict(
                 name=c['name'], action=c['action'], reason=c.get('reason', ''),
                 file=c.get('file'), test=c.get('test'), m=m, used=0))
+        # A rule also matches the literal in its finished form (its `new`, or
+        # what the phrase rules make of `old`), so a tree that is already
+        # rewritten counts as done and uses the rule. The alias points back to
+        # its rule: one `used` counter per rule.
         self.strings = collections.defaultdict(list)
         for s in data.get('string', []):
             s = dict(s, used=0)
             self.strings[(s['file'], s['old'])].append(s)
-            if 'new' in s:
-                self.strings[(s['file'], s['new'])].append(dict(s, is_new=True))
+            done = s.get('new')
+            if done is None and s.get('action') == 'rewrite':
+                done = rewrite_text(self, s['old'])
+            if done is not None and done != s['old']:
+                self.strings[(s['file'], done)].append(dict(s, is_new=True, rule=s))
+        self.string_files = {f for f, _ in self.strings}
         self.code = data.get('code', [])
+        self.test_fragment_ok = {(t['file'], t['fragment']): t['reason']
+                                 for t in data.get('test_fragment_ok', [])}
 
     def skip_reason(self, rel):
         for s in self.skip_files:
@@ -423,27 +442,76 @@ class Rules:
         return None
 
 
+ESCAPE_RE = re.compile(r'\\(u\{[0-9A-Fa-f]*\}|x[0-9A-Fa-f]{2}|\n[ \t\r\n]*|.)', re.S)
+
+
 def escape_view(content):
     """Same length as content; each escape sequence becomes non-word
     characters, so `\\nWarp` starts a word."""
-    return re.sub(r'\\(u\{[0-9A-Fa-f]*\}|x[0-9A-Fa-f]{2}|\n[ \t]*|.)',
-                  lambda m: '\x01' * len(m.group(0)), content, flags=re.S)
+    return ESCAPE_RE.sub(lambda m: '\x01' * len(m.group(0)), content)
 
 
-def rewrite_text(rules, content, raw=False):
-    """Apply the phrase rules to target occurrences outside protected spans."""
-    view = content if raw else escape_view(content)
+def split_continuations(content):
+    """The literal's text without its `\\`-newline continuations (a
+    continuation and the indentation after it stand for nothing, as in Rust),
+    and the continuations as (position in that text, original source)."""
+    parts, conts, pos, removed = [], [], 0, 0
+    for m in ESCAPE_RE.finditer(content):
+        if m.group(1).startswith('\n'):
+            parts.append(content[pos:m.start()])
+            conts.append((m.start() - removed, m.group(0)))
+            removed += m.end() - m.start()
+            pos = m.end()
+    parts.append(content[pos:])
+    return ''.join(parts), conts
+
+
+def join_continuations(text, conts):
+    """Put the continuations back. Rust drops the whitespace after a
+    continuation, so one that a rewrite left in front of a space goes after
+    that space."""
+    for p, cont in reversed(conts):
+        while p < len(text) and text[p] in ' \t':
+            p += 1
+        text = text[:p] + cont + text[p:]
+    return text
+
+
+def _move(p, edits):
+    """New position of p after edits [(start, end, new_len)] (sorted, in old
+    coordinates). A position inside a replaced span lands at the same offset
+    in the replacement, or at its end."""
+    shift = 0
+    for s, e, n in edits:
+        if p <= s:
+            break
+        if p < e:
+            return s + shift + min(p - s, n)
+        shift += n - (e - s)
+    return p + shift
+
+
+def _protected_view(rules, text, raw):
+    view = text if raw else escape_view(text)
     masked = list(view)
     for rx, _ in rules.protect:
         for m in rx.finditer(view):
             for k in range(m.start(), m.end()):
                 masked[k] = '\x02'
-    view = ''.join(masked)
-    out = content
+    return view, ''.join(masked)
+
+
+def rewrite_text(rules, content, raw=False):
+    """Apply the phrase rules to target occurrences outside protected spans.
+    Patterns see the text as Rust reads it across continuation lines; the
+    continuations are put back where they were."""
+    text, conts = (content, []) if raw else split_continuations(content)
+    _, view = _protected_view(rules, text, raw)
+    out = text
     # Apply phrase rules one after another on the current text, keeping the
     # protection mask aligned by re-deriving it after each rule.
     for rx, repl in rules.phrases:
-        pieces, pos, vpieces = [], 0, []
+        pieces, pos, vpieces, edits = [], 0, [], []
         for m in rx.finditer(view):
             if '\x02' in view[m.start():m.end()]:
                 continue
@@ -452,22 +520,51 @@ def rewrite_text(rules, content, raw=False):
             new = m.expand(repl)
             pieces.append(new)
             vpieces.append('\x03' * len(new))  # replaced text is never matched again
+            edits.append((m.start(), m.end(), len(new)))
             pos = m.end()
         pieces.append(out[pos:])
         vpieces.append(view[pos:])
         out, view = ''.join(pieces), ''.join(vpieces)
-    return out
+        if edits:
+            conts = [(_move(p, edits), c) for p, c in conts]
+    return join_continuations(out, conts)
 
 
 def has_target(rules, content, raw=False):
-    view = content if raw else escape_view(content)
-    masked = list(view)
-    for rx, _ in rules.protect:
-        for m in rx.finditer(view):
-            for k in range(m.start(), m.end()):
-                masked[k] = '\x02'
-    return any('\x02' not in m.group(0) for m in rules.target.finditer(''.join(masked))), \
+    text = content if raw else split_continuations(content)[0]
+    view, masked = _protected_view(rules, text, raw)
+    return any('\x02' not in m.group(0) for m in rules.target.finditer(masked)), \
         bool(rules.target.search(view))
+
+
+def self_test():
+    """Checks of the text helpers (run with --self-test)."""
+    class R:
+        protect = [(re.compile(r'\bWarp workload identity\b'), 'x')]
+        phrases = [(re.compile(r'(?<![\w./\\#@$-])Warp [Dd]rive\b'), 'Drive'),
+                   (re.compile(r'(?<![\w./\\#@$-])Warp(?![\w]|-[A-Z])'), 'ZischT')]
+        target = re.compile(r'(?<![\w./\\#@$-])Warp(?![\w]|-[A-Z])')
+    cases = [
+        # a protected phrase broken by a continuation stays as it is
+        ('confirm the Warp \\\n        workload identity', 'confirm the Warp \\\n        workload identity'),
+        # a phrase across a continuation is rewritten; the continuation stays
+        ('open Warp \\\n    Drive now', 'open Drive \\\n    now'),
+        ('Warp is \\\n    here, Warp', 'ZischT is \\\n    here, ZischT'),
+        # an escaped backslash before a newline is not a continuation
+        ('a\\\\\nWarp', 'a\\\\\nZischT'),
+    ]
+    bad = 0
+    for old, want in cases:
+        got = rewrite_text(R, old)
+        if got != want:
+            bad += 1
+            print(f'self-test FAIL: {old!r} -> {got!r}, want {want!r}')
+    live, _ = has_target(R, 'the Warp \\\n   workload identity')
+    if live:
+        bad += 1
+        print('self-test FAIL: protected phrase across a continuation counted as live')
+    print(f'rebrand: self-test {"failed" if bad else "passed"} ({len(cases) + 1} cases)')
+    return bad == 0
 
 
 # --------------------------------------------------------------------------
@@ -520,7 +617,7 @@ def process_rust(rules, rel, src, stats):
 def decide(rules, rel, ctx, content, raw, live):
     """Return ('rewrite'|'keep'|'replace'|'unclassified', info)."""
     for s in rules.strings.get((rel, content), []):
-        s['used'] += 1
+        s.get('rule', s)['used'] += 1
         if s.get('is_new'):
             return ('done', s)
         if 'new' in s:
@@ -628,6 +725,78 @@ def list_files(root, rules, rev=None):
     return sorted(rust), sorted(skills)
 
 
+FRAGMENT_SPLIT = re.compile(r'\{[^{}]*\}|\\(?:u\{[0-9A-Fa-f]*\}|x[0-9A-Fa-f]{2}|\n[ \t\r\n]*|.)', re.S)
+
+
+def _pieces(text):
+    """Fixed text between format placeholders and escapes that holds a
+    target word: what a test may assert."""
+    for piece in FRAGMENT_SPLIT.split(text):
+        piece = piece.strip()
+        if len(piece) >= 12:
+            yield piece
+
+
+def _windows(rules, text):
+    """Runs of up to four words around each target word of a test literal
+    (at least 12 characters): a test often asserts part of a sentence."""
+    for piece in FRAGMENT_SPLIT.split(text):
+        words = list(re.finditer(r'\S+', piece))
+        for j, w in enumerate(words):
+            if not rules.target.search(w.group(0)):
+                continue
+            for lo, hi in ((j - 2, j + 1), (j - 1, j + 2), (j, j + 3), (j - 3, j), (j - 1, j + 1), (j, j + 2)):
+                lo, hi = max(lo, 0), min(hi, len(words) - 1)
+                window = piece[words[lo].start():words[hi].end()]
+                if len(window) >= 12:
+                    yield window
+
+
+def stale_test_fragments(rules, stats, outputs):
+    """String literals in test files that still hold, in the old wording, a
+    piece of an interface string rewritten in this run (the piece is in the
+    test literal, or the test literal's piece is part of it): a test that
+    asserts the text then fails. Needs the original wording, so it is
+    meaningful when the run starts from the unrewritten tree (--from REV, or
+    a rewrite in place)."""
+    olds, news = {}, []
+    for rel, line, old, new, _ in stats.rewritten:
+        if rules.is_test_file(rel):
+            continue
+        news.append(new)
+        for piece in _pieces(old):
+            if rules.target.search(piece) and piece not in new:
+                olds.setdefault(piece, f'{rel}:{line}')
+    hits = []
+    if not olds:
+        return hits
+    old_blob, new_blob = '\0'.join(olds), '\0'.join(news)
+    rx = re.compile('|'.join(re.escape(f) for f in sorted(olds, key=len, reverse=True)))
+    for rel in sorted(outputs):
+        if not rel.endswith('.rs') or not rules.is_test_file(rel) or rules.skip_reason(rel):
+            continue
+        text = outputs[rel]
+        if not rules.target.search(text):
+            continue
+        for t in lex(text)[0]:
+            if t.kind not in ('str', 'rawstr'):
+                continue
+            content = text[t.cstart:t.cend]
+            found = None
+            m = rx.search(content)
+            if m:
+                found = (m.group(0), olds[m.group(0)])
+            else:
+                for piece in _windows(rules, content):
+                    if piece in old_blob and piece not in new_blob:
+                        src = next(v for k, v in olds.items() if piece in k)
+                        found = (piece, src)
+                        break
+            if found and (rel, found[0]) not in rules.test_fragment_ok:
+                hits.append((rel, t.line, found[0], found[1]))
+    return hits
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--root', default=os.path.join(REPO, 'upstream'))
@@ -636,7 +805,13 @@ def main():
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--from', dest='rev', default=None,
                     help='with --check: produce from this revision\'s files')
+    ap.add_argument('--strict', action='store_true',
+                    help='also fail on [[string]] rules that matched nothing and on '
+                         'test files that still hold a rewritten string in its old wording')
+    ap.add_argument('--self-test', action='store_true', help='check the text helpers and exit')
     args = ap.parse_args()
+    if args.self_test:
+        sys.exit(0 if self_test() else 1)
     rules = Rules(args.rules)
     stats = Stats()
     rust, skills = list_files(args.root, rules, args.rev)
@@ -668,7 +843,7 @@ def main():
     for rel in rust:
         if rules.skip_reason(rel):
             continue
-        if not rules.target.search(outputs[rel]):
+        if not rules.target.search(outputs[rel]) and rel not in rules.string_files:
             continue
         try:
             outputs[rel] = process_rust(rules, rel, outputs[rel], stats)
@@ -688,7 +863,11 @@ def main():
                 with open(path, 'w', encoding='utf-8', newline='') as f:
                     f.write(new)
 
+    stale = stale_test_fragments(rules, stats, outputs)
     write_reports(args.report, rules, stats, skipped)
+    with open(os.path.join(args.report, 'stale-tests.txt'), 'w') as f:
+        for rel, line, frag, src in stale:
+            f.write(f'{rel}:{line}\t{frag!r}\t(rewritten at {src})\n')
     unused = [s for v in rules.strings.values() for s in v if not s.get('is_new') and s['used'] == 0]
     unused_ctx = [c['name'] for c in rules.contexts if c['used'] == 0]
     print(f'rebrand: {len(stats.rewritten)} literals rewritten, '
@@ -700,13 +879,19 @@ def main():
         for s in unused:
             print(f'  {s["file"]}: {s["old"][:80]!r}', file=sys.stderr)
     if unused_ctx:
-        print(f'rebrand: [[context]] rules that matched nothing: {", ".join(unused_ctx)}',
-              file=sys.stderr)
+        print(f'rebrand: [[context]] rules that matched nothing (for information): '
+              f'{", ".join(unused_ctx)}', file=sys.stderr)
+    if stale:
+        print(f'rebrand: {len(stale)} test literals still hold rewritten text in its old '
+              f'wording ({os.path.join(args.report, "stale-tests.txt")}):', file=sys.stderr)
+        for rel, line, frag, src in stale:
+            print(f'  {rel}:{line}: {frag[:80]!r}', file=sys.stderr)
+    failed = bool(stats.unrewritten) or (args.strict and bool(unused or stale))
     if args.check:
         for rel in changed:
             print(f'  differs: {rel}')
-        sys.exit(1 if changed or stats.unrewritten else 0)
-    sys.exit(1 if stats.unrewritten else 0)
+        failed = failed or bool(changed)
+    sys.exit(1 if failed else 0)
 
 
 def _one(text):

@@ -5,12 +5,16 @@ Upstream patched its own mark into every bundled Roboto file at U+E500; the
 terminal prints that codepoint in front of the agent's "working" status text.
 This script overwrites the outline of that one glyph with the ZT glyph (the
 same two polygons as branding/glyph.svg), keeps its advance width and box, and
-renames it from warpLogo to zischtLogo. Nothing else in the font changes.
+renames it from warpLogo to zischtLogo. Nothing else in the font changes;
+the head table's modification time is kept too, so the output is the same
+bytes on every run.
 
-The fonts are Roboto, under the SIL Open Font License 1.1 (see the LICENSE.txt
-next to them). The licence allows modified versions; they stay under the OFL
-and keep its copyright notice. No Reserved Font Name is declared, so the files
-keep their names.
+The fonts are Roboto. Upstream ships them with the SIL Open Font License 1.1
+(the LICENSE.txt next to them); the name tables of the five Roboto 2.137 files
+say Apache License 2.0 (RobotoFlex says OFL 1.1). Both licences allow modified
+versions; the name tables and copyright notices are kept unchanged, and
+NOTICE in the repository root records the change. No Reserved Font Name is
+declared, so the files keep their names.
 
 Needs the fontTools package (Debian: python3-fonttools). Usage:
     patch_font_glyph.py OUT_DIR FONT.ttf [FONT.ttf ...]
@@ -38,14 +42,14 @@ def area(points):
 
 
 def patch(path, out_dir):
-    font = TTFont(path, recalcBBoxes=False)
+    font = TTFont(path, recalcBBoxes=False, recalcTimestamp=False)
     old_name = font.getBestCmap()[CODEPOINT]
     order = font.getGlyphOrder()
     if old_name != NEW_NAME:
         order[order.index(old_name)] = NEW_NAME
         # Reopen and read the tables that hold glyph names under the new name.
         # Every other table is never read and is written back byte for byte.
-        font = TTFont(path, recalcBBoxes=False)
+        font = TTFont(path, recalcBBoxes=False, recalcTimestamp=False)
         font.setGlyphOrder(order)
         font["post"].extraNames = []   # rebuilt from the glyph order when saving
         font.setGlyphOrder(order)
