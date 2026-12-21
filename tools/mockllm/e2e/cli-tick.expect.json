@@ -1,0 +1,19 @@
+{
+  "server_log": [
+    "agent_request .*inputs=cli_agent_user_query attached=running_command:1 tasks=0 task_kind=new_cli closed_subtasks=0 ",
+    "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)",
+    "agent_request .*inputs=user_query .*tasks=2 task_kind=cli closed_subtasks=0 ",
+    "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)"
+  ],
+  "server_log_counts": {
+    "got-": 0,
+    "read x": 0,
+    "hello": 0,
+    "try again": 0
+  },
+  "requests": 2,
+  "request": [
+    {"n": 2, "last_role": "user", "contains": ["try again"]}
+  ],
+  "show": [2]
+}

@@ -17,11 +17,11 @@ it and allowing behaves as before.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- app/src/ai/blocklist/block/cli.rs | 43 ++++++++++++++++++++-----------
- 1 file changed, 28 insertions(+), 15 deletions(-)
+ app/src/ai/blocklist/block/cli.rs | 50 +++++++++++++++++++++----------
+ 1 file changed, 34 insertions(+), 16 deletions(-)
 
 diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
-index 9456494..75aae33 100644
+index 9456494..9fe8b78 100644
 --- a/app/src/ai/blocklist/block/cli.rs
 +++ b/app/src/ai/blocklist/block/cli.rs
 @@ -218,6 +218,8 @@ pub struct CLISubagentView {
@@ -106,12 +106,11 @@ index 9456494..75aae33 100644
                              speedbump_checkbox_handle: &self
                                  .state_handles
                                  .speedbump_checkbox_handle,
-@@ -1524,16 +1541,12 @@ impl TypedActionView for CLISubagentView {
+@@ -1524,16 +1541,17 @@ impl TypedActionView for CLISubagentView {
                  self.toggle_allow_menu(ctx);
              }
              CLISubagentAction::ToggleAlwaysAllowWriteToPty => {
-+                // Persisted only when the write is allowed (maybe_update_speedbump).
-                 self.always_allow_write_to_pty_checked = !self.always_allow_write_to_pty_checked;
+-                self.always_allow_write_to_pty_checked = !self.always_allow_write_to_pty_checked;
 -                BlocklistAIPermissions::handle(ctx).update(ctx, |model, ctx| {
 -                    if let Err(e) = model.set_always_allow_write_to_pty(
 -                        self.always_allow_write_to_pty_checked,
@@ -121,10 +120,17 @@ index 9456494..75aae33 100644
 -                        report_error!(e);
 -                    }
 -                });
-+                self.always_allow_write_to_pty_action = self
++                // Persisted only when the write is allowed (maybe_update_speedbump). The box flips
++                // from what this card shows: a tick left on an earlier card shows as unticked here.
++                let current = self
 +                    .model
 +                    .blocked_action(&self.action_model, ctx)
 +                    .map(|action| action.id);
++                let shown = self.always_allow_write_to_pty_checked
++                    && current.is_some()
++                    && self.always_allow_write_to_pty_action == current;
++                self.always_allow_write_to_pty_checked = !shown;
++                self.always_allow_write_to_pty_action = current;
                  ctx.notify();
              }
              CLISubagentAction::ToggleAlwaysAllowReadFiles => {

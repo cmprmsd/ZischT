@@ -1,0 +1,7 @@
+[
+  {"text": "Answering its prompt.", "tool_calls": [{"name": "send_input_to_command", "arguments": {
+    "command_id": "{{command_id}}", "input": "hello"}}]},
+  {"text": "Trying again.", "tool_calls": [{"name": "send_input_to_command", "arguments": {
+    "command_id": "{{command_id}}", "input": "hello"}}]},
+  {"text": "Done."}
+]

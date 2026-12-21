@@ -5,12 +5,31 @@
     "agent_request .*inputs=tool_call_result:run_shell_command( |$)",
     "agent_finished .*reason=done .*tool_calls=send_input_to_command( |$)",
     "agent_request .*inputs=tool_call_result:write_to_long_running_shell_command( |$)",
+    "agent_finished .*reason=done .*tool_calls=wait_for_command( |$)",
+    "agent_request .*inputs=tool_call_result:read_shell_command_output( |$)",
     "agent_finished .*reason=done .*tool_calls=-( |$)"
   ],
-  "server_log_counts": {"got-": 0, "TAIL-TOKEN": 0},
-  "requests": 3,
+  "server_log_counts": {
+    "got-": 0,
+    "TAIL-TOKEN": 0
+  },
+  "requests": 4,
   "request": [
-    {"n": 3, "last_role": "tool", "contains": ["got-TAIL-TOKEN-500"]}
+    {
+      "n": 3,
+      "last_role": "tool"
+    },
+    {
+      "n": 4,
+      "last_role": "tool",
+      "contains": [
+        "The command finished with exit code 0",
+        "got-TAIL-TOKEN-500"
+      ]
+    }
   ],
-  "show": [3]
+  "show": [
+    3,
+    4
+  ]
 }

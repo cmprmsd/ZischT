@@ -24,6 +24,17 @@
   ]
  },
  {
+  "text": "Waiting for it to finish.",
+  "tool_calls": [
+   {
+    "name": "wait_for_command",
+    "arguments": {
+     "command_id": "{{command_id}}"
+    }
+   }
+  ]
+ },
+ {
   "text": "Done."
  }
 ]

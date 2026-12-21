@@ -64,8 +64,11 @@
 #             input-0-card, and Run is clicked where it sits for the uncapped
 #             card (a capped card puts it elsewhere, so the click misses and
 #             the phase fails); input-1-after-click and the expanded block,
-#             input-2-block-expanded, are taken after Run. Pass: the write
-#             ran and the mock's third request holds got-TAIL-TOKEN-500;
+#             input-2-block-expanded, are taken after Run. The write's
+#             result is a snapshot that may come before the command printed
+#             its answer, so the mock then calls wait_for_command, whose
+#             result holds the finished command's output. Pass: the write
+#             ran and the mock's fourth request holds got-TAIL-TOKEN-500;
 #             server.log has none of the input.
 #   cli       a prompt typed while a command runs (cli_agent_user_query):
 #             ui-extras-cli.sh runs `sh -c 'read x; echo got-$x; read y; echo
@@ -101,6 +104,19 @@
 #             command wrote hello-world to /tmp/warp-cli-e2e.out; the
 #             terminal's settings.toml exists and holds write_to_pty =
 #             "always_ask" (and no "always_allow").
+#   cli-tick  a tick left on a write card that went away without Allow
+#             (client patch 0012): ui-extras-cli-tick.sh runs the same command
+#             as cli, asks the agent, ticks "Always allow" on the write's
+#             card, leaves it with ctrl+c (Refine), types "try again" and gets
+#             a second card in the same view, clicks its box once, and leaves
+#             with ctrl+c again. Pass: the box reads unticked on the first
+#             card, ticked after the click, unticked on the second card and
+#             ticked after one click there (mean brightness of the box,
+#             tick-box.txt, screenshots tick-0 to tick-5); no write ran, and
+#             neither write_to_pty = "always_allow" in settings.toml nor
+#             ShouldShowAgentModeWriteToPtySpeedbump = false in
+#             user_preferences.json was written; the server logged the two
+#             cli turns by kind and none of the input or prompts.
 #   plan      fresh Drive database; ui-agent-prompt.sh asks "make a plan and
 #             track it" (nothing asks for approval): the mock writes a plan
 #             with create_plan (content holding PLAN-TOKEN-5), then a todo
@@ -189,7 +205,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixtures="$root/tools/mockllm/e2e"
 base="${WARP_OUT:-/work/build/e2e-extras}"
-all=(context rules mcp input input-reject input-long cli plan ask ask-skip ask-cancel compact helpers helpers-default)
+all=(context rules mcp input input-reject input-long cli cli-tick plan ask ask-skip ask-cancel compact helpers helpers-default)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
 
@@ -295,6 +311,9 @@ run() {
                 UI_CLI_OUT_FILE=/tmp/warp-cli-e2e.out
                 UI_CLI_QUEUE="next please")
             ;;
+        cli-tick)
+            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli-tick.sh")
+            ;;
         plan)
             ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
                 UI_AGENT_PROMPT="make a plan and track it"
@@ -344,6 +363,32 @@ run() {
             || { echo "e2e-extras: always-allow for writes was persisted" >&2; return 1; }
         grep -q '^ *write_to_pty *= *"always_ask"' "$settings" \
             || { echo "e2e-extras: the profile does not hold write_to_pty = \"always_ask\"" >&2; return 1; }
+    fi
+    if [[ "$phase" == cli-tick ]]; then
+        # Client patch 0012: a tick left on a card that went away without
+        # Allow does not show on the next card, and one click ticks that one.
+        local out="$base/$phase"
+        echo "== box brightness (about 0.13 unticked, 0.37 ticked)"; cat "$out/tick-box.txt" 2>/dev/null
+        echo "== after the last card"; cat "$out/tick-states.txt" 2>/dev/null
+        local name want mean
+        for check in tick-0-card:off tick-1-ticked:on tick-3-second-card:off tick-4-clicked-once:on; do
+            name="${check%:*}" want="${check#*:}"
+            mean="$(awk -v n="$name" '$1 == n {print $2}' "$out/tick-box.txt" 2>/dev/null)"
+            [[ -n "$mean" ]] || { echo "e2e-extras: no box reading for $name" >&2; return 1; }
+            if [[ "$want" == on ]]; then
+                awk -v m="$mean" 'BEGIN {exit !(m > 0.25)}' \
+                    || { echo "e2e-extras: the box is not ticked on $name" >&2; return 1; }
+            else
+                awk -v m="$mean" 'BEGIN {exit !(m < 0.25)}' \
+                    || { echo "e2e-extras: the box is ticked on $name" >&2; return 1; }
+            fi
+        done
+        grep -qx 'command output file: absent' "$out/tick-states.txt" 2>/dev/null \
+            || { echo "e2e-extras: a write ran" >&2; return 1; }
+        ! grep -q 'always_allow' "$out/tick-states.txt" \
+            || { echo "e2e-extras: always-allow for writes was persisted" >&2; return 1; }
+        ! grep -q 'Speedbump.*false' "$out/tick-states.txt" \
+            || { echo "e2e-extras: the Always allow box was retired" >&2; return 1; }
     fi
     if [[ "$phase" == helpers ]]; then
         echo "== helper requests by stage"; cat "$base/$phase/helpers-rate.txt" 2>/dev/null
