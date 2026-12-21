@@ -6,12 +6,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pkgdir="$root/packaging/zischt-server"
 
-# The sources only (no build output), plus the AGPL text for the package.
+# The sources only (no build output), plus the repository's LICENSE (the AGPL
+# text) and NOTICE for the package.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/server"
 tar -C "$root/server" --exclude=./target -cf - . | tar -C "$stage/server" -xf -
-cp "$root/upstream/LICENSE-AGPL" "$stage/server/LICENSE-AGPL"
+cp "$root/LICENSE" "$root/NOTICE" "$stage/server/"
 tar -C "$stage" -cf "$pkgdir/server-src.tar" server
 
 cd "$pkgdir"

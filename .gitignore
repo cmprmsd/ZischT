@@ -13,3 +13,5 @@ server/target/
 packaging/zischt-server/server-src.tar
 packaging/zischt-server/src/
 packaging/zischt-server/pkg/
+packaging/zischt/LICENSE
+packaging/zischt/NOTICE

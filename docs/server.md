@@ -21,8 +21,11 @@ The server package installs these files:
 | `/usr/lib/systemd/user/zischt-server.service` | The systemd user unit. |
 | `/usr/share/doc/zischt-server/config.example.toml` | Example configuration. |
 | `/usr/share/doc/zischt-server/system.md` | The built-in system prompt, for copying and editing. |
+| `/usr/share/licenses/zischt-server/` | `LICENSE` (AGPL-3.0), `NOTICE`, and `THIRD_PARTY_LICENSES.txt` (the crates compiled into the server). |
 
 The server itself writes one file, the Drive database (see "Drive"), by default `~/.local/state/zischt-server/drive.sqlite`.
+
+The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
 
 ### Coming from a warp-local build
 

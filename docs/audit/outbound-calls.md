@@ -1,5 +1,7 @@
 # Outbound calls audit
 
+> Note (2026-12-21): a record of a build made before the rename to ZischT. Names in it are the old ones: the binary `warp-oss` is now `zischt`, the token variable `WARP_LOCAL_TOKEN` is now `ZISCHT_TOKEN`, the server `warp-local-server` is now `zischt-server`. The observations themselves are unchanged.
+
 Status: **observed** on the build with patches 0001-0005 at the pin
 (`4fe8cfc`), in the build container with software rendering. The table
 further down is from reading the source and covers calls the check cannot

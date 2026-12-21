@@ -1,5 +1,7 @@
 # Warp without Warp's servers: design
 
+> Note (2026-12-21): the product is now called ZischT (terminal `zischt`, server `zischt-server`; plan `docs/superpowers/plans/2026-12-21-zischt-rename.md`). This spec is kept as written under the old name `warp-local`; for current names and paths see `docs/server.md`, `README.md` and `NOTICE`.
+
 Date: 2026-12-13
 Status: draft, awaiting approval
 

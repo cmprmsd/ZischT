@@ -1,5 +1,7 @@
 # What the patched terminal asks its server
 
+> Note (2026-12-21): a record of a build made before the rename to ZischT. Names in it are the old ones: the binary `warp-oss` is now `zischt`, the token variable `WARP_LOCAL_TOKEN` is now `ZISCHT_TOKEN`, the server `warp-local-server` is now `zischt-server`. The observations themselves are unchanged.
+
 Observed with `tools/logstub` (answers every request with 404 `{}`) on the
 build with patches 0001-0004 at pin `4fe8cfc`, features
 `release_bundle,gui,nld_classifier_v2,skip_login`, fresh home directory,
