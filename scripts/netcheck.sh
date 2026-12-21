@@ -32,7 +32,10 @@ sudo dnsmasq --listen-address=127.0.0.1 --bind-interfaces --no-resolv --no-hosts
 sudo cp /etc/resolv.conf /tmp/resolv.conf.orig
 echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf >/dev/null
 
-WARP_WRAP="strace -f -qq -e trace=connect,sendto,sendmsg -o $connect_log" \
+# --seccomp-bpf: only the traced calls stop the process; without it every
+# syscall of every thread stops in ptrace, which made the shell's start take
+# 30 s and more instead of a few seconds.
+WARP_WRAP="strace -f --seccomp-bpf -qq -e trace=connect,sendto,sendmsg -o $connect_log" \
     "$root/scripts/run-headless.sh" "$seconds" "$@"
 alive=$?
 

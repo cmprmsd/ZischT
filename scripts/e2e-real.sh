@@ -418,12 +418,26 @@ key_hits() {
 }
 
 # Deletes every file under the given paths that holds the key (found as
-# key_hits finds them) and prints how many; never their content.
+# key_hits finds them) and prints how many; never their content. The list
+# is NUL-separated, so a name holding a line break stays one path.
 delete_key_files() {
-    local n=0 file
-    while IFS= read -r file; do
+    grep -rlZsaF -D skip -f <(printf '%s\n' "${!key_env}") -- "$@" 2>/dev/null \
+        | delete_listed "$@"
+}
+
+# Deletes the NUL-separated paths read from stdin that lie under one of the
+# given roots, by the path as written (no link is resolved), with no "." or
+# ".." part; prints how many. Any other path is left alone.
+delete_listed() {
+    local n=0 file root ok
+    while IFS= read -r -d '' file; do
+        ok=0
+        for root in "$@"; do
+            [[ -n "$root" && "$file" == "$root"/* ]] && { ok=1; break; }
+        done
+        [[ $ok == 1 && "/$file/" != */../* && "/$file/" != */./* ]] || continue
         rm -f -- "$file" && n=$((n + 1))
-    done < <(grep -rlsaF -D skip -f <(printf '%s\n' "${!key_env}") "$@" 2>/dev/null)
+    done
     echo "$n"
 }
 
@@ -780,6 +794,23 @@ selftest() {
         rm -f "$copy"
     done
     sudo rm -rf "$planted"
+    # The deletion after a key hit takes the list NUL-separated and only
+    # paths under its roots: a directory name holding a line break and a
+    # path outside the roots must not delete anything else.
+    local listed victim deleted
+    listed="$(mktemp -d /tmp/e2e-real-selftest-XXXXXX)"
+    victim="$(mktemp -d /tmp/e2e-real-selftest-victim-XXXXXX)"
+    mkdir -p "$listed/d"$'\n'"$victim"
+    echo crafted >"$listed/d"$'\n'"$victim/f"
+    echo victim >"$victim/f"
+    echo outside >"$victim/g"
+    deleted="$(printf '%s\0' "$listed/d"$'\n'"$victim/f" "$victim/g" "$listed/../${victim#/tmp/}/f" | delete_listed "$listed")"
+    if [[ "$deleted" == 1 && ! -e "$listed/d"$'\n'"$victim/f" && -f "$victim/f" && -f "$victim/g" ]]; then
+        echo "selftest: ok   a key file's deletion stays under its roots, line breaks in names included"
+    else
+        echo "selftest: FAIL a key file's deletion reached outside its roots or missed its file ($deleted)"; bad=1
+    fi
+    rm -rf "$listed" "$victim"
     [[ $bad == 0 ]] || echo "e2e-real: self-test failed; no model was contacted" >&2
     [[ $bad == 0 ]]
 }
@@ -846,7 +877,7 @@ run() {
     fi
     # Debug for the agent and provider modules: repair rounds and todo
     # updates are logged there, by kind and count only.
-    NO_COLOR=1 WARP_LOCAL_SERVER_LOG="info,warp_local_server::agent=debug,warp_local_server::provider=debug" strace -f -qq -e trace=connect -o "$out/server-connect.log" \
+    NO_COLOR=1 WARP_LOCAL_SERVER_LOG="info,warp_local_server::agent=debug,warp_local_server::provider=debug" strace -f --seccomp-bpf -qq -e trace=connect -o "$out/server-connect.log" \
         "$server_bin" --config "$config" >"$out/server.log" 2>&1 &
     local strace_pid=$! server_pid="" ok=0 survived=0
     for _ in $(seq 100); do
