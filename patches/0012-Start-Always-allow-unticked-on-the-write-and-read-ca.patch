@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: warp-local <warp-local@localhost>
+Date: Sun, 20 Dec 2026 18:49:04 +0100
+Subject: [PATCH] Start "Always allow" unticked on the write and read cards;
+ persist only on Allow
+
+The login-free build is for an owner who keeps control of the agent. In the
+CLI view (a command's view), the card for input to a running command and the
+card for reading, searching or listing files both pre-ticked "Always allow",
+and the first decision on either, a reject or take-over included, stored the
+box's state in the active execution profile (write_to_pty, or read_files:
+ticked meant AlwaysAllow, unticked AlwaysAsk) and retired the checkbox, so no
+later write or read asked again, on any task. Now each box starts unticked,
+ticking it only changes the card's state, rejecting or taking over neither
+sets the permission nor retires the box, and an Allow with the box unticked
+leaves the profile as it is. A tick applies to the card it was given on: a
+new blocked write or read starts unticked even if an earlier card was left
+ticked. Ticking a box and allowing behaves as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/ai/blocklist/block/cli.rs | 94 +++++++++++++++++++++----------
+ 1 file changed, 65 insertions(+), 29 deletions(-)
+
+diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
+index 9456494..0cfb351 100644
+--- a/app/src/ai/blocklist/block/cli.rs
++++ b/app/src/ai/blocklist/block/cli.rs
+@@ -218,7 +218,11 @@ pub struct CLISubagentView {
+     allow_menu: ViewHandle<Menu<CLISubagentAction>>,
+     is_allow_menu_open: bool,
+     always_allow_write_to_pty_checked: bool,
++    /// The blocked write the box was ticked on: a new blocked write starts unticked.
++    always_allow_write_to_pty_action: Option<ai_types::AIAgentActionId>,
+     always_allow_read_files_checked: bool,
++    /// The blocked read the box was ticked on: a new blocked read starts unticked.
++    always_allow_read_files_action: Option<ai_types::AIAgentActionId>,
+ 
+     is_input_dismissed: bool,
+     input_dismiss_timer_handle: Option<SpawnedFutureHandle>,
+@@ -322,12 +326,13 @@ impl CLISubagentView {
+             MenuEvent::ItemSelected | MenuEvent::ItemHovered => {}
+         });
+ 
+-        // We want to default the checkbox to true when rendering the speedbump for the first time.
+-        // Otherwise, update it when the permission changes.
++        // While a speedbump is shown, its checkbox (write-to-pty, read-files) starts unticked:
++        // always-allow is an explicit choice, persisted only on Allow. Once a speedbump is
++        // retired, its box follows the permission.
+         let scope = subagent_controller.as_ref(ctx).team_context(ctx);
+         let always_allow_write_to_pty_checked =
+             if should_show_write_to_pty_speedbump(&subagent_controller, ctx) {
+-                true
++                false
+             } else {
+                 BlocklistAIPermissions::as_ref(ctx)
+                     .can_write_to_pty(&conversation_id, Some(ctx.view_id()), &scope, ctx)
+@@ -335,7 +340,7 @@ impl CLISubagentView {
+             };
+         let always_allow_read_files_checked =
+             if should_show_read_files_speedbump(&subagent_controller, ctx) {
+-                true
++                false
+             } else {
+                 BlocklistAIPermissions::as_ref(ctx)
+                     .can_read_files(
+@@ -489,7 +494,9 @@ impl CLISubagentView {
+             allow_menu,
+             is_allow_menu_open: false,
+             always_allow_write_to_pty_checked,
++            always_allow_write_to_pty_action: None,
+             always_allow_read_files_checked,
++            always_allow_read_files_action: None,
+             is_input_dismissed: false,
+             input_dismiss_timer_handle: None,
+             resizable_width: resizable_state_handle(MIN_RESIZABLE_WIDTH),
+@@ -511,6 +518,13 @@ impl CLISubagentView {
+             action_model.execute_next_action_for_user(self.conversation_id, ctx);
+         });
+ 
++        // A tick left on an earlier card does not carry over to this one.
++        if self.always_allow_write_to_pty_action.as_ref() != Some(&blocked_action.id) {
++            self.always_allow_write_to_pty_checked = false;
++        }
++        if self.always_allow_read_files_action.as_ref() != Some(&blocked_action.id) {
++            self.always_allow_read_files_checked = false;
++        }
+         self.maybe_update_speedbump(&blocked_action.action, ctx);
+     }
+ 
+@@ -590,7 +604,20 @@ impl CLISubagentView {
+             ctx.notify();
+         }
+ 
+-        self.maybe_update_speedbump(&blocked_action.action, ctx);
++        // Rejecting or taking over a write or a read never sets always-allow nor retires the
++        // checkbox.
++        match blocked_action.action {
++            AIAgentActionType::WriteToLongRunningShellCommand { .. } => {
++                self.always_allow_write_to_pty_checked = false;
++            }
++            AIAgentActionType::SearchCodebase(_)
++            | AIAgentActionType::ReadFiles(_)
++            | AIAgentActionType::Grep { .. }
++            | AIAgentActionType::FileGlobV2 { .. } => {
++                self.always_allow_read_files_checked = false;
++            }
++            _ => self.maybe_update_speedbump(&blocked_action.action, ctx),
++        }
+     }
+ 
+     fn enable_autoexecute_override(&mut self, ctx: &mut ViewContext<Self>) {
+@@ -621,8 +648,10 @@ impl CLISubagentView {
+     // This is called on any user action instead of on render time to ensure the state is updated correctly.
+     fn maybe_update_speedbump(&mut self, action: &AIAgentActionType, ctx: &mut ViewContext<Self>) {
+         match action {
++            // Only an Allow with the box ticked sets always-allow and retires the checkbox.
+             AIAgentActionType::WriteToLongRunningShellCommand { .. }
+-                if should_show_write_to_pty_speedbump(&self.subagent_controller, ctx) =>
++                if self.always_allow_write_to_pty_checked
++                    && should_show_write_to_pty_speedbump(&self.subagent_controller, ctx) =>
+             {
+                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                     let _ = settings
+@@ -645,7 +674,8 @@ impl CLISubagentView {
+             | AIAgentActionType::ReadFiles(_)
+             | AIAgentActionType::Grep { .. }
+             | AIAgentActionType::FileGlobV2 { .. }
+-                if should_show_read_files_speedbump(&self.subagent_controller, ctx) =>
++                if self.always_allow_read_files_checked
++                    && should_show_read_files_speedbump(&self.subagent_controller, ctx) =>
+             {
+                 AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                     let _ = settings
+@@ -1345,7 +1375,9 @@ impl View for CLISubagentView {
+                             app,
+                         )
+                         .then_some(PermissionsSpeedbumpProps {
+-                            always_allow_checked: self.always_allow_write_to_pty_checked,
++                            always_allow_checked: self.always_allow_write_to_pty_checked
++                                && self.always_allow_write_to_pty_action.as_ref()
++                                    == Some(&action.id),
+                             speedbump_checkbox_handle: &self
+                                 .state_handles
+                                 .speedbump_checkbox_handle,
+@@ -1386,7 +1418,9 @@ impl View for CLISubagentView {
+                     ],
+                     speedbump: should_show_read_files_speedbump(&self.subagent_controller, app)
+                         .then_some(PermissionsSpeedbumpProps {
+-                            always_allow_checked: self.always_allow_read_files_checked,
++                            always_allow_checked: self.always_allow_read_files_checked
++                                && self.always_allow_read_files_action.as_ref()
++                                    == Some(&action.id),
+                             speedbump_checkbox_handle: &self
+                                 .state_handles
+                                 .speedbump_checkbox_handle,
+@@ -1524,29 +1558,31 @@ impl TypedActionView for CLISubagentView {
+                 self.toggle_allow_menu(ctx);
+             }
+             CLISubagentAction::ToggleAlwaysAllowWriteToPty => {
+-                self.always_allow_write_to_pty_checked = !self.always_allow_write_to_pty_checked;
+-                BlocklistAIPermissions::handle(ctx).update(ctx, |model, ctx| {
+-                    if let Err(e) = model.set_always_allow_write_to_pty(
+-                        self.always_allow_write_to_pty_checked,
+-                        self.terminal_view_id,
+-                        ctx,
+-                    ) {
+-                        report_error!(e);
+-                    }
+-                });
++                // Persisted only when the write is allowed (maybe_update_speedbump). The box flips
++                // from what this card shows: a tick left on an earlier card shows as unticked here.
++                let current = self
++                    .model
++                    .blocked_action(&self.action_model, ctx)
++                    .map(|action| action.id);
++                let shown = self.always_allow_write_to_pty_checked
++                    && current.is_some()
++                    && self.always_allow_write_to_pty_action == current;
++                self.always_allow_write_to_pty_checked = !shown;
++                self.always_allow_write_to_pty_action = current;
+                 ctx.notify();
+             }
+             CLISubagentAction::ToggleAlwaysAllowReadFiles => {
+-                self.always_allow_read_files_checked = !self.always_allow_read_files_checked;
+-                BlocklistAIPermissions::handle(ctx).update(ctx, |model, ctx| {
+-                    if let Err(e) = model.set_always_allow_read_files(
+-                        self.always_allow_read_files_checked,
+-                        self.terminal_view_id,
+-                        ctx,
+-                    ) {
+-                        report_error!(e);
+-                    }
+-                });
++                // As for writes: persisted only when the read is allowed (maybe_update_speedbump),
++                // and a tick left on an earlier card shows as unticked here.
++                let current = self
++                    .model
++                    .blocked_action(&self.action_model, ctx)
++                    .map(|action| action.id);
++                let shown = self.always_allow_read_files_checked
++                    && current.is_some()
++                    && self.always_allow_read_files_action == current;
++                self.always_allow_read_files_checked = !shown;
++                self.always_allow_read_files_action = current;
+                 ctx.notify();
+             }
+             CLISubagentAction::DismissInput => {
