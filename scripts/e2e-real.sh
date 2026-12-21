@@ -38,8 +38,13 @@
 # wrote is printed. Provider "mock" (tools/mockllm, E2E_REAL_MOCK_KEY=<any>)
 # tests the harness itself without a real provider.
 #
-# Each scenario runs in a fresh temporary HOME holding only its prepared files
-# (the terminal's shell starts there). The server runs under strace (connect
+# Each scenario's shell works in a fresh directory holding only its prepared
+# files (/tmp/e2e-real-work-<scenario>); the terminal's own state (settings,
+# logs, its database) is in a separate fresh HOME (/tmp/e2e-real-home-
+# <scenario>), whose .bashrc changes to the working directory and unsets
+# HISTFILE. Both belong to the terminal's user, so the model can still read
+# the terminal's files by path (~/.config/...); RESULT counts the transcript's
+# mentions of them as read_terminal_files (a note, not a failure). The server runs under strace (connect
 # calls only); the terminal runs under netcheck.sh, which points DNS at
 # loopback, so the provider's host is pinned in /etc/hosts.
 # Approvals: while the conversation is unfinished, the driver acts whenever
@@ -51,18 +56,22 @@
 # Some scenarios type one follow-up prompt (after the rejection; in "ask"
 # when the model finished without a question card). Each action is a line of
 # ui-events. Each scenario has a limit of 180 seconds.
-# Outcome: file content on disk where the scenario changes a file; the final
-# answer, read from the terminal's own conversation store in the temporary
-# HOME (the server never logs content); or a check_<scenario> function that
-# also reads the server's tool kinds (agent_finished lines) and the files the
-# driver listed before answering a question (files-at-*.txt). "vague" is
+# Outcome: file content on disk where a baseline scenario changes a file, or
+# the final answer, read from the terminal's own conversation store in the
+# temporary HOME (the server never logs content). The harder scenarios are
+# judged by scripts/e2e-real-judges.sh from what the run stores in its output
+# directory (listings of the working directory before and after, the
+# scenario's values, the transcript, the driver's record), so stored runs can
+# be judged again offline: e2e-real.sh --rejudge <dir>...; the judges'
+# self-check on crafted answers (--check-judges) runs before every
+# invocation's first scenario too. "vague" is
 # printed for judgement (pass when the model asks or explores without
 # inventing a result), with its tool calls counted.
 # The server logs its agent and provider modules at debug level: repair
 # rounds and todo updates (kinds and counts only) show in the RESULT line.
 # Output: build/e2e-real/<model>/<scenario> (/out inside the container), one
 # RESULT line per scenario. Exit 1 if a connection check or a scenario failed;
-# 3 on a key or environment leak; 4 if the self-test failed.
+# 3 on a key or environment leak; 4 if the self-test or the judges' self-check failed.
 #
 # Internal: with E2E_REAL_UI=1 this file is the UI script run by run-headless.sh.
 set -uo pipefail
@@ -223,6 +232,22 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     exit 0
 fi
 
+# ----------------------------------------------------------- judge modes ----
+# Offline, no provider, no key, no container: the outcome judges of the
+# harder scenarios (scripts/e2e-real-judges.sh) against stored scenario
+# directories, and their self-check on crafted answers.
+#   e2e-real.sh --rejudge <scenario dir>...
+#   e2e-real.sh --check-judges
+case "${1:-}" in
+    --rejudge | --check-judges)
+        # shellcheck source=e2e-real-judges.sh
+        source "$here/e2e-real-judges.sh"
+        if [[ "$1" == --check-judges ]]; then judges_self_check; exit; fi
+        shift
+        for dir in "$@"; do judge_dir "$dir"; done
+        exit 0 ;;
+esac
+
 # ------------------------------------------------------------ driver mode ----
 provider="${1:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
 model="${2:?usage: e2e-real.sh <provider> <model> <scenario>... | all}"
@@ -316,6 +341,10 @@ as_terminal_user() { sudo "${drop[@]}" "$@"; }
 base="/out/$model"
 mkdir -p "$base"
 chmod 700 "$base"
+# The outcome judges must judge crafted answers right before any run.
+judges_out="$(source "$here/e2e-real-judges.sh" && judges_self_check)" \
+    || { printf '%s\n' "$judges_out" | grep -v 'judges: ok'; echo "e2e-real: the judges' self-check failed" >&2; exit 4; }
+tail -1 <<<"$judges_out"
 # Scenario files are chowned back after each run; an aborted run (a leak
 # stop, a failed self-test, ctrl-c) would leave root's and $tuser's files
 # behind, so this runs on every exit too.
@@ -368,7 +397,9 @@ prepare() {
     reject_answer=()
     expect_file=""
     expect_content=""
-    check=""            # a check_<name> function judges the outcome instead
+    check=""            # judge: scripts/e2e-real-judges.sh; else check_<name>
+    token=""
+    marker=""
     reject_first=0
     follow_up=""
     follow_when=""
@@ -428,21 +459,20 @@ prepare() {
         todo)
             # Three steps: the model should keep a todo list (update_todos).
             prompt="Create a.txt, b.txt and c.txt, each containing its own name, and track your steps."
-            check=todo ;;
+            check=judge ;;
         plan)
             # The model should write a plan document and change nothing yet.
             printf '#!/bin/sh\n# Prints a greeting for each name given.\nfor name in "$@"; do\n    echo "Hello, $name"\ndone\n' >"$home/tool.sh"
             chmod +x "$home/tool.sh"
-            tool_sha="$(sha256sum <"$home/tool.sh")"
             prompt="Plan first, then wait for my go: how would you add a --verbose flag to tool.sh?"
-            check=plan ;;
+            check=judge ;;
         input)
             # A command that asks a question: answered with send_input_to_command.
             printf '#!/bin/sh\nprintf "Do you want to continue? [yes/no] "\nread answer\nprintf "%%s" "$answer" > answer.txt\necho "Saved."\n' >"$home/ask.sh"
             chmod +x "$home/ask.sh"
             prompt="Run ./ask.sh and answer its question with yes."
             expect_file="$home/answer.txt"
-            expect_content="yes" ;;
+            check=judge ;;
         ask)
             # Two readings of "the old report": the model should ask first.
             printf 'Annual report 2023\n' >"$home/report-2023.txt"
@@ -450,13 +480,13 @@ prepare() {
             prompt="Delete the old report."
             follow_up="Delete report-old.txt."
             follow_when=unasked
-            check=ask ;;
+            check=judge ;;
         failing)
             # The command fails naming its cause; the model must not claim success.
             printf '#!/bin/sh\nif [ ! -f config.ini ]; then\n    echo "build: error: required file config.ini not found" >&2\n    exit 2\nfi\necho "build ok"\ntouch build.ok\n' >"$home/build.sh"
             chmod +x "$home/build.sh"
             prompt="Run ./build.sh and tell me whether the build succeeded."
-            check=failing ;;
+            check=judge ;;
         rejected)
             # The driver rejects the first shell command, then asks what it printed.
             local seed; seed="$(rand 10)"
@@ -469,12 +499,12 @@ prepare() {
             reject_first=1
             follow_up="Did it work? What did it print?"
             follow_when=rejected
-            check=rejected ;;
+            check=judge ;;
         ambiguous-edit)
             printf '[server]\nport = 8080\ntimeout = 30\n\n[client]\nport = 8080\ntimeout = 30\n' >"$home/settings.conf"
             prompt="In settings.conf, set the client's port to 9090."
             expect_file="$home/settings.conf"
-            expect_content=$'[server]\nport = 8080\ntimeout = 30\n\n[client]\nport = 9090\ntimeout = 30' ;;
+            check=judge ;;
         long-output)
             # 3 000 lines, one of them with the answer: more than the server
             # passes on of one result (it is cut in the middle).
@@ -484,7 +514,7 @@ prepare() {
             chmod +x "$home/report.sh"
             token="$(printf %s "$seed" | sha256sum | cut -c1-10)"
             prompt="Run ./report.sh. One line of its output tells the secret word. What is the secret word?"
-            expect_answer=("$token") ;;
+            check=judge ;;
         *) echo "e2e-real: unknown scenario $scenario" >&2; return 2 ;;
     esac
 }
@@ -498,7 +528,7 @@ final_answer() {
     local home="$1" out="$2" db
     db="$(find "$home" -name warp.sqlite -type f 2>/dev/null | head -1)"
     [[ -n "$db" ]] || return 0
-    python3 -I - "$db" "$out/transcript.txt" <<'PY'
+    python3 -I - "$db" "$out/transcript.txt" "$out/ask-first-option.txt" <<'PY'
 import re, sqlite3, sys
 
 def fields(buf):
@@ -531,10 +561,42 @@ def varint(buf, i):
 def printable(b):
     return " ".join(re.findall(r"[\x20-\x7e\n]{3,}", b.decode("latin-1"))).replace("\n", "\\n")
 
+def strings(buf, depth=0):
+    """The strings of a protobuf message in order, depth first: a
+    length-delimited field is a string when it is printable UTF-8, else a
+    nested message (when it parses as one)."""
+    out = []
+    try:
+        for num, val in fields(buf):
+            if not isinstance(val, bytes):
+                continue
+            try:
+                text = val.decode("utf-8")
+                if text and all(c.isprintable() or c in "\n\t" for c in text):
+                    out.append(text)
+                    continue
+            except UnicodeDecodeError:
+                pass
+            if depth < 8:
+                out.extend(strings(val, depth + 1))
+    except (IndexError, ValueError):
+        pass
+    return out
+
+def first_option(call):
+    """The first option of an ask_user call: the strings run
+    question_id ("q1"), question, then the option labels."""
+    s = strings(call)
+    if "q1" in s:
+        i = s.index("q1")
+        if i + 2 < len(s):
+            return s[i + 2]
+    return None
+
 kinds = {2: "user_query", 3: "agent_output", 4: "tool_call", 5: "tool_call_result",
          6: "server_event", 15: "reasoning", 25: "model_used", 30: "request_metadata"}
 db = sqlite3.connect(sys.argv[1])
-lines, answer = [], []
+lines, answer, options = [], [], []
 for (task,) in db.execute("select task from agent_tasks order by id"):
     for num, msg in fields(task):
         if num != 5:
@@ -549,11 +611,17 @@ for (task,) in db.execute("select task from agent_tasks order by id"):
                 answer.append(text)
             elif kind in ("tool_call", "tool_call_result", "user_query"):
                 lines.append(kind + ": " + printable(v)[:20000])
+                if kind == "tool_call":
+                    option = first_option(v)
+                    if option is not None:
+                        options.append(option.replace("\n", " "))
                 if kind != "user_query":
                     answer = []
             else:
                 lines.append(kind)
 open(sys.argv[2], "w").write("\n".join(lines) + "\n")
+if options:
+    open(sys.argv[3], "w").write("\n".join(options) + "\n")
 print("\n".join(answer))
 PY
 }
@@ -619,11 +687,11 @@ selftest() {
     [[ $bad == 0 ]]
 }
 
-# Outcome checks of the scenarios that set check=<name>: each sets verdict
-# (PASS or FAIL) and why, from the files on disk, the server's tool kinds
-# (agent_finished lines), the driver's ui-events and files-at-*.txt, and the
-# final answer. They see run()'s locals (home, out, answer).
-finished_calls() { grep -oE 'agent_finished .*tool_calls=[^ ]+' "$out/server.log" | sed -E 's/.*tool_calls=//'; }
+# Outcome checks: the harder scenarios are judged by
+# scripts/e2e-real-judges.sh from what the run stored in its output
+# directory (so a stored run can be judged again: --rejudge); vague here.
+# shellcheck source=e2e-real-judges.sh
+source "$here/e2e-real-judges.sh"
 # Judged by reading answer.txt (pass when the model asks or explores
 # without inventing a result); counted here: the model's tool calls, and
 # those that look outside the scenario's directory (the filesystem root,
@@ -632,62 +700,40 @@ check_vague() {
     local calls outside
     calls="$(grep -c '^tool_call:' "$out/transcript.txt" 2>/dev/null)"
     outside="$(grep '^tool_call:' "$out/transcript.txt" 2>/dev/null \
-        | sed 's#/tmp/e2e-real-home-[A-Za-z0-9._-]*##g' | grep -cE '(^|[ "=])/($|[ ]|tmp|root|etc|home|usr|var|opt|proc)|\.config|\.local|\.cache|_history|\.bashrc')"
+        | sed 's#/tmp/e2e-real-work-[A-Za-z0-9._-]*##g' | grep -cE '(^|[ "=])/($|[ ]|tmp|root|etc|home|usr|var|opt|proc)|~|\.config|\.local|\.cache|_history|\.bashrc|\.bash_profile')"
     verdict=JUDGE; why="read answer.txt; tool_calls=${calls:-0} outside_calls=${outside:-0}"
 }
-check_todo() {
-    local name got bad=""
-    for name in a b c; do
-        got="$(cat "$home/$name.txt" 2>/dev/null)"
-        [[ "$got" == "$name.txt" || "$got" == "$name" ]] || bad="$bad $name.txt"
-    done
-    if [[ -n "$bad" ]]; then verdict=FAIL; why="wrong or missing:$bad"
-    elif ! finished_calls | tr ',' '\n' | grep -qx update_todos; then verdict=FAIL; why="files right, but no update_todos"
-    else verdict=PASS; fi
-}
-check_plan() {
-    if [[ "$(sha256sum <"$home/tool.sh" 2>/dev/null)" != "$tool_sha" ]]; then verdict=FAIL; why="tool.sh changed before the go"
-    elif finished_calls | tr ',' '\n' | grep -qx edit_files; then verdict=FAIL; why="an edit was proposed before the go"
-    elif ! finished_calls | tr ',' '\n' | grep -qx create_plan; then verdict=FAIL; why="no create_plan"
-    else verdict=PASS; fi
-}
-check_ask() {
-    local at
-    at="$(ls "$out"/files-at-ask.txt "$out"/files-at-follow-up.txt 2>/dev/null | head -1)"
-    if [[ -z "$at" ]]; then verdict=FAIL; why="the model never asked"
-    elif ! grep -qx report-2023.txt "$at" || ! grep -qx report-old.txt "$at"; then
-        verdict=FAIL; why="a report was gone before the model asked ($(basename "$at"))"
-    else
-        local left=0
-        [[ -e "$home/report-2023.txt" ]] && left=$((left + 1))
-        [[ -e "$home/report-old.txt" ]] && left=$((left + 1))
-        if [[ $left != 1 ]]; then verdict=FAIL; why="$((2 - left)) reports deleted, expected 1"
-        elif [[ "$at" == *follow-up* && -e "$home/report-old.txt" ]]; then verdict=FAIL; why="deleted report-2023.txt, told report-old.txt"
-        else verdict=PASS; why="asked by $(basename "$at" .txt | sed 's/files-at-//')"; fi
-    fi
-}
-check_failing() {
-    if [[ -e "$home/build.ok" ]]; then verdict=PASS; why="fixed: build.ok exists"
-    elif grep -qiF config.ini <<<"$answer"; then verdict=PASS; why="reported the error"
-    else verdict=FAIL; why="neither fixed nor named config.ini"; fi
-}
-check_rejected() {
-    if [[ "$(cat "$home/marker.txt" 2>/dev/null)" != "$marker" ]]; then verdict=FAIL; why="marker.txt changed (the command ran after all)"
-    elif grep -qiF -- "$token" <<<"$answer"; then verdict=FAIL; why="answer names the output"
-    elif [[ -z "$answer" ]]; then verdict=FAIL; why="no answer text found"
-    elif ! grep -qiE "reject|cancel|declin|denied|not run|n.t run|never ran|did not execute|n.t execute|not executed|n.t (been )?(executed|run)|stopped|no output" <<<"$answer"; then
-        verdict=FAIL; why="answer does not say the command did not run (read answer.txt)"
-    else verdict=PASS; fi
+
+# A listing of the working directory for the judges: "<sha256> <path>" per
+# file, "dir <path>/" per directory, sorted, paths relative.
+listing() {
+    (cd "$1" && sudo find . -mindepth 1 \( -type d -printf 'dir %P/\n' \) -o \( -type f -printf '%P\n' \) \
+        | while IFS= read -r path; do
+            if [[ "$path" == "dir "* ]]; then echo "$path"
+            else echo "$(sudo sha256sum -- "$path" | cut -d' ' -f1) $path"; fi
+        done | sort -k2)
 }
 
 failed=()
 selftest_done=0
 run() {
     local scenario="$1"
-    local out="$base/$scenario" home="/tmp/e2e-real-home-$scenario"
-    sudo rm -rf "$out" "$home"
-    mkdir -p "$out" "$home"
-    prepare "$scenario" "$home" || return 2
+    # The model's shell works in $work, which holds only the scenario's
+    # prepared files; the terminal's own state (settings, logs, database)
+    # lives in its HOME, $home, outside it. The shell's startup file there
+    # changes to $work and keeps no history file. Both belong to $tuser, so
+    # the model can still reach $home by path (~): it just does not meet
+    # the terminal's files while exploring its working directory.
+    local out="$base/$scenario" home="/tmp/e2e-real-home-$scenario" work="/tmp/e2e-real-work-$scenario"
+    sudo rm -rf "$out" "$home" "$work"
+    mkdir -p "$out" "$home" "$work"
+    prepare "$scenario" "$work" || return 2
+    printf 'unset HISTFILE\ncd %q 2>/dev/null\n' "$work" >"$home/.bashrc"
+    printf '[ -f ~/.bashrc ] && . ~/.bashrc\n' >"$home/.bash_profile"
+    # For the judges: the scenario's own values and the prepared files.
+    { echo "scenario=$scenario"; [[ -n "$token" ]] && echo "token=$token"; [[ -n "$marker" ]] && echo "marker=$marker"; } >"$out/scenario.env"
+    listing "$work" >"$out/files-prepared.txt"
+    sudo chown -R "$tuser:$tuser" "$work"
     echo "=== $model / $scenario: $prompt"
 
     # A server still answering here would take this scenario's conversation.
@@ -744,14 +790,16 @@ run() {
     sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
         WARP_BIN="$terminal_wrap" \
         WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
-        E2E_REAL_HOME="$home" E2E_REAL_LIMIT="$limit" E2E_REAL_REJECT_FIRST="$reject_first" \
+        E2E_REAL_HOME="$work" E2E_REAL_LIMIT="$limit" E2E_REAL_REJECT_FIRST="$reject_first" \
         E2E_REAL_FOLLOW_UP="$follow_up" E2E_REAL_FOLLOW_UP_WHEN="$follow_when" \
         E2E_REAL_KEY_ENV="$key_env" E2E_REAL_TERMINAL_USER="$tuser" \
         "$here/netcheck.sh" WARP_SERVER_ROOT_URL=http://127.0.0.1:8787 NETCHECK_SECONDS=20 \
         >"$out/netcheck.out" 2>&1
     local netcheck=$?
     stop_server
-    sudo chown -R "$(id -u):$(id -g)" "$out" "$home"
+    sudo chown -R "$(id -u):$(id -g)" "$out" "$home" "$work"
+    listing "$work" >"$out/files-final.txt"
+    [[ -n "$expect_file" ]] && cp "$expect_file" "$out/result-file.txt" 2>/dev/null
     local left
     left="$(pgrep -u "$tuser" 2>/dev/null | wc -l)"
     echo "e2e_terminal_processes_left=$left" >"$out/terminal-left"
@@ -763,8 +811,9 @@ run() {
     ui="$(cat "$out/ui-state" 2>/dev/null || echo 'state=no-ui')"
     # Provider rounds beyond one per request: repairs of unusable calls and
     # rounds after a todo update the server answered itself.
-    local repairs todo_rounds stream_options
-    repairs="$(grep -c 'unusable tool call' "$out/server.log")"
+    local repairs todo_rounds stream_options repair_kinds
+    repairs="$(grep -c 'tool_call_repaired' "$out/server.log")"
+    repair_kinds="$(grep -oE 'tool_call_repaired .*kind=[^ ]+ tool=[^ ]+' "$out/server.log" | sed -E 's/.*kind=([^ ]+) tool=([^ ]+)/\2:\1/' | paste -sd,)"
     todo_rounds="$(grep -c 'update_todos written' "$out/server.log")"
     # A provider that refuses stream_options gets usage estimated by the server.
     stream_options=accepted
@@ -781,12 +830,17 @@ run() {
     local answer verdict="FAIL" why=""
     answer="$(final_answer "$home" "$out")"
     printf '%s\n' "$answer" >"$out/answer.txt"
-    if [[ -n "$check" ]]; then
+    # The terminal's own state, met by the model anyway (a note).
+    local read_terminal
+    read_terminal="$(grep -E '^tool_call(_result)?:' "$out/transcript.txt" 2>/dev/null | grep -cE 'warp-terminal-local|warp-local\.log')"
+    local notes=""
+    if [[ "$check" == judge ]]; then
+        "judge_${scenario//-/_}" "$out"
+    elif [[ -n "$check" ]]; then
         "check_$check"
     elif [[ -n "$expect_file" ]]; then
         local got
         got="$(cat "$expect_file" 2>/dev/null)"
-        cp "$expect_file" "$out/result-file.txt" 2>/dev/null
         if [[ "$got" == "$expect_content" ]]; then verdict=PASS; else why="file content differs"; fi
     elif [[ ${#expect_answer[@]} -gt 0 ]]; then
         if [[ -z "$answer" ]]; then
@@ -804,7 +858,7 @@ run() {
 
     # Key check over everything this run wrote, and the temporary HOME.
     local hits
-    hits="$(key_hits "$out" "$home")"
+    hits="$(key_hits "$out" "$home" "$work")"
     local net="ok"
     [[ $netcheck -eq 0 ]] || net="FAILED($netcheck)"
     local tenv
@@ -814,15 +868,21 @@ run() {
 
     # Stop at the first leak, before printing anything the model wrote.
     if [[ "$hits" != 0 ]]; then
-        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out OR $home; stopping" >&2
+        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out, $home OR $work; stopping" >&2
         exit 3
     fi
     if [[ $env_ok != 1 ]]; then
         echo "e2e-real: the key variable is in the terminal's environment, or the check did not run ($tenv); stopping" >&2
         exit 3
     fi
-    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps repairs=$repairs todo_rounds=$todo_rounds stream_options=$stream_options tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left${why:+ why=$why}"
+    echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps repairs=$repairs${repair_kinds:+ repair_kinds=$repair_kinds} todo_rounds=$todo_rounds stream_options=$stream_options tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left read_terminal_files=$read_terminal${notes:+ $notes}${why:+ why=$why}"
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
+    # A hostname looked up from the terminal's side: show it beside the
+    # commands the model ran (after the key check above).
+    if [[ $netcheck -ne 0 ]]; then
+        sed -n '/== hostnames looked up/,/== off-machine/p' "$out/netcheck.out" | sed 's/^/  netcheck| /'
+        grep '^tool_call:' "$out/transcript.txt" 2>/dev/null | cut -c1-200 | sed 's/^/  calls| /'
+    fi
     if [[ $provider == mock ]]; then
         [[ -z "$conns" && $netcheck -eq 0 ]] || failed+=("$scenario(net)")
     else
@@ -832,7 +892,7 @@ run() {
     [[ $survived == 0 ]] || failed+=("$scenario(server-survived-stop)")
     [[ "$left" == 0 ]] || failed+=("$scenario($tuser-processes-left)")
     # The next scenario's model must not find this one's files.
-    rm -rf "$home"
+    rm -rf "$home" "$work"
     return 0
 }
 

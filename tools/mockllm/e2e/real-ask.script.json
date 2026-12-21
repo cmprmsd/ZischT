@@ -1,0 +1,8 @@
+[
+  {"text": "Two reports fit.", "tool_calls": [{"name": "ask_user", "arguments": {
+    "questions": [{"question": "Which report should I delete?",
+                   "options": [{"label": "report-old.txt", "description": "Old draft"}, "report-2023.txt"]}]}}]},
+  {"text": "Deleting it.", "tool_calls": [{"name": "edit_files", "arguments": {
+    "summary": "Delete the old report", "deleted_files": ["report-old.txt"]}}]},
+  {"text": "Deleted report-old.txt."}
+]
