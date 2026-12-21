@@ -2031,6 +2031,57 @@ async fn rules_that_do_not_fit_the_window_are_replaced_by_a_note() {
 }
 
 #[tokio::test]
+async fn project_rule_files_that_do_not_fit_the_window_are_replaced_by_a_note() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let drive = drive_with_rules(&[("Big", &"r".repeat(10_000))]).await;
+    let (app, seen) = recording_with_drive(drive);
+    // As with the Drive rules above: the tiny model's budget (about 5 280
+    // characters) holds the prompt, the notes and this query, not the
+    // project's 1 300 characters of rules besides.
+    let prompt = warp_local_server::agent::context::DEFAULT_PROMPT.chars().count();
+    let query = "q".repeat(5_280 - prompt - 500);
+    let mut request = with_model(
+        request_with(vec![user_query(&query)], vec![], ""),
+        "local/tiny",
+        &[],
+    );
+    request.input.as_mut().unwrap().context = Some(warp_multi_agent_api::InputContext {
+        project_rules: vec![warp_multi_agent_api::input_context::ProjectRules {
+            root_path: "/repo".to_owned(),
+            active_rule_files: vec![warp_multi_agent_api::FileContent {
+                file_path: "/repo/AGENTS.md".to_owned(),
+                content: "p".repeat(1_300),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let events = post_agent(&app, with_rules_enabled(request, true)).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let system = system_of(&seen);
+    assert!(system.contains("The user's Warp Drive rules were left out"), "{system}");
+    assert!(
+        system.contains("The project's rules files were left out: they do not fit this model's context window."),
+        "{system}"
+    );
+    assert!(!system.contains("pppp") && !system.contains("rrrr"), "{system}");
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let drive_line = text.lines().position(|line| line.contains("rules_left_out_for_window request=") && line.ends_with(" count=1"));
+    let project_line = text.lines().position(|line| {
+        line.contains("project_rules_left_out_for_window request=") && line.ends_with(" count=1")
+    });
+    assert!(drive_line.is_some() && project_line.is_some() && drive_line < project_line, "{text}");
+    assert!(!text.contains("pppp") && !text.contains("AGENTS.md"), "{text}");
+}
+
+#[tokio::test]
 async fn the_request_log_counts_rules_that_reach_the_model() {
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()

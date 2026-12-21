@@ -705,9 +705,19 @@ async fn respond(
         )));
     }
     let mcp = &offer.mcp;
-    let chat_messages = |rules_section: Option<&str>| {
-        let mut system =
-            context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules_section);
+    // The project's rule files get the same share of the messages' window
+    // as the Drive rules.
+    let project_files = turn.context.as_ref().map_or(0, context::project_file_count);
+    let project_within = context::ProjectFiles::Within(
+        rules::allowance(offer.messages_window).min(context::PROJECT_RULES_CHARS),
+    );
+    let chat_messages = |rules_section: Option<&str>, project: context::ProjectFiles| {
+        let mut system = context::system_message_with(
+            config.prompts_dir.as_deref(),
+            turn.context.as_ref(),
+            project,
+            rules_section,
+        );
         if let Some(section) = mcp.system_section() {
             system.push('\n');
             system.push_str(&section);
@@ -733,7 +743,7 @@ async fn respond(
         prompts_dir: config.prompts_dir.as_deref(),
     };
     if let TurnKind::Summarize { prompt } = &turn.kind {
-        let system = chat_messages(rules.section.as_deref()).swap_remove(0);
+        let system = chat_messages(rules.section.as_deref(), project_within).swap_remove(0);
         return compact_conversation(
             providers,
             provider_config,
@@ -766,19 +776,30 @@ async fn respond(
     }
     let specs = offer.specs.clone();
     let window = offer.messages_window;
-    let mut messages = chat_messages(rules.section.as_deref());
+    let mut rules_section = rules.section.as_deref();
+    let mut messages = chat_messages(rules_section, project_within);
     history::lead_into_new_messages(&mut messages);
     let mut dropped = budget::dropped(&messages, window);
     // The rules are within their allowance, but the rest of the request may
     // still leave no room for them: then once more without them, a note in
-    // their place.
+    // their place; the Drive rules first, then the project's rule files.
     if dropped.is_err() && rules.kept > 0 {
         tracing::info!(
             "rules_left_out_for_window request={} count={}",
             output.request_id,
             rules.kept
         );
-        messages = chat_messages(Some(rules::LEFT_OUT_FOR_WINDOW));
+        rules_section = Some(rules::LEFT_OUT_FOR_WINDOW);
+        messages = chat_messages(rules_section, project_within);
+        history::lead_into_new_messages(&mut messages);
+        dropped = budget::dropped(&messages, window);
+    }
+    if dropped.is_err() && project_files > 0 {
+        tracing::info!(
+            "project_rules_left_out_for_window request={} count={project_files}",
+            output.request_id
+        );
+        messages = chat_messages(rules_section, context::ProjectFiles::LeftOut);
         history::lead_into_new_messages(&mut messages);
         dropped = budget::dropped(&messages, window);
     }

@@ -532,7 +532,12 @@ pub(crate) fn fenced(text: &str) -> String {
 /// (line breaks, tabs, escapes) and the Unicode line and paragraph
 /// separators replaced by spaces.
 pub(crate) fn line(text: &str) -> String {
-    cut(text, LINE_CHARS)
+    line_within(text, LINE_CHARS)
+}
+
+/// [`line`] with a limit of `limit` characters (and the cut's marker).
+pub(crate) fn line_within(text: &str, limit: usize) -> String {
+    cut(text, limit)
         .chars()
         .map(|c| {
             if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
