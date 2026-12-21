@@ -117,3 +117,42 @@ vision = true
 # [[providers.models]]
 # id = "llama3"
 # context_window = 8192                       # Ollama's num_ctx, not the model's maximum
+
+# --- claude-code ---
+# Claude Code as the provider: the server starts the official `claude`
+# command-line client on this machine for every model call, under the login
+# that client has for the server's user (docs/server.md, "Claude Code as a
+# provider"). Commands and edits still run in the terminal with its approval
+# cards; `claude` only does the reasoning, with its own tools switched off.
+# [[providers]]
+# name = "claude"
+# kind = "claude-code"
+#
+#   command (default "claude"): the program, a name looked up in PATH at each
+#     start or an absolute path. A systemd user unit has a short PATH: give
+#     the absolute path (`command -v claude`).
+# command = "/home/me/.local/bin/claude"
+#
+#   env (default []): names of environment variables passed through to
+#     `claude`, for example a token from `claude setup-token`
+#     (CLAUDE_CODE_OAUTH_TOKEN), ANTHROPIC_API_KEY or HTTPS_PROXY. Names only;
+#     every other variable of the server's environment is withheld.
+# env = []
+#
+#   max_processes (default 4, 1 to 32): `claude` processes of this provider
+#     running at once; a call over the limit waits up to idle_timeout_secs.
+# max_processes = 4
+#
+#   idle_timeout_secs (default 120, 5 to 3600): no output from `claude` for
+#     that long ends the call.
+# idle_timeout_secs = 120
+#
+#   Models: id is what `claude --model` takes (an alias such as sonnet, opus,
+#   haiku, or a full model name). Claude Code's own system prompt takes part
+#   of the window, so set context_window below the model's real one.
+#   base_url, api_key, api_key_env and max_tokens_field are errors here.
+# [[providers.models]]
+# id = "sonnet"
+# display_name = "Claude Sonnet (Claude Code)"
+# context_window = 180000
+# vision = true

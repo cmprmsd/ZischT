@@ -181,6 +181,10 @@ impl Providers {
                     Ok(openai) => Arc::new(openai),
                     Err(error) => Arc::new(Failing(format!("provider {:?}: {error}", provider.name))),
                 },
+                ProviderKind::ClaudeCode => Arc::new(Failing(format!(
+                    "provider {:?}: kind \"claude-code\" is not built into this server yet",
+                    provider.name
+                ))),
             };
             providers.insert(&provider.name, implementation);
         }

@@ -129,6 +129,9 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
             max_tokens_field: Default::default(),
         }],
         idle_timeout: Duration::from_secs(120),
+        command: String::new(),
+        env: Vec::new(),
+        max_processes: 4,
     }
 }
 

@@ -18,6 +18,18 @@ const MIN_IDLE_TIMEOUT_SECS: u64 = 5;
 const MAX_IDLE_TIMEOUT_SECS: u64 = 3600;
 /// Wire ids the terminal sends when the user has not picked a concrete model.
 const AUTO_MODEL_IDS: [&str; 3] = ["auto", "", "cli-agent-auto"];
+/// The program a `claude-code` provider starts by default.
+const DEFAULT_CLAUDE_COMMAND: &str = "claude";
+const DEFAULT_MAX_PROCESSES: usize = 4;
+const MAX_MAX_PROCESSES: usize = 32;
+/// Variables the server sets for `claude` itself; `env` must not name them.
+pub const CLAUDE_FIXED_ENV: [(&str, &str); 5] = [
+    ("MCP_TOOL_TIMEOUT", "86400000"),
+    ("DISABLE_AUTOUPDATER", "1"),
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -46,6 +58,9 @@ pub enum ConfigError {
 pub enum ProviderKind {
     OpenAi,
     Scripted,
+    /// The official `claude` command-line client on the server machine.
+    #[serde(rename = "claude-code")]
+    ClaudeCode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +105,15 @@ pub struct ProviderConfig {
     pub models: Vec<ModelConfig>,
     /// How long a provider response may stay silent before it is given up on.
     pub idle_timeout: Duration,
+    /// `claude-code` only: the program to start, a name looked up in `PATH`
+    /// or an absolute path (empty for other kinds).
+    pub command: String,
+    /// `claude-code` only: names of the server's environment variables
+    /// passed through to `claude`. Names only; their values are read at
+    /// each start.
+    pub env: Vec<String>,
+    /// `claude-code` only: `claude` processes of this provider running at once.
+    pub max_processes: usize,
 }
 
 /// Where the Drive store lives.
@@ -213,6 +237,9 @@ impl fmt::Debug for ProviderConfig {
             .field("api_key_env", &self.api_key_env)
             .field("models", &self.models)
             .field("idle_timeout", &self.idle_timeout)
+            .field("command", &self.command)
+            .field("env", &self.env)
+            .field("max_processes", &self.max_processes)
             .finish()
     }
 }
@@ -258,6 +285,9 @@ struct RawProvider {
     api_key: Option<String>,
     api_key_env: Option<String>,
     idle_timeout_secs: Option<u64>,
+    command: Option<String>,
+    env: Option<Vec<String>>,
+    max_processes: Option<usize>,
     #[serde(default)]
     models: Vec<RawModel>,
 }
@@ -270,8 +300,7 @@ struct RawModel {
     context_window: Option<u32>,
     #[serde(default)]
     vision: bool,
-    #[serde(default)]
-    max_tokens_field: MaxTokensField,
+    max_tokens_field: Option<MaxTokensField>,
 }
 
 impl Config {
@@ -393,6 +422,72 @@ impl ProviderConfig {
             )));
         }
         let kind = raw.kind.unwrap_or(ProviderKind::OpenAi);
+        let claude = kind == ProviderKind::ClaudeCode;
+        if claude {
+            let model_field = raw.models.iter().any(|model| model.max_tokens_field.is_some());
+            for (setting, set) in [
+                ("base_url", raw.base_url.is_some()),
+                ("api_key", raw.api_key.is_some()),
+                ("api_key_env", raw.api_key_env.is_some()),
+                ("max_tokens_field", model_field),
+            ] {
+                if set {
+                    return Err(ConfigError::Invalid(format!(
+                        "provider {name:?}: {setting} is not a setting of kind \"claude-code\"; \
+                         claude uses its own login (see `env`)"
+                    )));
+                }
+            }
+        } else {
+            for (setting, set) in [
+                ("command", raw.command.is_some()),
+                ("env", raw.env.is_some()),
+                ("max_processes", raw.max_processes.is_some()),
+            ] {
+                if set {
+                    return Err(ConfigError::Invalid(format!(
+                        "provider {name:?}: {setting} is only a setting of kind \"claude-code\""
+                    )));
+                }
+            }
+        }
+        let command = match raw.command {
+            Some(command) if command.trim().is_empty() || command.trim() != command => {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: command must be a program name or path without \
+                     surrounding spaces; leave it out for \"{DEFAULT_CLAUDE_COMMAND}\""
+                )));
+            }
+            Some(command) => command,
+            None if claude => DEFAULT_CLAUDE_COMMAND.to_owned(),
+            None => String::new(),
+        };
+        let mut env: Vec<String> = Vec::new();
+        for var in raw.env.unwrap_or_default() {
+            if !is_env_name(&var) {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: env entry {var:?} is not a variable name \
+                     (letters, digits and _, not starting with a digit)"
+                )));
+            }
+            if CLAUDE_FIXED_ENV.iter().any(|(fixed, _)| *fixed == var) {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: env entry {var} is set by the server itself"
+                )));
+            }
+            if env.contains(&var) {
+                return Err(ConfigError::Duplicate(format!(
+                    "env entry {var} in provider {name:?}"
+                )));
+            }
+            env.push(var);
+        }
+        let max_processes = raw.max_processes.unwrap_or(DEFAULT_MAX_PROCESSES);
+        if !(1..=MAX_MAX_PROCESSES).contains(&max_processes) {
+            return Err(ConfigError::Invalid(format!(
+                "provider {name:?}: max_processes must be at least 1 and at most {MAX_MAX_PROCESSES}"
+            )));
+        }
         let base_url = raw.base_url.unwrap_or_default();
         if kind == ProviderKind::OpenAi
             && !(base_url.starts_with("http://") || base_url.starts_with("https://"))
@@ -451,7 +546,7 @@ impl ProviderConfig {
                 display_name: model.display_name,
                 context_window,
                 vision: model.vision,
-                max_tokens_field: model.max_tokens_field,
+                max_tokens_field: model.max_tokens_field.unwrap_or_default(),
             });
         }
         Ok(ProviderConfig {
@@ -462,6 +557,9 @@ impl ProviderConfig {
             api_key_env: raw.api_key_env,
             models,
             idle_timeout: Duration::from_secs(idle_timeout_secs),
+            command,
+            env,
+            max_processes,
         })
     }
 
@@ -479,6 +577,38 @@ impl ProviderConfig {
             None => Ok(None),
         }
     }
+}
+
+/// Where `command` starts from: itself when it holds a `/` (relative to the
+/// working directory), else the first executable file of that name in the
+/// directories of `path` (a `PATH` value). `None` when there is none.
+pub fn locate_command(command: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |candidate: &Path| {
+        std::fs::metadata(candidate)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    if command.is_empty() {
+        return None;
+    }
+    if command.contains('/') {
+        let candidate = PathBuf::from(command);
+        return executable(&candidate).then_some(candidate);
+    }
+    std::env::split_paths(path?)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(command))
+        .find(|candidate| executable(candidate))
+}
+
+/// An environment variable name: ASCII letters, digits and `_`, not
+/// starting with a digit.
+pub fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A TOML error as its line, column and message, never the offending text.

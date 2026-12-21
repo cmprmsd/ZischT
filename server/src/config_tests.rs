@@ -263,7 +263,10 @@ fn every_setting_of_the_example_is_one_the_loader_takes() {
     // Unknown settings are refused (deny_unknown_fields), so this fails when
     // the example names a setting the server no longer has.
     let config = Config::from_toml(&example_with_every_setting()).unwrap();
-    assert_eq!(config.providers.len(), 2);
+    assert_eq!(config.providers.len(), 3);
+    let claude = &config.providers[2];
+    assert_eq!(claude.kind, ProviderKind::ClaudeCode);
+    assert_eq!((claude.env.len(), claude.max_processes), (0, 4));
     assert_eq!(config.token.as_deref(), Some("change-me"));
     assert!(config.prompts_dir.is_some());
     assert!(config.drive.database.is_some());
@@ -431,4 +434,156 @@ fn a_context_window_below_the_minimum_is_a_startup_error_naming_the_model() {
     assert!(error.contains("context_window must be at least 2048"), "{error}");
     let config = Config::from_toml(&with(2_048)).unwrap();
     assert_eq!(config.providers[0].models[0].context_window, 2_048);
+}
+
+const CLAUDE: &str = r#"
+default_model = "cc/sonnet"
+[[providers]]
+name = "cc"
+kind = "claude-code"
+[[providers.models]]
+id = "sonnet"
+"#;
+
+/// `CLAUDE` with `lines` added to the provider table.
+fn claude_with(lines: &str) -> String {
+    CLAUDE.replace("[[providers.models]]", &format!("{lines}\n[[providers.models]]"))
+}
+
+#[test]
+fn a_claude_code_provider_gets_its_defaults() {
+    let config = Config::from_toml(CLAUDE).unwrap();
+    let provider = &config.providers[0];
+    assert_eq!(provider.kind, ProviderKind::ClaudeCode);
+    assert_eq!(provider.command, "claude");
+    assert!(provider.env.is_empty());
+    assert_eq!(provider.max_processes, 4);
+    assert_eq!(provider.idle_timeout, Duration::from_secs(120));
+    assert_eq!(provider.base_url, "");
+}
+
+#[test]
+fn a_claude_code_provider_takes_command_env_and_max_processes() {
+    let text = claude_with(
+        "command = \"/usr/bin/claude\"\nenv = [\"CLAUDE_CODE_OAUTH_TOKEN\", \"HTTPS_PROXY\"]\n\
+         max_processes = 32\nidle_timeout_secs = 600",
+    );
+    let config = Config::from_toml(&text).unwrap();
+    let provider = &config.providers[0];
+    assert_eq!(provider.command, "/usr/bin/claude");
+    assert_eq!(provider.env, vec!["CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY"]);
+    assert_eq!(provider.max_processes, 32);
+    assert_eq!(provider.idle_timeout, Duration::from_secs(600));
+    let text = CLAUDE.replace("id = \"sonnet\"", "id = \"sonnet\"\nvision = true\ncontext_window = 150000");
+    let model = &Config::from_toml(&text).unwrap().providers[0].models[0];
+    assert!(model.vision);
+    assert_eq!(model.context_window, 150_000);
+}
+
+#[test]
+fn settings_of_an_http_provider_are_errors_for_claude_code() {
+    for (line, setting) in [
+        ("base_url = \"https://api.example/v1\"", "base_url"),
+        ("api_key = \"sk-not-shown-123\"", "api_key"),
+        ("api_key_env = \"SOME_KEY\"", "api_key_env"),
+    ] {
+        let err = Config::from_toml(&claude_with(line)).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains(setting) && err.contains("claude-code"), "{line}: {err}");
+        assert!(!err.contains("sk-not-shown"), "{err}");
+    }
+    let text = CLAUDE.replace("id = \"sonnet\"", "id = \"sonnet\"\nmax_tokens_field = \"max_tokens\"");
+    let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("max_tokens_field"), "{err}");
+}
+
+#[test]
+fn claude_code_settings_are_errors_for_other_kinds() {
+    for (line, setting) in [
+        ("command = \"claude\"", "command"),
+        ("env = []", "env"),
+        ("max_processes = 2", "max_processes"),
+    ] {
+        let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
+        let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains(setting) && err.contains("claude-code"), "{line}: {err}");
+    }
+}
+
+#[test]
+fn env_entries_must_be_variable_names_and_not_repeat() {
+    for bad in ["\"\"", "\" \"", "\"1ABC\"", "\"A-B\"", "\"A=B\"", "\"KEY=sk-secret-9\""] {
+        let err = Config::from_toml(&claude_with(&format!("env = [{bad}]")))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err}");
+        assert!(err.to_string().contains("env"), "{err}");
+    }
+    let err = Config::from_toml(&claude_with("env = [\"A_1\", \"A_1\"]")).map(|_| ()).unwrap_err();
+    assert!(matches!(err, ConfigError::Duplicate(_)), "{err}");
+    Config::from_toml(&claude_with("env = [\"_A1\", \"a_b\", \"ANTHROPIC_API_KEY\"]")).unwrap();
+}
+
+#[test]
+fn env_must_not_name_a_variable_the_server_sets() {
+    for (fixed, _) in CLAUDE_FIXED_ENV {
+        let err = Config::from_toml(&claude_with(&format!("env = [\"{fixed}\"]")))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(fixed) && err.contains("server"), "{err}");
+    }
+}
+
+#[test]
+fn max_processes_is_between_1_and_32() {
+    for bad in ["0", "33"] {
+        let err = Config::from_toml(&claude_with(&format!("max_processes = {bad}")))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("max_processes") && err.contains("32"), "{err}");
+    }
+    Config::from_toml(&claude_with("max_processes = 1")).unwrap();
+    assert!(Config::from_toml(&claude_with("max_processes = -1")).is_err());
+}
+
+#[test]
+fn a_blank_or_padded_command_is_rejected() {
+    for bad in ["\"\"", "\"  \"", "\" claude\"", "\"claude \""] {
+        let err = Config::from_toml(&claude_with(&format!("command = {bad}")))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command"), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn the_idle_limit_of_claude_code_has_the_same_bounds() {
+    for bad in ["4", "3601"] {
+        let err = Config::from_toml(&claude_with(&format!("idle_timeout_secs = {bad}")))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.to_string().contains("idle_timeout_secs"), "{err}");
+    }
+}
+
+#[test]
+fn a_command_is_located_in_path_or_taken_as_a_path() {
+    let dir = std::env::temp_dir().join(format!("zischt-locate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("fake-claude");
+    std::fs::write(&program, "#!/bin/sh\n").unwrap();
+    let plain = dir.join("not-executable");
+    std::fs::write(&plain, "").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(["/nonexistent-dir", dir.to_str().unwrap()]).unwrap();
+    assert_eq!(locate_command("fake-claude", Some(&path)), Some(program.clone()));
+    assert_eq!(locate_command("not-executable", Some(&path)), None);
+    assert_eq!(locate_command("missing", Some(&path)), None);
+    assert_eq!(locate_command("fake-claude", None), None);
+    assert_eq!(locate_command(program.to_str().unwrap(), None), Some(program.clone()));
+    assert_eq!(locate_command(plain.to_str().unwrap(), Some(&path)), None);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

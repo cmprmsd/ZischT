@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
-use zischt_server::config::Config;
+use zischt_server::config::{locate_command, Config, ProviderKind};
 use zischt_server::drive::hub::Hub;
 use zischt_server::drive::DriveStore;
 use zischt_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
@@ -55,6 +55,25 @@ async fn main() -> ExitCode {
             config.default_model
         );
         println!("drive database: {}", config.drive.resolved_database().display());
+        for provider in &config.providers {
+            if provider.kind != ProviderKind::ClaudeCode {
+                continue;
+            }
+            match locate_command(&provider.command, std::env::var_os("PATH").as_deref()) {
+                Some(found) => println!(
+                    "provider {:?}: command {} found at {}",
+                    provider.name,
+                    provider.command,
+                    found.display()
+                ),
+                // A warning only: the service may run with another PATH.
+                None => println!(
+                    "warning: provider {:?}: command {} is not an executable file here (PATH of \
+                     this shell); the service's PATH may differ, an absolute path avoids that",
+                    provider.name, provider.command
+                ),
+            }
+        }
         return ExitCode::SUCCESS;
     }
 
