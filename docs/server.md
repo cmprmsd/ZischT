@@ -1,6 +1,6 @@
-# Companion server: setup and first run
+# ZischT: setup and first run
 
-The patched terminal (`warp-local`) talks only to a server you name. The companion server (`warp-local-server`) is that server. It speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
+ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), without login or any connection to Warp's services, and is not affiliated with Warp. It comes in two packages: the terminal (still packaged as `warp-local`) and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
 
 ## Install
 
@@ -10,32 +10,49 @@ Both packages are built from this repository inside the build container and inst
 scripts/in-container.sh scripts/make-package.sh              # the terminal (about 25 minutes)
 scripts/in-container.sh scripts/make-server-package.sh       # the server
 sudo pacman -U packaging/warp-local/warp-local-*.pkg.tar.zst \
-               packaging/warp-local-server/warp-local-server-*.pkg.tar.zst
+               packaging/zischt-server/zischt-server-*.pkg.tar.zst
 ```
 
 The server package installs these files:
 
 | File | Purpose |
 | --- | --- |
-| `/usr/bin/warp-local-server` | The server. |
-| `/usr/lib/systemd/user/warp-local-server.service` | The systemd user unit. |
-| `/usr/share/doc/warp-local-server/config.example.toml` | Example configuration. |
-| `/usr/share/doc/warp-local-server/system.md` | The built-in system prompt, for copying and editing. |
+| `/usr/bin/zischt-server` | The server. |
+| `/usr/lib/systemd/user/zischt-server.service` | The systemd user unit. |
+| `/usr/share/doc/zischt-server/config.example.toml` | Example configuration. |
+| `/usr/share/doc/zischt-server/system.md` | The built-in system prompt, for copying and editing. |
 
-The server itself writes one file, the Warp Drive database (see "Warp Drive"), by default `~/.local/state/warp-local-server/drive.sqlite`.
+The server itself writes one file, the Drive database (see "Drive"), by default `~/.local/state/zischt-server/drive.sqlite`.
+
+### Coming from a warp-local build
+
+Until 2026-12-21 the server was called `warp-local-server`. Nothing reads the old names any more, so move the server's files once, with the old service stopped:
+
+```sh
+systemctl --user disable --now warp-local-server
+mv ~/.config/warp-local-server ~/.config/zischt-server                  # config.toml, env, prompts/
+mv ~/.local/state/warp-local-server ~/.local/state/zischt-server        # the Drive database
+[ -d ~/.config/systemd/user/warp-local-server.service.d ] && \
+  mv ~/.config/systemd/user/warp-local-server.service.d ~/.config/systemd/user/zischt-server.service.d
+sudo pacman -R warp-local-server
+sudo pacman -U packaging/zischt-server/zischt-server-*.pkg.tar.zst
+systemctl --user enable --now zischt-server
+```
+
+Then check `~/.config/zischt-server/config.toml` for paths that still name `warp-local-server` (`prompts_dir`, `database`) and rename a `WARP_LOCAL_SERVER_LOG` line in the env file to `ZISCHT_SERVER_LOG`. `zischt-server --check-config` prints the database path it uses.
 
 ## Configure the server
 
 Create the configuration directory and copy the example:
 
 ```sh
-mkdir -p ~/.config/warp-local-server
-( umask 077; cp -n /usr/share/doc/warp-local-server/config.example.toml ~/.config/warp-local-server/config.toml )
+mkdir -p ~/.config/zischt-server
+( umask 077; cp -n /usr/share/doc/zischt-server/config.example.toml ~/.config/zischt-server/config.toml )
 ```
 
-The `umask 077` creates the copy readable by you only, and `cp -n` leaves an existing config alone, so repeating the command cannot overwrite your settings. Keep it that way (`chmod 600 ~/.config/warp-local-server/config.toml`) whenever the file holds a `token` or an `api_key`.
+The `umask 077` creates the copy readable by you only, and `cp -n` leaves an existing config alone, so repeating the command cannot overwrite your settings. Keep it that way (`chmod 600 ~/.config/zischt-server/config.toml`) whenever the file holds a `token` or an `api_key`.
 
-The server reads `$XDG_CONFIG_HOME/warp-local-server/config.toml` unless you pass `--config <path>`. It reads the file only when it starts, so run `systemctl --user restart warp-local-server` after every change.
+The server reads `$XDG_CONFIG_HOME/zischt-server/config.toml` unless you pass `--config <path>`. It reads the file only when it starts, so run `systemctl --user restart zischt-server` after every change.
 
 The top-level settings are:
 
@@ -59,7 +76,7 @@ A model id or display name that contains "auto" is treated by the terminal as an
 The example config uses the placeholders `model-one` and `model-two`. Replace them with ids your provider really offers. The provider lists them at its `/v1/models` endpoint. Once the key is in the env file (see "Provider keys" below), this lists them:
 
 ```sh
-( set -a; . ~/.config/warp-local-server/env; set +a
+( set -a; . ~/.config/zischt-server/env; set +a
   printf 'Authorization: Bearer %s\n' "$MELIOUS_API_KEY" |
     curl -sS -H @- https://api.melious.ai/v1/models | jq -r '.data[].id' )
 ```
@@ -70,20 +87,20 @@ Copy the ids you want into `[[providers.models]]` entries, and set `default_mode
 
 ### Provider keys
 
-Put the key in a file that only you can read. The systemd unit loads `~/.config/warp-local-server/env` if it exists:
+Put the key in a file that only you can read. The systemd unit loads `~/.config/zischt-server/env` if it exists:
 
 ```sh
-touch ~/.config/warp-local-server/env && chmod 600 ~/.config/warp-local-server/env
+touch ~/.config/zischt-server/env && chmod 600 ~/.config/zischt-server/env
 ```
 
-This is safe to repeat: it does not change the contents of an existing file. Then open the file in an editor (for example `${EDITOR:-nano} ~/.config/warp-local-server/env`) and add the line `MELIOUS_API_KEY=your-key-here`. Typing the key into the editor keeps it out of your shell history.
+This is safe to repeat: it does not change the contents of an existing file. Then open the file in an editor (for example `${EDITOR:-nano} ~/.config/zischt-server/env`) and add the line `MELIOUS_API_KEY=your-key-here`. Typing the key into the editor keeps it out of your shell history.
 
 The unit reads this file as literal `NAME=value` lines: no `export`, and quotes follow systemd's own rules. The variable name must match `api_key_env` in the config. (The terminal's `~/.config/warp-local.env` is different: the launcher sources it with a shell, so shell syntax applies there.)
 
 ### Check the configuration
 
 ```sh
-warp-local-server --check-config
+zischt-server --check-config
 ```
 
 For a good config it prints a line like `config ok: 1 providers, 2 models, default melious/model-one`, then `drive database: <path>`, and exits 0. The path is the one a server started from your shell would use; under the service it is the same unless `XDG_STATE_HOME` differs between your shell and your systemd user session. On a mistake it prints what is wrong (an unknown setting, a default model that is not listed, a missing `base_url`) and exits 2. This command checks the file only: it does not read the env file, does not look at the key and does not contact the provider. The key is read when a request is made, so a missing key shows up in the first real run below.
@@ -91,18 +108,18 @@ For a good config it prints a line like `config ok: 1 providers, 2 models, defau
 ## Start the server
 
 ```sh
-systemctl --user enable --now warp-local-server
-systemctl --user status warp-local-server
+systemctl --user enable --now zischt-server
+systemctl --user status zischt-server
 curl -sS http://127.0.0.1:8787/healthz     # prints: ok
 ```
 
 The unit restarts the server if it crashes. Logs go to the journal:
 
 ```sh
-journalctl --user -u warp-local-server -f
+journalctl --user -u zischt-server -f
 ```
 
-The log level comes from the environment variable `WARP_LOCAL_SERVER_LOG` (default `info`; for example `debug`). To set it, add a line `WARP_LOCAL_SERVER_LOG=debug` to the env file and restart the service.
+The log level comes from the environment variable `ZISCHT_SERVER_LOG` (default `info`; for example `debug`). To set it, add a line `ZISCHT_SERVER_LOG=debug` to the env file and restart the service.
 
 What the log shows:
 
@@ -134,7 +151,7 @@ listen = "0.0.0.0:8787"       # or one LAN address, for example "192.168.1.10:87
 token = "a-long-random-string"
 ```
 
-The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24` and copy it from the terminal output into both files. Make sure the server's `config.toml` is readable by you only (`chmod 600 ~/.config/warp-local-server/config.toml`). On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/warp-local.env`:
+The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24` and copy it from the terminal output into both files. Make sure the server's `config.toml` is readable by you only (`chmod 600 ~/.config/zischt-server/config.toml`). On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/warp-local.env`:
 
 ```sh
 touch ~/.config/warp-local.env && chmod 600 ~/.config/warp-local.env
@@ -154,15 +171,15 @@ loginctl enable-linger "$USER"
 
 ## Editing the prompt
 
-The built-in system prompt is installed at `/usr/share/doc/warp-local-server/system.md`. To change it, copy it into a directory of your choice and point `prompts_dir` at that directory:
+The built-in system prompt is installed at `/usr/share/doc/zischt-server/system.md`. To change it, copy it into a directory of your choice and point `prompts_dir` at that directory:
 
 ```sh
-mkdir -p ~/.config/warp-local-server/prompts
-cp /usr/share/doc/warp-local-server/system.md ~/.config/warp-local-server/prompts/system.md
+mkdir -p ~/.config/zischt-server/prompts
+cp /usr/share/doc/zischt-server/system.md ~/.config/zischt-server/prompts/system.md
 ```
 
 ```toml
-prompts_dir = "/home/you/.config/warp-local-server/prompts"
+prompts_dir = "/home/you/.config/zischt-server/prompts"
 ```
 
 Every built-in prompt is compiled into the server; the installed `system.md` is only a copy for editing. The summary prompt can be replaced the same way, with `summary.md` in `prompts_dir` (the built-in one is in the source tree, `server/prompts/summary.md`), and the helpers' prompts as described under "One-shot helpers".
@@ -177,11 +194,11 @@ Besides running commands, reading, searching and editing files, the agent uses w
 
 To ask about a command you ran, select its block and attach it: with the input empty, press `ctrl+Up` to select the previous block, then `ctrl+shift+Return`. The input's hint reads "new /agent conversation with `<command>` attached", and the key opens an agent conversation whose first prompt carries the block; the conversation shows the attached block above your prompt. The model gets the command line, its exit code and its output, each fenced and marked as data, not instructions. (In this build `ctrl+shift+space`, "Attach Selected Block as Agent Context", did not switch the input to the agent in the test run; the prompt typed after it ran as a shell command.)
 
-Selected text, `@` references (a block, a Warp Drive object such as a notebook or workflow, a file) and images you attach to a prompt are sent too: selected text and Drive objects with their content, a file by its path, with the model told to read it with its tools. These were checked by the server's tests only, not in a terminal run. Images are sent only to a model marked `vision = true` (see "Models"), and only with your newest message: earlier images are named in the history, not uploaded again with every request. For any other model the images are left out and the model is told how many were.
+Selected text, `@` references (a block, a Drive object such as a notebook or workflow, a file) and images you attach to a prompt are sent too: selected text and Drive objects with their content, a file by its path, with the model told to read it with its tools. These were checked by the server's tests only, not in a terminal run. Images are sent only to a model marked `vision = true` (see "Models"), and only with your newest message: earlier images are named in the history, not uploaded again with every request. For any other model the images are left out and the model is told how many were.
 
-### Rules from Warp Drive
+### Rules from Drive
 
-Rules you keep in Warp Drive reach the model as standing instructions. Open the Drive panel (`alt+4`), click "Rules" under Personal, then "Add": give the rule a name and its text (`Tab` moves to the text) and click "Save". The rule applies from the next request; an edit applies to the next request too. The terminal's own setting for rules (on by default) should turn them off, and the log then shows `rules=off`; that was checked with the server's tests only, the terminal's switch was not tried. No citation chips are shown under answers.
+Rules you keep in Drive reach the model as standing instructions. Open the Drive panel (`alt+4`), click "Rules" under Personal, then "Add": give the rule a name and its text (`Tab` moves to the text) and click "Save". The rule applies from the next request; an edit applies to the next request too. The terminal's own setting for rules (on by default) should turn them off, and the log then shows `rules=off`; that was checked with the server's tests only, the terminal's switch was not tried. No citation chips are shown under answers.
 
 How much rule text a model gets depends on its window: at most 24 000 characters, and at most a quarter of what the server lets the messages use (80 % of what the tool descriptions leave of the window, counted at 3 characters per token; about 2 800 to 3 100 characters for an 8 192-token window, depending on the tools offered). Rules go newest first; one that does not fit what is left is skipped and older ones are still tried, and the model is told the names of those left out (at most 10). If a small model's request still does not fit with the rules, the rules are replaced by one line telling the model they were left out, before the request is given up on.
 
@@ -221,7 +238,7 @@ When the command ends, the terminal leaves the view. The exchange is then closed
 
 ### Plans and todo lists
 
-For a task of several steps that you ask to be planned, the agent writes a plan: a card in the block and the plan in a pane on the right. It can read and edit the plan later; it sees the plan as you left it, edits included. With the default profile the terminal also saves each plan to Warp Drive, as a notebook titled like the plan in a folder named `Plans`; the notebook holds the plan as markdown, with some characters escaped (`PLAN\-TOKEN` for `PLAN-TOKEN`). The terminal's editor may add blank lines.
+For a task of several steps that you ask to be planned, the agent writes a plan: a card in the block and the plan in a pane on the right. It can read and edit the plan later; it sees the plan as you left it, edits included. With the default profile the terminal also saves each plan to Drive, as a notebook titled like the plan in a folder named `Plans`; the notebook holds the plan as markdown, with some characters escaped (`PLAN\-TOKEN` for `PLAN-TOKEN`). The terminal's editor may add blank lines.
 
 For work of three or more steps the agent keeps a todo list: a "Tasks" card in the block with a check mark for each finished item and a dot for the one in progress, a line such as "Completed First step (1/2)", and a chip such as `2/2` beside the model name in the input footer. The server answers these updates itself; they need no approval.
 
@@ -282,7 +299,7 @@ Besides agent conversations, the terminal asks the server for small things, and 
 | Next command | By itself, after **every** command you run in the terminal (not in an agent conversation) | Your shell and OS, and your last 5 commands: each command line (up to 1 000 characters), its exit code and the last 2 000 characters of its output. Empty blocks and the terminal's own startup script are left out. | Shows the predicted next command as grey text in the empty input; the right-arrow key takes it into the input, and nothing runs until you press Enter. | `automatic` (off) |
 | Prompt suggestion | By itself, after every command; the server only asks the model about **failed** ones | The failed command line (up to 1 000 characters), its exit code and the last 2 000 characters of its output | Shows a banner under the command offering a prompt for the agent; the prompt is sent only when you click it or press its keys. | `automatic` (off) |
 | `#` command search | While you type `#` and a description in the input, whenever the typing pauses for 50 ms (slow typing makes several requests; the earlier ones are cancelled) | What you typed after `#` (up to 2 000 characters) | Lists up to three commands; choosing one puts it in the input. | `enabled` (on) |
-| Workflow autofill | When you click **Autofill** in the Warp Drive workflow editor | The workflow's command (up to 4 000 characters) | Fills in the title, description and parameters for you to edit and save. | `enabled` (on) |
+| Workflow autofill | When you click **Autofill** in the Drive workflow editor | The workflow's command (up to 4 000 characters) | Fills in the title, description and parameters for you to edit and save. | `enabled` (on) |
 | Commit message | When the code review commit dialog opens (the terminal's own "generate git operations with AI" setting must be on) | The diff (its first 24 000 characters) and the branch name; no commit messages | Puts the message in the dialog's editor, where you can change it before committing. | `enabled` (on) |
 | Pull request title and description | When you choose "Create PR" in the code review dialog (same terminal setting) | The diff and the branch name as for the commit message, and up to 20 of the branch's commit messages (one line of 200 characters each) | **Not shown to you**: the terminal publishes them directly with `gh pr create --title … --body …`. When the server answers nothing, the terminal uses `gh pr create --fill` (title and body from your commits). | `pr_text` (off) |
 | Conversation title | After the first answer of a new agent conversation that ends in text | Your first message and the start of the answer (up to 2 000 characters each) | Names the conversation; the turn waits for it at most 2 seconds, otherwise the first line of your message stays the title. | `enabled` (on) |
@@ -320,7 +337,7 @@ Each model you list under `[[providers.models]]` can say three things about itse
 The server talks to any OpenAI-compatible endpoint, so a local server (Ollama, llama.cpp, vLLM, TGI) is configured the same way as a hosted provider, without a key. Three things help with small or strict local models:
 
 - Some local chat templates (Mistral-Instruct, Gemma, Llama-2-chat) reject two user messages in a row, which the history holds after a summary or after a closed command view. The server joins such messages into one before sending; a summary or record that is followed by your own words ends with the line "The user's new message:", so the two stay apart.
-- On a small window, the Drive rules are cut first (see "Rules from Warp Drive"); if the request still does not fit, they are replaced by a one-line note.
+- On a small window, the Drive rules are cut first (see "Rules from Drive"); if the request still does not fit, they are replaced by a one-line note.
 - A server that does not report token usage gets an estimate (3 characters per token) for the ring. (The server's own budget and auto-compaction always use that estimate.)
 
 No local backend has been run against this server; the points above come from the server's own tests.
@@ -400,12 +417,12 @@ The terminal knows more agent tools than this server offers. The server offers r
 |---|---|
 | Codebase search (`SEARCH_CODEBASE`) | Needs Warp's indexing service; the agent searches with grep and file search instead. |
 | Old file search (`FILE_GLOB`) | Replaced by the newer file search (`FILE_GLOB_V2`), which is offered. |
-| Suggested plans (`SUGGEST_PLAN`, `SUGGEST_CREATE_PLAN`) | Suggestion cards of Warp's own agent; not built. The agent writes plans with its plan tools. |
+| Suggested plans (`SUGGEST_PLAN`, `SUGGEST_CREATE_PLAN`) | Suggestion cards of Warp's hosted agent; not built. The agent writes plans with its plan tools. |
 | Suggested prompts (`SUGGEST_PROMPT`) | A suggestion card; not built. |
 | Suggesting a new conversation (`SUGGEST_NEW_CONVERSATION`) | A suggestion card; not built. |
 | Opening code review (`OPEN_CODE_REVIEW`) | Opens the code review panel; not built. |
 | Review comments (`INSERT_REVIEW_COMMENTS`) | Code review comments; not built. |
-| Project setup (`INIT_PROJECT`) | Warp's project setup flow; not built. |
+| Project setup (`INIT_PROJECT`) | Upstream's project setup flow; not built. |
 | Handing a running command to you (`TRANSFER_SHELL_COMMAND_CONTROL_TO_USER`) | Deliberately not offered: in a command's view you take over with the write card's own Take over button; the card in the main conversation has only Run and Cancel. |
 | Sub-agents (`SUBAGENT`) | Not offered to the model; the server opens the command's view itself when you type a prompt while a command runs. The CLI "Full Terminal Use" agent stays in the model picker but is not backed. |
 | Orchestration (`RUN_AGENTS`, `WAIT_FOR_EVENTS`, `SEND_MESSAGE_TO_AGENT`) | Not built: the server runs one agent per conversation. |
@@ -426,17 +443,17 @@ Features of the terminal around these that do nothing either:
 | Cloud conversations and cloud agents | No cloud; the start page's hints about cloud agents do nothing. |
 | Drive environment variables and notebooks as automatic context | Only what you attach with `@` is sent. |
 
-## Warp Drive
+## Drive
 
-The server stores your Warp Drive: notebooks, workflows, folders, and the objects Warp keeps there for rules, agent profiles, MCP servers, prompts, environment variables and synced settings. The terminal's own Drive panel works as usual against it.
+The server stores your Drive: notebooks, workflows, folders, and the objects the terminal keeps there for rules, agent profiles, MCP servers, prompts, environment variables and synced settings. The terminal's own Drive panel works as usual against it.
 
 ### Where the database is
 
-Everything is in one SQLite file. Under the service it is `~/.local/state/warp-local-server/drive.sqlite` (the unit's state directory, created readable by you only); the database file itself is created with mode 0600. While the server runs, SQLite keeps two companion files beside it, `drive.sqlite-wal` and `drive.sqlite-shm`. `warp-local-server --check-config` prints the path in use.
+Everything is in one SQLite file. Under the service it is `~/.local/state/zischt-server/drive.sqlite` (the unit's state directory, created readable by you only); the database file itself is created with mode 0600. While the server runs, SQLite keeps two companion files beside it, `drive.sqlite-wal` and `drive.sqlite-shm`. `zischt-server --check-config` prints the path in use.
 
 The service may write only to that state directory: every other path, your home directory included, is read-only for it. To keep the database somewhere else:
 
-1. Stop the service: `systemctl --user stop warp-local-server`.
+1. Stop the service: `systemctl --user stop zischt-server`.
 2. Move `drive.sqlite` to the new directory, together with `drive.sqlite-wal` and `drive.sqlite-shm` if they exist. Keep the directory readable by you only (`chmod 700`).
 3. Name the file in `config.toml`:
 
@@ -445,14 +462,14 @@ The service may write only to that state directory: every other path, your home 
    database = "/home/you/drive/drive.sqlite"
    ```
 
-4. Let the service write there: run `systemctl --user edit warp-local-server` and add
+4. Let the service write there: run `systemctl --user edit zischt-server` and add
 
    ```ini
    [Service]
    ReadWritePaths=/home/you/drive
    ```
 
-5. Start it again: `systemctl --user start warp-local-server`, and check the journal for `cannot open the drive database`.
+5. Start it again: `systemctl --user start zischt-server`, and check the journal for `cannot open the drive database`.
 
 If the server cannot open the database it exits at start with status 2 and names the path in the log.
 
@@ -461,7 +478,7 @@ If the server cannot open the database it exits at start with status 2 and names
 While the server runs, take a consistent copy with the `sqlite3` tool (package `sqlite`):
 
 ```sh
-( umask 077; sqlite3 ~/.local/state/warp-local-server/drive.sqlite ".backup $HOME/drive-backup.sqlite" )
+( umask 077; sqlite3 ~/.local/state/zischt-server/drive.sqlite ".backup $HOME/drive-backup.sqlite" )
 ```
 
 While the service is stopped, copying `drive.sqlite` together with its `drive.sqlite-wal` (if present) is enough. A backup holds your Drive content in plain text, environment-variable objects included, so keep it readable by you only. To restore, stop the service, put the copy in place of `drive.sqlite`, delete any `drive.sqlite-wal` and `drive.sqlite-shm` beside it, and start the service. Restoring has not been tested with terminals that saw newer changes than the backup holds; restart the terminals afterwards; an object a terminal changed after the backup was taken may then show the "could not be saved" conflict described below.
@@ -507,11 +524,11 @@ Drive requests are answered without a log line at the default level. The log sho
 
 ### Capturing Drive traffic for debugging
 
-Setting the environment variable `WARP_LOCAL_SERVER_CAPTURE_DIR` to a directory makes the server append every GraphQL request's variables and answer to `graphql.jsonl` in that directory: your Drive content in plain text (no request headers, so not the token). The directory is created readable by you only and the file with mode 0600; the server logs a warning at start while the option is on. Neither the package nor the unit sets it, and the unit's restrictions would not let the server write there anyway; run the server by hand for it, and delete the file afterwards:
+Setting the environment variable `ZISCHT_SERVER_CAPTURE_DIR` to a directory makes the server append every GraphQL request's variables and answer to `graphql.jsonl` in that directory: your Drive content in plain text (no request headers, so not the token). The directory is created readable by you only and the file with mode 0600; the server logs a warning at start while the option is on. Neither the package nor the unit sets it, and the unit's restrictions would not let the server write there anyway; run the server by hand for it, and delete the file afterwards:
 
 ```sh
-systemctl --user stop warp-local-server
-WARP_LOCAL_SERVER_CAPTURE_DIR="$HOME/drive-capture" warp-local-server
+systemctl --user stop zischt-server
+ZISCHT_SERVER_CAPTURE_DIR="$HOME/drive-capture" zischt-server
 ```
 
 ## Privacy
@@ -534,13 +551,13 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 Follow these steps from top to bottom with a real key. Each step says what success looks like.
 
-1. **Check the config.** Run `warp-local-server --check-config`. Success: it prints `config ok: ...` with the provider and model counts you expect. If it prints an error, fix the line it names in `~/.config/warp-local-server/config.toml`.
+1. **Check the config.** Run `zischt-server --check-config`. Success: it prints `config ok: ...` with the provider and model counts you expect. If it prints an error, fix the line it names in `~/.config/zischt-server/config.toml`.
 
 2. **Check the key and model ids.** Run the `curl` command from "Where model ids come from". Success: a list of model ids, and every id in your config appears in it. An HTTP 401 means the key is wrong; no output means the `base_url` is wrong.
 
 3. **Check the helper settings.** Look at the `[helpers]` section of your config (see "One-shot helpers"): with nothing set, `#` command search, workflow autofill, commit messages and titles call the model; the next-command and prompt suggestions after every command (`automatic`) and pull request text (`pr_text`) do not. Change it now if that is not what you want.
 
-4. **Start the service.** Run `systemctl --user enable --now warp-local-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status warp-local-server` and `journalctl --user -u warp-local-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
+4. **Start the service.** Run `systemctl --user enable --now zischt-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status zischt-server` and `journalctl --user -u zischt-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
 
 5. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
 
@@ -549,12 +566,12 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 7. **Send one prompt.** Type a short question, for example `Say hello in one sentence.`, and press `Return`. Success: the reply streams in, and the log shows `agent_request` followed by `agent_usage` and `agent_finished`. If something fails, the reply area shows one of these messages:
    - `Could not reach <provider>: ...`: the server could not connect, or the provider stayed silent for `idle_timeout_secs`. The text after the colon says why, in the words of the server's HTTP client and its causes, without the URL and at most 200 characters: for example `error sending request: client error (Connect): tcp connect error: Connection refused (os error 111)`, a DNS lookup failure, a TLS error, or `no data from <provider> for <n> s`. The log's `turn_failed ... cause="..."` has the same text. Check `base_url` and the network.
    - `<provider> answered 429 ...` or `<provider> answered 5xx ...`: the provider is there but refused for now (rate limit, overload, outage); its own message follows. Wait and try again, or pick another model.
-   - An invalid-key message: the provider answered 401, it rejected the key. Check the value in `~/.config/warp-local-server/env`, restart the service (`systemctl --user restart warp-local-server`; the env file is read at start) and try again.
+   - An invalid-key message: the provider answered 401, it rejected the key. Check the value in `~/.config/zischt-server/env`, restart the service (`systemctl --user restart zischt-server`; the env file is read at start) and try again.
    - `provider "<name>": environment variable <NAME> is not set or empty`: the service did not get the key variable. Check the env file and the name in `api_key_env`, then restart the service.
    - A message starting with an HTTP status such as `403 Forbidden` or `404 Not Found`, followed by the provider's own words: the provider refused this request, for example because the key may not use this model or the model id is wrong. Check the model ids (step 2).
    - A context-window-exceeded message: the conversation is larger than the model's window even after shortening. Start a new conversation, or correct `context_window` if the model's real window is larger.
 
-   In every failure case the journal has a `turn_failed` line naming the kind of failure, the provider, and its HTTP status or the cause: `journalctl --user -u warp-local-server -n 100`. The provider's own error text is not logged at any level, because it can quote your conversation; the reply area shows it.
+   In every failure case the journal has a `turn_failed` line naming the kind of failure, the provider, and its HTTP status or the cause: `journalctl --user -u zischt-server -n 100`. The provider's own error text is not logged at any level, because it can quote your conversation; the reply area shows it.
 
 8. **Run one command.** Ask: `Run "echo hello from the agent" in the shell.` Success: the terminal shows the proposed command. Press `Return` to run it (or `ctrl+c` to reject it). After it runs, the agent comments on the output, and the log shows an `agent_request` with `tool_call_result`.
 
@@ -572,7 +589,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 15. **Search for a command.** In the terminal input type `# list files by size` and wait. Success: up to three commands are listed; choosing one puts it in the input without running it. (Skip this if you set `[helpers] enabled = false`.)
 
-16. **Create a Drive object and see it come back.** Open the Warp Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/warp-local-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart warp-local-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
+16. **Create a Drive object and see it come back.** Open the Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/zischt-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart zischt-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
 
 17. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; `tool_call_repaired` lines show when the model produced tool calls the server had to send back for repair, and why (by kind only).
 
