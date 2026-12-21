@@ -2,6 +2,8 @@
 
 ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), with login removed and no Warp service configured; it connects only to the server you name (documentation links still open Warp's pages in your browser when clicked). It is not affiliated with Warp. It comes in two packages: the terminal `zischt` and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
 
+In a hurry: [quickstart.md](quickstart.md) is the short path to a first answer from the agent. This guide explains every step and setting.
+
 ## Install
 
 Both packages are built from this repository inside the build container and installed with pacman:

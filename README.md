@@ -28,7 +28,8 @@ sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst \
 
 ## Guide
 
-[docs/server.md](docs/server.md) covers installation, configuration of the server and its providers, the first run, and the features.
+- [docs/quickstart.md](docs/quickstart.md): from the installed packages to a first answer from the agent, in six steps. Start here; nothing is configured after installation.
+- [docs/server.md](docs/server.md): the full guide. It covers installation, configuration of the server and its providers, the first run, and the features.
 
 ## Source code
 
