@@ -1,3 +1,5 @@
+<p align="center"><img src="branding/out/zischt-128.png" alt="ZischT logo: a slanted ZT monogram" width="128" height="128"></p>
+
 # ZischT
 
 ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal, with login removed and no Warp service configured; it connects only to the server you name. (Documentation links still open Warp's pages in your browser when you click them, and the command-line `login`/`logout` subcommands remain; they need Warp's cloud and do not work in this build.) Its companion server, `zischt-server`, speaks the terminal's protocol and runs the agent on any OpenAI-compatible model provider you configure.
