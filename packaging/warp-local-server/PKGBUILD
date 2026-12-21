@@ -6,7 +6,7 @@
 # to $srcdir/server).
 
 pkgname=warp-local-server
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Companion server for warp-local: runs the Warp agent on OpenAI-compatible providers"
 arch=('x86_64')
