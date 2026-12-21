@@ -655,7 +655,8 @@ fn the_resource_function_counts_against_the_mcp_share() {
         })
         .collect();
     let full = catalogue_of(vec![docs]);
-    for share in [1_500, 3_000, 6_000] {
+    // Shares measured on the serialised specs, as sent.
+    for share in [2_000, 3_000, 6_000] {
         let narrowed = full.within(share);
         assert!(
             narrowed.spec_chars() <= share,

@@ -85,8 +85,11 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # Per model:
 #   id: required, as the provider names it.
 #   display_name (default: the id): the name in the terminal's model picker.
-#   context_window (default 128000): the model's real window in tokens; the
-#     server keeps every request within it (for Ollama: its num_ctx).
+#   context_window (default 128000, at least 2048): the model's real window in
+#     tokens; the server keeps every request within it (for Ollama: its
+#     num_ctx). The agent's tool descriptions take about 3 500 tokens of it, so
+#     below about 5 600 the agent answers only that the window is too small;
+#     8192 is the least that leaves room for a real conversation.
 #   vision (default false): true sends images attached to the newest prompt
 #     to the model, as image_url parts; for other models they are left out and
 #     the model is told how many were.

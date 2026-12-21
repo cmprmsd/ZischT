@@ -34,6 +34,11 @@ pub fn system_message(
     message
 }
 
+/// Characters of the prompt the system message starts with.
+pub fn prompt_chars(prompts_dir: Option<&Path>) -> usize {
+    prompt(prompts_dir).trim_end().chars().count()
+}
+
 /// The prompt file, read on every request so edits apply at once; the
 /// built-in prompt when there is no file or it cannot be read.
 fn prompt(prompts_dir: Option<&Path>) -> String {

@@ -9,6 +9,9 @@ use serde::Deserialize;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
+/// The smallest `context_window` accepted, in tokens: less cannot hold the
+/// system prompt and a question, let alone the tools.
+pub const MIN_CONTEXT_WINDOW: u32 = 2_048;
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 120;
 const MIN_IDLE_TIMEOUT_SECS: u64 = 5;
 /// An hour: a longer silence is a provider that has gone, not a slow one.
@@ -435,10 +438,18 @@ impl ProviderConfig {
                     model.id
                 )));
             }
+            let context_window = model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            if context_window < MIN_CONTEXT_WINDOW {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}, model {:?}: context_window must be at least \
+                     {MIN_CONTEXT_WINDOW} tokens",
+                    model.id
+                )));
+            }
             models.push(ModelConfig {
                 id: model.id,
                 display_name: model.display_name,
-                context_window: model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
+                context_window,
                 vision: model.vision,
                 max_tokens_field: model.max_tokens_field,
             });

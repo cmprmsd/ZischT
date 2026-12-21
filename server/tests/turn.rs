@@ -37,7 +37,12 @@ fn app_with(provider: Option<Arc<dyn Provider>>) -> Router {
 }
 
 fn app_with_drive(provider: Option<Arc<dyn Provider>>, drive: DriveStore) -> Router {
-    let text = r#"
+    // "tiny" and "small" leave 2 200 and 2 600 tokens for the messages
+    // beside the built-in tools a request offers when it lists none: a
+    // little more than the least the built-in prompt needs (about 2 155).
+    let specs = all_spec_tokens();
+    let text = format!(
+        r#"
 default_model = "local/m"
 # The title helper would make one more provider call per first turn.
 [helpers]
@@ -50,14 +55,17 @@ id = "m"
 display_name = "Model M"
 [[providers.models]]
 id = "tiny"
-context_window = 2000
+context_window = {tiny}
 # A small window with room for the built-in prompt and cut rules (the prompt
 # grew past what "tiny" leaves the rules in Task 10's tuning).
 [[providers.models]]
 id = "small"
-context_window = 2400
-"#;
-    let config = Config::from_toml(text).unwrap();
+context_window = {small}
+"#,
+        tiny = 2200 + specs,
+        small = 2600 + specs
+    );
+    let config = Config::from_toml(&text).unwrap();
     let mut providers = Providers::from_config(&config);
     if let Some(provider) = provider {
         providers.insert("local", provider);
@@ -74,6 +82,12 @@ context_window = 2400
 
 fn app() -> Router {
     app_with(None)
+}
+
+/// Estimated tokens of the built-in tool specs a request gets when it lists
+/// no supported tools (every tool but `ask_user_question`).
+fn all_spec_tokens() -> u32 {
+    warp_local_server::agent::budget::spec_tokens(&warp_local_server::agent::tools::specs(&[]))
 }
 
 /// Posts raw bytes and returns the status and the decoded events of the body.
@@ -1326,7 +1340,8 @@ fn call_with_id(id: &str, name: &str, arguments: &str) -> ProviderEvent {
 
 #[tokio::test]
 async fn a_repair_round_that_no_longer_fits_is_not_sent() {
-    // The tiny model's budget is 1600 estimated tokens, about 4800 characters.
+    // The tiny model's budget beside all the built-in tools is 1 760
+    // estimated tokens, about 5 280 characters.
     let huge = format!(r#"{{"queries":["{}"#, "x".repeat(6000));
     let (app, seen) = scripted(vec![
         Ok(vec![Ok(call_with_id("c1", "grep", &huge))]),
@@ -1335,7 +1350,7 @@ async fn a_repair_round_that_no_longer_fits_is_not_sent() {
     let request = with_model(
         request_with(vec![user_query("q")], vec![], ""),
         "local/tiny",
-        &[ToolType::Grep],
+        &[],
     );
     let events = post_agent(&app, request).await;
     assert!(matches!(
@@ -1912,7 +1927,7 @@ async fn tool_list_is_capped_and_the_cap_is_reported() {
             request_with(vec![user_query("hi")], vec![], ""),
             vec![mcp_server(MCP_SERVER_ID, "big", many)],
         ),
-        "local/tiny",
+        "local/small",
         &[],
     );
     let events = post_agent(&app, request).await;
@@ -1987,10 +2002,10 @@ async fn rules_that_do_not_fit_the_window_are_replaced_by_a_note() {
     let _guard = tracing::subscriber::set_default(subscriber);
     let drive = drive_with_rules(&[("Big", &"r".repeat(10_000))]).await;
     let (app, seen) = recording_with_drive(drive);
-    // The tiny model's budget is about 4800 characters: the prompt, a note
-    // and this query fit; with 1200 characters of rules they do not.
+    // The tiny model's budget is about 5 280 characters: the prompt, a note
+    // and this query fit; with 1 320 characters of rules they do not.
     let prompt = warp_local_server::agent::context::DEFAULT_PROMPT.chars().count();
-    let query = "q".repeat(4_800 - prompt - 400);
+    let query = "q".repeat(5_280 - prompt - 400);
     let request = with_model(
         request_with(vec![user_query(&query)], vec![], ""),
         "local/tiny",
@@ -3943,8 +3958,9 @@ async fn questions_and_answers_are_not_logged() {
 use warp_local_server::agent::{budget, history as agent_history};
 use warp_multi_agent_api::response_event::stream_finished::ConversationUsageMetadata;
 
-/// One provider and one 4 000-token model "small" (budget 9 600
-/// characters), plus `extra` at the end (an `[agent]` section).
+/// One provider and one model "small" that leaves 4 000 tokens (budget
+/// 9 600 characters) beside the built-in tools a request offers when it
+/// lists none, plus `extra` at the end (an `[agent]` section).
 fn small_app(
     rounds: Vec<Result<Vec<Result<ProviderEvent, ProviderError>>, ProviderError>>,
     extra: &str,
@@ -3960,9 +3976,10 @@ name = "local"
 kind = "scripted"
 [[providers.models]]
 id = "small"
-context_window = 4000
+context_window = {window}
 {extra}
-"#
+"#,
+        window = 4000 + all_spec_tokens()
     );
     let config = Config::from_toml(&text).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -4150,7 +4167,7 @@ async fn the_request_limit_lowers_the_window() {
         .model_config
         .as_mut()
         .unwrap()
-        .base_model_context_window_limit = 2000;
+        .base_model_context_window_limit = 2200 + all_spec_tokens();
     let events = post_agent(&app, request.clone()).await;
     assert!(matches!(
         finish_reason(&events),
@@ -4174,6 +4191,101 @@ async fn the_request_limit_lowers_the_window() {
         .base_model_context_window_limit = 10_000;
     let events = post_agent(&app, request).await;
     assert!((usage_of(&events).context_window_usage - 0.1).abs() < 1e-6);
+}
+
+/// Model "eightk": the example config's local window, 8 192 tokens, with
+/// summaries off so the budget's own cut shows.
+const EIGHT_K: &str = "[[providers.models]]\nid = \"eightk\"\ncontext_window = 8192\n\
+                       [[providers.models]]\nid = \"fourk\"\ncontext_window = 4096\n\
+                       [agent]\nauto_compact = false";
+
+#[tokio::test]
+async fn built_in_tool_specs_count_against_the_window() {
+    // Three earlier turns of about 1 200 estimated tokens each: with the
+    // system message they fit 80 % of 8 192 tokens (6 553), not 80 % of
+    // what the tool descriptions leave of it.
+    let history: Vec<Message> = (0..3)
+        .flat_map(|i| {
+            [
+                history_user("T", &format!("u{i}"), &format!("TURN-{i}-TOKEN {}", "a".repeat(2_400))),
+                history_text("T", &format!("a{i}"), &"b".repeat(1_200)),
+            ]
+        })
+        .collect();
+    let (app, seen) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned())])], EIGHT_K);
+    let request = with_model(
+        request_with(vec![user_query("NEW-TOKEN")], vec![task_of(history)], "C"),
+        "local/eightk",
+        &[],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let seen = seen.lock().unwrap();
+    let chat = &seen[0];
+    assert_eq!(chat.tools.len(), warp_local_server::agent::tools::specs(&[]).len());
+    let spec_tokens = u64::from(budget::spec_tokens(&chat.tools));
+    assert!(spec_tokens > 2_500, "{spec_tokens}");
+    // The oldest turn is left out, the others are kept.
+    let text: String = chat.messages.iter().map(|m| m.content.as_str()).collect();
+    assert!(!text.contains("TURN-0-TOKEN"));
+    assert!(text.contains("TURN-1-TOKEN") && text.contains("TURN-2-TOKEN") && text.contains("NEW-TOKEN"));
+    // Without the specs the whole history would have fitted.
+    let messages: u64 = chat.messages.iter().map(budget::estimate).sum();
+    let dropped = budget::estimate(&warp_local_server::provider::ChatMessage::text(
+        Role::User,
+        format!("TURN-0-TOKEN {}", "a".repeat(2_400)),
+    )) + budget::estimate(&warp_local_server::provider::ChatMessage::text(
+        Role::Assistant,
+        "b".repeat(1_200),
+    ));
+    assert!(messages + dropped <= 8_192 * 8 / 10, "{messages} + {dropped}");
+    // Messages and specs leave the answer its margin: a fifth of what the
+    // specs leave of the window.
+    let prompt = warp_local_server::agent::usage::estimate_prompt(chat);
+    assert_eq!(prompt, messages + spec_tokens);
+    assert!(prompt + (8_192 - spec_tokens) / 5 <= 8_192, "{prompt}");
+}
+
+#[tokio::test]
+async fn a_window_too_small_for_the_tools_is_reported_in_band() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, seen) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned())])], EIGHT_K);
+    let request = with_model(
+        request_with(vec![user_query("hi")], vec![], ""),
+        "local/fourk",
+        &[],
+    );
+    let events = post_agent(&app, request).await;
+    let message = internal_error(&events);
+    assert!(
+        message.contains("context window is too small for the agent's tools"),
+        "{message}"
+    );
+    assert!(message.contains("4096"), "{message}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing is sent");
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines().any(|line| line.contains("turn_failed")
+            && line.contains("kind=window_too_small")
+            && line.contains("window=4096")),
+        "{text}"
+    );
+    // With fewer tools the same window is enough.
+    let (app, seen) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned())])], EIGHT_K);
+    let request = with_model(
+        request_with(vec![user_query("hi")], vec![], ""),
+        "local/fourk",
+        &[ToolType::Grep],
+    );
+    let events = post_agent(&app, request).await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -4498,7 +4610,8 @@ async fn a_history_larger_than_the_window_can_still_be_compacted() {
     assert!(data.contains("[truncated]"));
     assert!(data.contains("NEWEST-TOKEN"));
     assert!(!data.contains("OLDEST-TOKEN"));
-    assert_eq!(budget::fit(&mut request, 4000), Ok(()));
+    // The summariser is offered no tools: it has the whole window.
+    assert_eq!(budget::fit(&mut request, 4000 + all_spec_tokens()), Ok(()));
     assert_eq!(request.len(), 2, "it fit without dropping anything");
 }
 
@@ -4626,7 +4739,7 @@ async fn the_request_limit_lowers_the_rules_allowance_and_the_mcp_share() {
             .model_config
             .as_mut()
             .unwrap()
-            .base_model_context_window_limit = 4000;
+            .base_model_context_window_limit = 4000 + all_spec_tokens();
         request
     };
     // A rule of 3 000 characters is within model m's allowance, not a
@@ -4680,7 +4793,12 @@ async fn the_request_limit_lowers_the_rules_allowance_and_the_mcp_share() {
 
 #[tokio::test]
 async fn auto_compact_summarises_enough_for_the_largest_summary_to_fit() {
-    let extra = "[[providers.models]]\nid = \"mid\"\ncontext_window = 12000";
+    // "mid" leaves 12 000 tokens beside the built-in tools.
+    let extra = format!(
+        "[[providers.models]]\nid = \"mid\"\ncontext_window = {}",
+        12_000 + all_spec_tokens()
+    );
+    let extra = extra.as_str();
     let mid = |request: Request| with_model(request, "local/mid", &[]);
     // The system message's size, from a plain turn.
     let (app, seen) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned())])], extra);

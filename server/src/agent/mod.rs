@@ -31,6 +31,7 @@ use crate::helpers;
 use crate::http::{log_field, AppState};
 use crate::provider::{
     ChatMessage, ChatRequest, ProviderError, ProviderEvent, Providers, Role, ToolCallRequest,
+    ToolSpec,
 };
 use crate::sse::sse_frame;
 use events::FinishError;
@@ -322,11 +323,12 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
     let mut turn = history::read_request(&request, &mut UuidIds, vision);
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
     let window = budget::context_window(model.context_window, turn.window_limit);
+    let offer = offer(&turn, window, least_window(config.prompts_dir.as_deref()));
     let previous_tokens = usage::previous_total(&request, &turn.root_task_id);
     // Read on every request, so a rule edited in Drive applies to the next one.
     let rules = if rules_enabled(&request) {
         let loaded = rules::load(&drive).await;
-        Some(rules::select(&loaded, rules::allowance(window)))
+        Some(rules::select(&loaded, rules::allowance(offer.messages_window)))
     } else {
         None
     };
@@ -427,7 +429,8 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
                 .send(events::add_messages(&turn.task_id, here))
                 .await?;
         }
-        let outcome = respond(&config, &providers, &turn, &rules, window, &mut output).await?;
+        let outcome =
+            respond(&config, &providers, &turn, &rules, window, &offer, &mut output).await?;
         // The title is the conversation's, so the root task's. After a
         // first answer the title helper may name the conversation; it is
         // waited for at most `helpers::title::WAIT`, since the stream (and
@@ -590,6 +593,13 @@ impl Failure {
         self
     }
 
+    /// The window and what the tool specs take of it, in estimated tokens.
+    fn counts(mut self, window: u32, spec_tokens: u32) -> Failure {
+        self.detail
+            .push_str(&format!(" window={window} spec_tokens={spec_tokens}"));
+        self
+    }
+
     /// The length of a text that may quote the conversation, not the text.
     fn cause_chars(mut self, cause: &str) -> Failure {
         self.detail
@@ -598,15 +608,80 @@ impl Failure {
     }
 }
 
+/// What a turn offers the model, and the window left for its messages.
+struct Offer {
+    /// Every tool spec the request carries: the built-in and extra tools,
+    /// `update_todos`, the MCP tools and `read_mcp_resource`.
+    specs: Vec<ToolSpec>,
+    /// The MCP listing within its share.
+    mcp: mcp::McpCatalogue,
+    /// Estimated tokens of `specs`, measured on their serialised form.
+    spec_tokens: u32,
+    /// The least `messages_window` the turn can be answered in
+    /// (`least_window`).
+    least: u32,
+    /// The turn's window less `spec_tokens`: the one window every share of
+    /// the messages is taken from (the budget, the rules allowance, the
+    /// summary's size).
+    messages_window: u32,
+}
+
+/// The tools turn `turn` offers within `window` (`budget::context_window`):
+/// the built-in ones first, then the MCP tools within a fifth of what those
+/// leave, and never so many that less than `least` would be left. A
+/// summary request (`/compact`) offers none.
+fn offer(turn: &Turn, window: u32, least: u32) -> Offer {
+    let mut specs = Vec::new();
+    if !matches!(turn.kind, TurnKind::Summarize { .. }) {
+        if turn.offers_tools {
+            specs = tools::specs(&turn.supported_tools);
+        }
+        if turn.todos_ui {
+            specs.push(todos::spec());
+        }
+    }
+    // MCP tool specs take at most a fifth of the window the built-in tools
+    // leave, so a server with very many tools cannot make every request too
+    // large, nor leave too little for the conversation.
+    let left = window.saturating_sub(budget::spec_tokens(&specs));
+    let above_least = (left.saturating_sub(least) as usize).saturating_mul(budget::CHARS_PER_TOKEN);
+    let mcp = turn.mcp.within(mcp_share(left).min(above_least));
+    if !matches!(turn.kind, TurnKind::Summarize { .. }) {
+        specs.extend(mcp.specs());
+    }
+    let spec_tokens = budget::spec_tokens(&specs);
+    Offer {
+        specs,
+        mcp,
+        spec_tokens,
+        least,
+        messages_window: window.saturating_sub(spec_tokens),
+    }
+}
+
+/// Estimated tokens a conversation needs besides the system prompt: below
+/// that, beside the tools, the model's window is too small for the agent.
+const MIN_CONVERSATION_TOKENS: u32 = 1_000;
+
+/// The least window, in estimated tokens, the messages of a turn need
+/// beside its tools: the prompt the system message starts with and
+/// [`MIN_CONVERSATION_TOKENS`].
+fn least_window(prompts_dir: Option<&std::path::Path>) -> u32 {
+    usage::saturate(usage::estimate_tokens(context::prompt_chars(prompts_dir)))
+        .saturating_add(MIN_CONVERSATION_TOKENS)
+}
+
 /// Prepares the chat and runs the provider rounds. The outer error means the
 /// response was dropped; the inner one is how the turn failed. `window` is
-/// the turn's context window (`budget::context_window`).
+/// the turn's context window (`budget::context_window`), `offer` the tools
+/// offered and what they leave of it.
 async fn respond(
     config: &Config,
     providers: &Providers,
     turn: &Turn,
     rules: &rules::Selection,
     window: u32,
+    offer: &Offer,
     output: &mut Output,
 ) -> Result<Result<(), Failure>, Closed> {
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
@@ -629,10 +704,7 @@ async fn respond(
             provider_config,
         )));
     }
-    // MCP tool specs take at most a fifth of the window, so a server with
-    // very many tools cannot make every request too large; the rest of the
-    // budget is for the messages.
-    let mcp = turn.mcp.within(mcp_share(window));
+    let mcp = &offer.mcp;
     let chat_messages = |rules_section: Option<&str>| {
         let mut system =
             context::system_message(config.prompts_dir.as_deref(), turn.context.as_ref(), rules_section);
@@ -674,19 +746,26 @@ async fn respond(
         )
         .await;
     }
-    let mut specs = if turn.offers_tools {
-        tools::specs(&turn.supported_tools)
-    } else {
-        Vec::new()
-    };
-    if turn.todos_ui {
-        specs.push(todos::spec());
+    // The tool specs go with every request, so the messages are budgeted
+    // against what they leave of the window. A window that leaves too
+    // little beside them is reported rather than sent.
+    if !offer.specs.is_empty() && offer.messages_window < offer.least {
+        return Ok(Err(Failure::new(
+            FinishError::Internal(format!(
+                "This model's context window is too small for the agent's tools: the \
+                 window is {window} tokens, the tool descriptions take about {} of them, and \
+                 the prompt and a conversation need at least {} more. Use a model with \
+                 a larger window, or set this model's context_window to its real size if it \
+                 is larger.",
+                offer.spec_tokens, offer.least
+            )),
+            "window_too_small",
+            provider_config,
+        )
+        .counts(window, offer.spec_tokens)));
     }
-    specs.extend(mcp.specs());
-    let window = window
-        .saturating_sub(
-            u32::try_from(mcp.spec_chars().div_ceil(budget::CHARS_PER_TOKEN)).unwrap_or(u32::MAX),
-        );
+    let specs = offer.specs.clone();
+    let window = offer.messages_window;
     let mut messages = chat_messages(rules.section.as_deref());
     history::lead_into_new_messages(&mut messages);
     let mut dropped = budget::dropped(&messages, window);
@@ -802,14 +881,14 @@ async fn respond(
         let steps = match round
             .calls
             .iter()
-            .map(|call| read_call(call, turn, &mcp))
+            .map(|call| read_call(call, turn, mcp))
             .collect::<Result<Vec<_>, _>>()
         {
             Ok(steps) => steps,
             Err(error) => {
                 if repairs == MAX_REPAIR_ROUNDS {
                     for call in &round.calls {
-                        if let Err(error) = read_call(call, turn, &mcp) {
+                        if let Err(error) = read_call(call, turn, mcp) {
                             log_unusable("tool_call_unusable", call, &error, &output.request_id);
                         }
                     }
@@ -822,7 +901,7 @@ async fn respond(
                     )));
                 }
                 repairs += 1;
-                ask_for_repair(&mut chat, round, turn, &mcp, &output.request_id);
+                ask_for_repair(&mut chat, round, turn, mcp, &output.request_id);
                 continue;
             }
         };

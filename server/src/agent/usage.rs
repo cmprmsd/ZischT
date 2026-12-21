@@ -8,7 +8,7 @@
 use warp_multi_agent_api::Request;
 
 use super::budget::{self, CHARS_PER_TOKEN};
-use crate::provider::{ChatMessage, ChatRequest, ToolCallRequest};
+use crate::provider::{specs_chars, ChatMessage, ChatRequest, ToolCallRequest};
 /// Prefix of the root task's `server_data` holding the conversation's token
 /// total so far; the number follows.
 pub const TOKENS_DATA: &str = "warp-local-server:tokens=";
@@ -70,14 +70,8 @@ pub fn estimate_message(message: &ChatMessage) -> u64 {
 
 /// Estimated prompt tokens of `request`: its messages and its tool specs.
 pub fn estimate_prompt(request: &ChatRequest) -> u64 {
-    let specs: usize = request
-        .tools
-        .iter()
-        .map(|tool| {
-            tool.name.len() + tool.description.chars().count() + tool.parameters.to_string().len()
-        })
-        .sum();
-    request.messages.iter().map(estimate_message).sum::<u64>() + estimate_tokens(specs)
+    request.messages.iter().map(estimate_message).sum::<u64>()
+        + estimate_tokens(specs_chars(&request.tools))
 }
 
 /// Estimated usage of a call whose provider reported none.

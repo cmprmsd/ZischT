@@ -845,3 +845,14 @@ fn every_protocol_tool_type_is_offered_or_listed_as_not_offered() {
     }
     assert_eq!(seen, CATALOGUE.len() + extra::EXTRAS.len() + MCP_TOOL_TYPES.len() + NOT_OFFERED.len());
 }
+
+/// The guide's "smallest practical window" rests on this size: every
+/// built-in tool, `ask_user_question` and `update_todos`, as sent.
+#[test]
+fn the_largest_built_in_tool_set_takes_about_3_500_tokens() {
+    let mut all = specs(&[]);
+    all.extend(specs(&[ToolType::AskUserQuestion]));
+    all.push(super::todos::spec());
+    let tokens = crate::agent::budget::spec_tokens(&all);
+    assert!((3_000..=3_700).contains(&tokens), "{tokens}");
+}

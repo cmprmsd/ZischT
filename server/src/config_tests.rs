@@ -420,3 +420,15 @@ fn max_tokens_field_is_one_of_two_names() {
     Config::from_toml(MINIMAL).unwrap();
     assert!(Config::from_toml(&with("max_tokens_field = \"max_output_tokens\"")).is_err());
 }
+
+#[test]
+fn a_context_window_below_the_minimum_is_a_startup_error_naming_the_model() {
+    let with = |window: u32| {
+        MINIMAL.replace("id = \"glm-5.3\"", &format!("id = \"glm-5.3\"\ncontext_window = {window}"))
+    };
+    let error = Config::from_toml(&with(2_047)).map(|_| ()).unwrap_err().to_string();
+    assert!(error.contains("\"glm-5.3\""), "{error}");
+    assert!(error.contains("context_window must be at least 2048"), "{error}");
+    let config = Config::from_toml(&with(2_048)).unwrap();
+    assert_eq!(config.providers[0].models[0].context_window, 2_048);
+}

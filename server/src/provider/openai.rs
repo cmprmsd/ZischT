@@ -146,20 +146,7 @@ fn request_body(request: &ChatRequest, usage: bool, max_tokens_field: MaxTokensF
         body[max_tokens_field.name()] = json!(max_tokens);
     }
     if !request.tools.is_empty() {
-        body["tools"] = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                    },
-                })
-            })
-            .collect();
+        body["tools"] = request.tools.iter().map(super::ToolSpec::wire_json).collect();
     }
     body
 }

@@ -75,6 +75,30 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
+impl ToolSpec {
+    /// The spec as a request carries it: one entry of the OpenAI `tools`
+    /// array.
+    pub fn wire_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        })
+    }
+}
+
+/// Characters `specs` add to a request body, measured on their serialised
+/// form (with the comma between two entries).
+pub fn specs_chars(specs: &[ToolSpec]) -> usize {
+    specs
+        .iter()
+        .map(|spec| spec.wire_json().to_string().chars().count() + 1)
+        .sum()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRequest {
     /// The model id as the provider knows it.

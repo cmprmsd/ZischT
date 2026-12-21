@@ -4,7 +4,7 @@
 //! against a budget of 80 % of the window, leaving room for the answer and for
 //! the estimate's error.
 
-use crate::provider::{ChatMessage, Role};
+use crate::provider::{specs_chars, ChatMessage, Role, ToolSpec};
 
 /// What replaces a tool output removed to save space.
 pub const OUTPUT_REMOVED: &str = "[output removed to save space]";
@@ -30,6 +30,11 @@ pub fn context_window(configured: u32, request_limit: u32) -> u32 {
     } else {
         configured.min(request_limit)
     }
+}
+
+/// Estimated tokens of tool specs, measured on their serialised form.
+pub fn spec_tokens(specs: &[ToolSpec]) -> u32 {
+    u32::try_from(specs_chars(specs).div_ceil(CHARS_PER_TOKEN)).unwrap_or(u32::MAX)
 }
 
 /// How many messages `fit` would drop from the start of `messages` (whole
