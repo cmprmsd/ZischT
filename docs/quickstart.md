@@ -6,6 +6,8 @@ Nothing is configured after installation: neither the server's config nor the te
 
 ## 1. Install
 
+Download both packages from the [releases](https://github.com/cmprmsd/ZischT/releases) (or build them, see the README), then:
+
 ```sh
 sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst
 ```

@@ -6,12 +6,11 @@
 # to $srcdir/server), together with the repository's LICENSE and NOTICE.
 
 pkgname=zischt-server
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers"
 arch=('x86_64')
-# No url: the repository is not published yet. When it is, its address goes
-# here (and in README.md, "Source code").
+url='https://github.com/cmprmsd/ZischT'
 # Original work under AGPL-3.0-only. It links the terminal's multi-agent
 # protocol crate (warp-proto-apis at the revision in Cargo.lock), whose
 # LICENSE.md and Cargo.toml say AGPL-3.0-only (read from the cargo cache on

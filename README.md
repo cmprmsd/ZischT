@@ -13,6 +13,8 @@ Two Arch Linux packages are built from this repository:
 | `zischt` | The terminal: `/usr/bin/zischt` (launcher), `/opt/zischt/` (binary and bundled resources), desktop file and icons. |
 | `zischt-server` | The server: `/usr/bin/zischt-server` and the systemd user unit `zischt-server.service`. |
 
+Built packages are attached to the [releases](https://github.com/cmprmsd/ZischT/releases), with a `SHA256SUMS` file; [docs/quickstart.md](docs/quickstart.md) starts from there.
+
 ## Building
 
 Both packages are built inside the build container (Arch Linux, `docker/Dockerfile.build`) and installed with pacman:
@@ -41,7 +43,7 @@ The complete corresponding source of both packages is this repository:
 
 The terminal package also carries its patches and the upstream commit id in `/usr/share/doc/zischt/patches/` (`upstream-commit`), so the source matching an installed binary can be rebuilt from Warp's public repository.
 
-Where to get this repository: not published yet; a build made from this checkout has its source in this checkout. When the repository is published, its address goes on this line, and that address will be the place where the source is offered. Section 13 of the AGPL applies to anyone who runs a modified `zischt-server` (or terminal) for users who interact with it over a network: offering those users the corresponding source is that operator's duty.
+Where to get this repository: <https://github.com/cmprmsd/ZischT>. Each release there is built from the tag of the same name, and that address is the place where the source is offered. Section 13 of the AGPL applies to anyone who runs a modified `zischt-server` (or terminal) for users who interact with it over a network: offering those users the corresponding source is that operator's duty.
 
 ## Licence
 

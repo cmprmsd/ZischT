@@ -11,9 +11,9 @@ pkgver=0.2026.12.13.g4fe8cfc
 pkgrel=1
 pkgdesc="Terminal with a built-in agent that talks only to your own server (based on Warp)"
 arch=('x86_64')
-# No url: the repository is not published yet. When it is, its address goes
-# here (and in README.md, "Source code"). Warp's repository is the source of
-# the code this package builds, not this package's home.
+# This package's home. Warp's repository, below, is the source of the code it
+# builds.
+url='https://github.com/cmprmsd/ZischT'
 _upstream_url='https://github.com/warpdotdev/warp'
 license=('AGPL-3.0-only' 'MIT')
 depends=(
