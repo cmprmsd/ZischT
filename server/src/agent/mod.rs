@@ -611,11 +611,13 @@ impl Failure {
 /// What a turn offers the model, and the window left for its messages.
 struct Offer {
     /// Every tool spec the request carries: the built-in and extra tools,
-    /// `update_todos`, the MCP tools and `read_mcp_resource`.
+    /// `update_todos`, the MCP tools and `read_mcp_resource` (none for a
+    /// summary request).
     specs: Vec<ToolSpec>,
     /// The MCP listing within its share.
     mcp: mcp::McpCatalogue,
-    /// Estimated tokens of `specs`, measured on their serialised form.
+    /// Estimated tokens of the turn's tool specs, measured on their
+    /// serialised form (also for a summary request, which sends none).
     spec_tokens: u32,
     /// The least `messages_window` the turn can be answered in
     /// (`least_window`).
@@ -629,16 +631,16 @@ struct Offer {
 /// The tools turn `turn` offers within `window` (`budget::context_window`):
 /// the built-in ones first, then the MCP tools within a fifth of what those
 /// leave, and never so many that less than `least` would be left. A
-/// summary request (`/compact`) offers none.
+/// summary request (`/compact`) sends none, but its window for messages is
+/// the one the next turns will have, so its rules and summary are sized
+/// for them.
 fn offer(turn: &Turn, window: u32, least: u32) -> Offer {
     let mut specs = Vec::new();
-    if !matches!(turn.kind, TurnKind::Summarize { .. }) {
-        if turn.offers_tools {
-            specs = tools::specs(&turn.supported_tools);
-        }
-        if turn.todos_ui {
-            specs.push(todos::spec());
-        }
+    if turn.offers_tools {
+        specs = tools::specs(&turn.supported_tools);
+    }
+    if turn.todos_ui {
+        specs.push(todos::spec());
     }
     // MCP tool specs take at most a fifth of the window the built-in tools
     // leave, so a server with very many tools cannot make every request too
@@ -646,10 +648,11 @@ fn offer(turn: &Turn, window: u32, least: u32) -> Offer {
     let left = window.saturating_sub(budget::spec_tokens(&specs));
     let above_least = (left.saturating_sub(least) as usize).saturating_mul(budget::CHARS_PER_TOKEN);
     let mcp = turn.mcp.within(mcp_share(left).min(above_least));
-    if !matches!(turn.kind, TurnKind::Summarize { .. }) {
-        specs.extend(mcp.specs());
-    }
+    specs.extend(mcp.specs());
     let spec_tokens = budget::spec_tokens(&specs);
+    if matches!(turn.kind, TurnKind::Summarize { .. }) {
+        specs.clear();
+    }
     Offer {
         specs,
         mcp,
@@ -737,10 +740,13 @@ async fn respond(
         messages.extend(turn.history.iter().cloned());
         messages
     };
+    // The summariser has the whole window (it is offered no tools); its
+    // summary goes into the messages' window.
     let summary_model = compact::SummaryModel {
         id: &model.id,
         context_window: window,
         prompts_dir: config.prompts_dir.as_deref(),
+        summary_chars: compact::summary_chars(offer.messages_window),
     };
     if let TurnKind::Summarize { prompt } = &turn.kind {
         let system = chat_messages(rules.section.as_deref(), project_within).swap_remove(0);
@@ -815,7 +821,7 @@ async fn respond(
     // may return, with the todo list after it, fits beside the kept part;
     // when no such cut exists, the cut `fit` would make.
     if dropped > 0 && config.agent.auto_compact {
-        let reserve = summary_reserve(&turn.todos);
+        let reserve = summary_reserve(&turn.todos, summary_model.summary_chars);
         let summarised = budget::dropped(&messages, window.saturating_sub(reserve))
             .unwrap_or(dropped)
             .max(dropped);
@@ -835,12 +841,14 @@ async fn respond(
         }
     }
     // Shortens what is still too long (tool outputs, then whole turns:
-    // without a summary, as before). After a summary this drops kept turns
-    // only when the summary and the kept part still exceed the window (the
-    // summary larger than reserved, or the newest turn alone too large):
-    // they are left out of this request only. The terminal keeps them, and
-    // the next request's summary names the same first kept message, so
-    // they come back when there is room.
+    // without a summary, as before). A summary at the start stays: `fit`
+    // drops the kept turns after it first, and the summary itself only
+    // when the newest turn alone is left beside it. Either is left out of
+    // this request only: the terminal keeps them, and the next request's
+    // summary names the same first kept message, so they come back when
+    // there is room. A summary is not summarised again on its own
+    // (`auto_compact`), so a newest turn near the budget does not cost a
+    // summary per request.
     if budget::fit(&mut messages, window).is_err() {
         return Ok(Err(Failure::new(
             FinishError::ContextWindowExceeded,
@@ -1051,6 +1059,15 @@ async fn auto_compact(
     }
     let (system, rest) = messages.split_first().expect("the system message");
     let (part, kept) = rest.split_at(dropped);
+    // Only the newest summary would be summarised again: nothing was added
+    // to what it covers, so it stays (and `fit` leaves it out if it must).
+    if part.iter().all(history::is_summary_message) {
+        tracing::info!(
+            "auto_compact_skipped request={} reason=nothing_new",
+            output.request_id
+        );
+        return Ok(None);
+    }
     // The kept part starts at a user message (`budget::fit` drops whole
     // turns); its source is the one after the part's own user messages.
     let users = part.iter().filter(|message| message.role == Role::User).count();
@@ -1096,8 +1113,8 @@ async fn auto_compact(
 /// part: the longest summary the summariser returns, with its note and the
 /// current todo list, by the budget's estimate, over the budget's 80 % share
 /// of the window.
-fn summary_reserve(todos: &TodoLists) -> u32 {
-    let mut largest = history::summary_message(&"s".repeat(compact::SUMMARY_CHARS));
+fn summary_reserve(todos: &TodoLists, summary_chars: usize) -> u32 {
+    let mut largest = history::summary_message(&"s".repeat(summary_chars));
     history::add_current_todos(&mut largest, todos);
     let tokens = usage::estimate_message(&largest).saturating_mul(5) / 4;
     u32::try_from(tokens).unwrap_or(u32::MAX)

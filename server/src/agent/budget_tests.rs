@@ -207,3 +207,46 @@ fn dropped_counts_the_messages_fit_would_drop() {
     assert_eq!(dropped(&messages, window(60)), Ok(2));
     assert_eq!(dropped(&messages, window(5)), Err(TooLarge));
 }
+
+fn summary() -> ChatMessage {
+    crate::agent::history::summary_message(&"s".repeat(600))
+}
+
+#[test]
+fn fit_keeps_a_summary_and_drops_the_turns_after_it_first() {
+    // Budget 800 tokens (2 400 characters).
+    let mut messages = vec![
+        ChatMessage::text(Role::System, "system"),
+        summary(),
+        ChatMessage::text(Role::User, format!("OLD {}", "a".repeat(900))),
+        ChatMessage::text(Role::Assistant, "b".repeat(600)),
+        ChatMessage::text(Role::User, format!("KEPT {}", "c".repeat(300))),
+        ChatMessage::text(Role::User, "NEW"),
+    ];
+    assert_eq!(fit(&mut messages, 1_000), Ok(()));
+    let contents: Vec<&str> = messages.iter().map(|m| &m.content[..3]).collect();
+    assert_eq!(contents, vec!["sys", "The", "KEP", "NEW"], "the summary stays, the oldest turn goes");
+    // What a new summary would replace still counts from the start: here
+    // the summary alone would do.
+    let messages = vec![
+        ChatMessage::text(Role::System, "system"),
+        summary(),
+        ChatMessage::text(Role::User, format!("OLD {}", "a".repeat(900))),
+        ChatMessage::text(Role::Assistant, "b".repeat(600)),
+        ChatMessage::text(Role::User, format!("KEPT {}", "c".repeat(300))),
+        ChatMessage::text(Role::User, "NEW"),
+    ];
+    assert_eq!(dropped(&messages, 1_000), Ok(1));
+}
+
+#[test]
+fn fit_drops_a_summary_only_when_only_the_last_turn_is_left_beside_it() {
+    let mut messages = vec![
+        ChatMessage::text(Role::System, "system"),
+        summary(),
+        ChatMessage::text(Role::User, format!("NEW {}", "n".repeat(2_000))),
+    ];
+    assert_eq!(fit(&mut messages, 1_000), Ok(()));
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].content.starts_with("NEW"));
+}

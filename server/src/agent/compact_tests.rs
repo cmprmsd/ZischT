@@ -6,6 +6,7 @@ fn model(window: u32) -> SummaryModel<'static> {
         id: "m",
         context_window: window,
         prompts_dir: None,
+        summary_chars: summary_chars(window),
     }
 }
 
@@ -90,19 +91,36 @@ fn a_long_message_is_cut_in_the_transcript() {
 
 #[test]
 fn a_summary_is_bounded_keeping_its_start() {
-    assert_eq!(bounded("short"), "short");
+    assert_eq!(bounded("short", SUMMARY_CHARS), "short");
     let long = format!("START{}", "z".repeat(SUMMARY_CHARS * 2));
-    let cut = bounded(&long);
+    let cut = bounded(&long, SUMMARY_CHARS);
     assert_eq!(cut.chars().count(), SUMMARY_CHARS);
     assert!(cut.starts_with("START"));
     assert!(cut.ends_with(attachments::TRUNCATED));
+    let cut = bounded(&long, 1_000);
+    assert_eq!(cut.chars().count(), 1_000);
+}
+
+#[test]
+fn the_summary_limit_scales_with_the_window() {
+    // A quarter of the messages' budget, at most 8 000 characters.
+    assert_eq!(summary_chars(128_000), SUMMARY_CHARS);
+    assert_eq!(summary_chars(5_000), 5_000 * 8 / 10 * 3 / 4);
+    assert!(summary_chars(5_000) < 3_100);
+    // The summariser is told the limit.
+    let request = request(&model(5_000), &conversation(), None);
+    assert!(
+        request.messages[1].content.starts_with(&format!("{DATA_NOTE} Write at most 3000 characters.")),
+        "{}",
+        request.messages[1].content
+    );
 }
 
 #[test]
 fn an_earlier_summary_is_not_cut_in_the_transcript() {
     // A summary of SUMMARY_CHARS keeps its middle when summarised again.
     let summary = format!("{}MIDDLE-TOKEN{}", "s".repeat(4_000), "t".repeat(3_980));
-    assert_eq!(bounded(&summary), summary);
+    assert_eq!(bounded(&summary, SUMMARY_CHARS), summary);
     let text = transcript(&[crate::agent::history::summary_message(&summary)]);
     assert!(text.contains("MIDDLE-TOKEN"), "{text}");
     assert!(!text.contains(attachments::TRUNCATED));

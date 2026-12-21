@@ -4455,17 +4455,24 @@ fn long_history() -> Vec<Message> {
 
 #[tokio::test]
 async fn auto_compact_summarises_instead_of_dropping() {
+    // "roomy" leaves 4 600 tokens beside the tools: the largest summary it
+    // may get (2 760 characters) fits beside the second turn.
+    let extra = format!(
+        "[[providers.models]]\nid = \"roomy\"\ncontext_window = {}",
+        4_600 + all_spec_tokens()
+    );
+    let roomy = |request: Request| with_model(request, "local/roomy", &[]);
     let (app, seen) = small_app(
         vec![
             answer(vec![ProviderEvent::TextDelta("AUTO-SUMMARY".to_owned())]),
             answer(vec![ProviderEvent::TextDelta("done".to_owned())]),
         ],
-        "",
+        &extra,
     );
     let before = long_history();
     let events = post_agent(
         &app,
-        request_with(vec![user_query("NEW-TOKEN")], vec![task_of(before.clone())], "C"),
+        roomy(request_with(vec![user_query("NEW-TOKEN")], vec![task_of(before.clone())], "C")),
     )
     .await;
     assert!(is_done(events.last().unwrap()));
@@ -4485,7 +4492,7 @@ async fn auto_compact_summarises_instead_of_dropping() {
         assert!(chat[2].content.contains("MIDDLE-TOKEN"));
         assert!(chat.last().unwrap().content.contains("NEW-TOKEN"));
         let mut fitted = chat.clone();
-        assert_eq!(budget::fit(&mut fitted, 4000), Ok(()));
+        assert_eq!(budget::fit(&mut fitted, 4_600), Ok(()));
     }
     let summaries = summarizations(&events);
     assert_eq!(summaries.len(), 1);
@@ -4509,7 +4516,7 @@ async fn auto_compact_summarises_instead_of_dropping() {
 
     // The next request starts from the summary and keeps that turn.
     let task = task_after(before, &events);
-    post_agent(&app, request_with(vec![user_query("LATER-TOKEN")], vec![task], "C")).await;
+    post_agent(&app, roomy(request_with(vec![user_query("LATER-TOKEN")], vec![task], "C"))).await;
     let seen = seen.lock().unwrap();
     let chat = &seen[2].messages;
     let roles: Vec<Role> = chat.iter().map(|m| m.role).collect();
@@ -4531,6 +4538,61 @@ async fn auto_compact_summarises_instead_of_dropping() {
     assert_eq!(chat[5].content, "done");
     assert!(chat[6].content.contains("LATER-TOKEN"));
     assert!(chat.iter().all(|m| !m.content.contains("OLD-TOKEN")));
+}
+
+#[tokio::test]
+async fn a_summary_is_not_summarised_again_when_nothing_was_added_to_it() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let mut summary = in_task(
+        "T",
+        "s1",
+        message::Message::Summarization(message::Summarization {
+            finished_duration: Some(Default::default()),
+            summary_type: Some(message::summarization::SummaryType::ConversationSummary(
+                message::summarization::ConversationSummary {
+                    summary: format!("EARLIER-SUMMARY {}", "s".repeat(2_000)),
+                    token_count: 700,
+                },
+            )),
+        }),
+    );
+    summary.server_message_data = agent_history::SUMMARY_DATA.to_owned();
+    let history = vec![
+        history_user("T", "u1", "OLD-TOKEN"),
+        history_text("T", "a1", "old answer"),
+        summary,
+    ];
+    // The summary and the new query exceed the small model's budget; the
+    // query alone does not. Summarising would only summarise the summary.
+    let (app, seen) = small_app(
+        vec![
+            answer(vec![ProviderEvent::TextDelta("RE-SUMMARY".to_owned())]),
+            answer(vec![ProviderEvent::TextDelta("done".to_owned())]),
+        ],
+        "",
+    );
+    let query = format!("NEW-TOKEN {}", "n".repeat(5_000));
+    let events = post_agent(
+        &app,
+        request_with(vec![user_query(&query)], vec![task_of(history)], "C"),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    assert!(summarizations(&events).is_empty());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "no summariser call");
+    let text = all_text_of(&seen[0]);
+    assert!(text.contains("NEW-TOKEN"));
+    assert!(!text.contains("EARLIER-SUMMARY"), "left out of this request only");
+    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(log.contains("auto_compact_skipped request="), "{log}");
+    assert!(log.contains("reason=nothing_new"), "{log}");
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ pub const DEFAULT_PROMPT: &str = include_str!("../../prompts/summary.md");
 /// The file in the prompts directory that replaces the built-in prompt.
 const PROMPT_FILE: &str = "summary.md";
 /// Longest summary, in characters; a longer one is cut, keeping the start.
+/// A model with a small window gets less (`summary_chars`).
 pub const SUMMARY_CHARS: usize = 8_000;
 /// Most characters of an earlier summary's chat form in the transcript:
 /// the summary, its note and the todo list after it.
@@ -47,6 +48,15 @@ pub struct SummaryModel<'a> {
     /// The window the request must fit (`budget::context_window`).
     pub context_window: u32,
     pub prompts_dir: Option<&'a Path>,
+    /// Longest summary, in characters (`summary_chars`).
+    pub summary_chars: usize,
+}
+
+/// Longest summary for a turn whose messages have `messages_window` tokens
+/// (what the tools leave of the window): a quarter of their budget, by the
+/// budget's estimate, and never more than [`SUMMARY_CHARS`].
+pub fn summary_chars(messages_window: u32) -> usize {
+    (budget::budget_chars(messages_window) / 4).min(SUMMARY_CHARS)
 }
 
 /// A summary and what writing it cost.
@@ -86,7 +96,7 @@ pub async fn summarize(
         }
     }
     let usage = reported.unwrap_or_else(|| usage::estimate_call(&request, &text, &[]));
-    let text = bounded(text.trim());
+    let text = bounded(text.trim(), model.summary_chars);
     if text.is_empty() {
         return Err(ProviderError::Server(
             "The model returned an empty summary.".to_owned(),
@@ -95,14 +105,14 @@ pub async fn summarize(
     Ok(Summary { text, usage })
 }
 
-/// `text` cut to [`SUMMARY_CHARS`], keeping the start, with a
+/// `text` cut to `limit` characters, keeping the start, with a
 /// `[truncated]` line at the end when cut.
-pub fn bounded(text: &str) -> String {
-    if text.chars().count() <= SUMMARY_CHARS {
+pub fn bounded(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
         return text.to_owned();
     }
     let marker = format!("\n{}", attachments::TRUNCATED);
-    let keep = SUMMARY_CHARS - marker.chars().count();
+    let keep = limit.saturating_sub(marker.chars().count());
     let mut cut: String = text.chars().take(keep).collect();
     cut.push_str(&marker);
     cut
@@ -132,8 +142,10 @@ pub fn request(
         .unwrap_or_default();
     // Fence lines, line breaks and the marker line: a little room.
     const FRAMING_CHARS: usize = 64;
+    let length = format!(" Write at most {} characters.", model.summary_chars);
     let overhead = system.chars().count()
         + DATA_NOTE.chars().count()
+        + length.chars().count()
         + instructions.chars().count()
         + FRAMING_CHARS;
     let allowance = budget::budget_chars(model.context_window).saturating_sub(overhead);
@@ -145,7 +157,7 @@ pub fn request(
             ChatMessage::text(
                 Role::User,
                 format!(
-                    "{DATA_NOTE}\n\n{}{instructions}",
+                    "{DATA_NOTE}{length}\n\n{}{instructions}",
                     attachments::fenced(&conversation)
                 ),
             ),

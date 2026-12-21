@@ -684,6 +684,11 @@ pub const SUMMARY_NOTE: &str = "The earlier part of this conversation was summar
 pub const CURRENT_TODOS: &str =
     "The current todo list, kept by the server (use these ids with update_todos):";
 
+/// True for the chat form of a summary (`summary_message`).
+pub fn is_summary_message(message: &ChatMessage) -> bool {
+    message.role == Role::User && message.content.starts_with(SUMMARY_NOTE)
+}
+
 /// The chat form of a summary: one user message, the summary fenced.
 pub fn summary_message(summary: &str) -> ChatMessage {
     ChatMessage {

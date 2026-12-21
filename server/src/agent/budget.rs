@@ -4,6 +4,7 @@
 //! against a budget of 80 % of the window, leaving room for the answer and for
 //! the estimate's error.
 
+use super::history::is_summary_message;
 use crate::provider::{specs_chars, ChatMessage, Role, ToolSpec};
 
 /// What replaces a tool output removed to save space.
@@ -37,12 +38,13 @@ pub fn spec_tokens(specs: &[ToolSpec]) -> u32 {
     u32::try_from(specs_chars(specs).div_ceil(CHARS_PER_TOKEN)).unwrap_or(u32::MAX)
 }
 
-/// How many messages `fit` would drop from the start of `messages` (whole
-/// turns; tool outputs it would only shorten do not count). Err when even
-/// the minimum does not fit.
+/// How many messages from the start of `messages` would have to go for
+/// the rest to fit (whole turns, a summary among them like any turn; tool
+/// outputs only shortened do not count): what a new summary would replace.
+/// Err when even the minimum does not fit.
 pub fn dropped(messages: &[ChatMessage], context_window: u32) -> Result<usize, TooLarge> {
     let mut fitted = messages.to_vec();
-    fit(&mut fitted, context_window)?;
+    fit_turns(&mut fitted, context_window, false)?;
     Ok(messages.len() - fitted.len())
 }
 
@@ -64,8 +66,20 @@ pub struct TooLarge;
 /// First the oldest tool outputs outside the last four messages are replaced
 /// by a short note, then whole user turns (a user message and everything up
 /// to the next one) are dropped from the start, so a tool call never loses its
-/// result. The system message and the last user turn are never touched.
+/// result. The system message and the last user turn are never touched. A
+/// summary at the start stays: the turns after it go first, and it goes only
+/// when nothing but the last turn is left besides it.
 pub fn fit(messages: &mut Vec<ChatMessage>, context_window: u32) -> Result<(), TooLarge> {
+    fit_turns(messages, context_window, true)
+}
+
+/// `fit`, with the summary at the start kept while other turns can go
+/// (`pin_summary`) or dropped like any turn.
+fn fit_turns(
+    messages: &mut Vec<ChatMessage>,
+    context_window: u32,
+    pin_summary: bool,
+) -> Result<(), TooLarge> {
     let budget = u64::from(context_window) * BUDGET_PERCENT / 100;
     let mut total: u64 = messages.iter().map(estimate).sum();
 
@@ -79,17 +93,28 @@ pub fn fit(messages: &mut Vec<ChatMessage>, context_window: u32) -> Result<(), T
         total += estimate(message);
     }
 
+    // The start of the turn after `index`: the next user message.
+    let next_turn = |messages: &[ChatMessage], index: usize| {
+        messages[index + 1..]
+            .iter()
+            .position(|message| message.role == Role::User)
+            .map(|offset| index + 1 + offset)
+    };
     while total > budget {
-        let start = messages
+        let mut start = messages
             .iter()
             .position(|message| message.role != Role::System)
             .ok_or(TooLarge)?;
+        if pin_summary && is_summary_message(&messages[start]) {
+            // The turn after the summary, unless it is the last one.
+            if let Some(after) = next_turn(messages, start)
+                .filter(|&after| next_turn(messages, after).is_some())
+            {
+                start = after;
+            }
+        }
         // The turn ends at the next user message; none means it is the last turn.
-        let end = messages[start + 1..]
-            .iter()
-            .position(|message| message.role == Role::User)
-            .map(|offset| start + 1 + offset)
-            .ok_or(TooLarge)?;
+        let end = next_turn(messages, start).ok_or(TooLarge)?;
         total -= messages
             .drain(start..end)
             .map(|m| estimate(&m))
