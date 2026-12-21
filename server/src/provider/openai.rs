@@ -347,7 +347,7 @@ impl Provider for OpenAiProvider {
         // "never again" stays).
         let off = self
             .usage_off
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |off| match off {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |off| match off {
                 0 | u32::MAX => None,
                 n => Some(n - 1),
             })
