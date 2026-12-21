@@ -2551,6 +2551,7 @@ dependencies = [
  "bytes",
  "clap",
  "futures",
+ "libc",
  "prost",
  "prost-types",
  "rand 0.9.4",

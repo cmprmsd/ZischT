@@ -1,5 +1,6 @@
 //! Provider interface: chat-completion types and the registry of configured providers.
 
+pub mod claude_code;
 pub mod openai;
 pub mod scripted;
 
@@ -174,6 +175,8 @@ pub struct Providers {
 impl Providers {
     pub fn from_config(config: &Config) -> Providers {
         let mut providers = Providers::default();
+        // One tool bridge for every claude-code provider, opened with the first call.
+        let bridge = Arc::new(claude_code::bridge::Bridge::new());
         for provider in &config.providers {
             let implementation: Arc<dyn Provider> = match provider.kind {
                 ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
@@ -181,10 +184,10 @@ impl Providers {
                     Ok(openai) => Arc::new(openai),
                     Err(error) => Arc::new(Failing(format!("provider {:?}: {error}", provider.name))),
                 },
-                ProviderKind::ClaudeCode => Arc::new(Failing(format!(
-                    "provider {:?}: kind \"claude-code\" is not built into this server yet",
-                    provider.name
-                ))),
+                ProviderKind::ClaudeCode => Arc::new(claude_code::ClaudeCodeProvider::new(
+                    provider,
+                    Arc::clone(&bridge),
+                )),
             };
             providers.insert(&provider.name, implementation);
         }

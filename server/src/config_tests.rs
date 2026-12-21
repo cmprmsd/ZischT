@@ -587,3 +587,17 @@ fn a_command_is_located_in_path_or_taken_as_a_path() {
     assert_eq!(locate_command(plain.to_str().unwrap(), Some(&path)), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_claude_code_model_id_must_be_one_plain_argument() {
+    for bad in ["-p", "--model", "son net", "sonnet\\n"] {
+        let text = CLAUDE.replace("id = \"sonnet\"", &format!("id = \"{bad}\""));
+        let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains("must not start with '-'"), "{bad}: {err}");
+    }
+    let text = CLAUDE.replace("cc/sonnet", "cc/claude-sonnet-4-5[1m]").replace("id = \"sonnet\"", "id = \"claude-sonnet-4-5[1m]\"");
+    Config::from_toml(&text).unwrap();
+    // Other kinds keep any id.
+    let text = MINIMAL.replace("glm-5.3", "-odd id");
+    Config::from_toml(&text).unwrap();
+}

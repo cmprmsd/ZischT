@@ -527,6 +527,18 @@ impl ProviderConfig {
                     "provider {name:?}: model id must not be empty"
                 )));
             }
+            // `claude --model <id>`: an id that looks like an option, or
+            // holds a space or a control character, would not be one argument.
+            if claude
+                && (model.id.starts_with('-')
+                    || model.id.chars().any(|c| c.is_whitespace() || c.is_control()))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: model id {:?} must not start with '-' or contain \
+                     spaces or control characters",
+                    model.id
+                )));
+            }
             if models.iter().any(|m| m.id == model.id) {
                 return Err(ConfigError::Duplicate(format!(
                     "model id {:?} in provider {name:?}",
