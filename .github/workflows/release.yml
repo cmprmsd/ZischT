@@ -92,29 +92,36 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The release text is docs/releases/<tag>.md on the default branch, when
+      # that file exists (its first line, the title, is left out); otherwise a
+      # short generated text.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: notes-src
+          sparse-checkout: docs/releases
+          persist-credentials: false
+
       - name: Checksums and notes
         run: |
-          cd dist
-          sha256sum -- *.pkg.tar.zst > SHA256SUMS
-          cat SHA256SUMS
-          {
-            echo "Arch Linux packages built from tag \`$TAG\`."
-            echo
-            echo "Install both:"
-            echo
-            echo '```sh'
-            echo "sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst"
-            echo '```'
-            echo
-            echo "Setup is described in \`docs/server.md\`. Licence: AGPL-3.0-only, see \`LICENSE\` and \`NOTICE\`; the source of these packages is this repository at this tag."
-            echo
-            echo "ZischT is based on Warp and is not affiliated with Warp or Denver Technologies, Inc."
-          } > ../notes.md
+          ( cd dist && sha256sum -- *.pkg.tar.zst > SHA256SUMS && cat SHA256SUMS )
+          if [[ -f "notes-src/docs/releases/$TAG.md" ]]; then
+            tail -n +2 "notes-src/docs/releases/$TAG.md" > notes.md
+          else
+            {
+              echo "Arch Linux packages built from tag \`$TAG\`."
+              echo
+              echo "Install both with \`sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst\`; setup is described in \`docs/quickstart.md\`."
+              echo
+              echo "Licence: AGPL-3.0-only, see \`LICENSE\` and \`NOTICE\`. ZischT is based on Warp and is not affiliated with Warp or Denver Technologies, Inc."
+            } > notes.md
+          fi
 
       - name: Create or update the release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS --clobber
+            gh release edit "$TAG" --notes-file notes.md
           else
             gh release create "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS \
               --verify-tag --title "ZischT $TAG" --notes-file notes.md

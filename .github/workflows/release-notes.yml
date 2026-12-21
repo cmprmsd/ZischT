@@ -1,0 +1,41 @@
+# Keeps the text of published releases in step with docs/releases/<tag>.md.
+#
+# Runs when one of those files changes on the default branch. For every file
+# whose tag has a release, the release's text is replaced by the file (without
+# its first line, the title). Files of tags without a release are skipped.
+name: Release notes
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/releases/*.md']
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    name: Update release texts
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: docs/releases
+          persist-credentials: false
+
+      - name: Update
+        run: |
+          shopt -s nullglob
+          for file in docs/releases/v*.md; do
+            tag="$(basename "$file" .md)"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              tail -n +2 "$file" > notes.md
+              gh release edit "$tag" --notes-file notes.md
+              echo "updated $tag"
+            else
+              echo "no release for $tag, skipped"
+            fi
+          done
