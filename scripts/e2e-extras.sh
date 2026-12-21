@@ -21,9 +21,10 @@
 #             level trace for the server's own modules); the mock's system
 #             message has the rule fenced under "## Rules from Drive" and
 #             the user message does not.
-#   mcp       a fresh terminal home whose global MCP file
-#             (~/$TERMINAL_HOME_DIR/.mcp.json) starts tools/mockmcp/mockmcp.py, a stdio
-#             MCP server with one tool, proof_token(), answering MCP-TOKEN-9;
+#   mcp       a fresh terminal home whose global MCP file (.mcp.json in
+#             the terminal's home directory, ~/.zischt) starts
+#             tools/mockmcp/mockmcp.py, a stdio MCP server with one tool,
+#             proof_token(), answering MCP-TOKEN-9;
 #             ui-agent-prompt.sh asks "get the mcp token" and approves the call
 #             (UI_AGENT_APPROVALS, default Return). Pass: the server logged the
 #             request with mcp_tools=1/1, the turn's tool_calls=mcp, then a

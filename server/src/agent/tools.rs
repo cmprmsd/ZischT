@@ -142,7 +142,7 @@ pub const NOT_OFFERED: [(ToolType, &str); 21] = [
     (ToolType::SuggestNewConversation, "a suggestion card Warp's hosted agent makes; not built"),
     (ToolType::SuggestPrompt, "a suggestion card Warp's hosted agent makes; not built"),
     (ToolType::OpenCodeReview, "opening the code review panel; not built"),
-    (ToolType::InitProject, "upstream's project setup flow; not built"),
+    (ToolType::InitProject, "the stock terminal's project setup flow; not built"),
     (ToolType::Subagent, "sub-agents are not built; the server opens CLI sub-tasks itself"),
     (ToolType::UseComputer, "controls the desktop; left out"),
     (ToolType::InsertReviewComments, "code review comments; not built"),

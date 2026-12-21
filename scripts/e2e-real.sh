@@ -990,10 +990,13 @@ run() {
     local read_terminal
     # Calls and results naming the terminal's directories, files or HOME
     # (not counting the environment line every message carries: working
-    # directory, HOME, OS).
+    # directory, HOME, OS). The directory names are anchored to whole path
+    # components, so "zischt-server" does not count as the terminal's.
+    local xdg_re="${TERMINAL_XDG_NAME//./\\.}" home_re="${TERMINAL_HOME_DIR//./\\.}" end_re='([^A-Za-z0-9._-]|$)'
+    local files_re="(\.config|\.local/state|\.local/share|\.cache)/${xdg_re}${end_re}|(^|[^A-Za-z0-9._-]|\\\\[nt])${home_re}${end_re}|${TERMINAL_LOG_NAME//./\\.}"'|settings\.toml|user_preferences\.json|warp\.sqlite|/tmp/e2e-real-home-'
     read_terminal="$(grep -E '^tool_call(_result)?:' "$out/transcript.txt" 2>/dev/null \
         | sed -E 's#/tmp/e2e-real-work-[A-Za-z0-9._-]+ /tmp/e2e-real-home-[A-Za-z0-9._-]+ Linux##g' \
-        | grep -cE "${TERMINAL_XDG_NAME//./\\.}|${TERMINAL_LOG_NAME//./\\.}|"'settings\.toml|user_preferences\.json|warp\.sqlite|/tmp/e2e-real-home-')"
+        | grep -cE "$files_re")"
     local notes=""
     if [[ "$check" == judge ]]; then
         "judge_${scenario//-/_}" "$out"

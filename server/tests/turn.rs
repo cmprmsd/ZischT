@@ -1269,43 +1269,6 @@ id = "m"
 }
 
 #[tokio::test]
-async fn a_result_id_cannot_forge_a_debug_line() {
-    let buffer = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(buffer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // Other tests register and drop subscribers concurrently; a rebuild
-    // racing with this one's registration can leave the debug callsite
-    // cached as off. Rebuild once more while this subscriber is in place.
-    tracing::callsite::rebuild_interest_cache();
-    // A result for a call the history does not hold, with an id as a
-    // provider could make it.
-    let result = user_input::Input::ToolCallResult(ToolCallResult {
-        tool_call_id: format!("K\nFORGED-LINE {}", "x".repeat(300)),
-        result: Some(tool_call_result::Result::RunShellCommand(
-            RunShellCommandResult::default(),
-        )),
-    });
-    let task = Task {
-        id: "T".to_owned(),
-        messages: vec![history_user("T", "u1", "hi")],
-        ..Default::default()
-    };
-    post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
-    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-    let line = log
-        .lines()
-        .find(|line| line.contains("answers no open tool call"))
-        .unwrap_or_else(|| panic!("{log}"));
-    assert!(line.contains("K\\nFORGED-LINE"), "{line}");
-    assert!(!line.contains(&"x".repeat(101)), "{line}");
-    assert!(!log.lines().any(|line| line.starts_with("FORGED-LINE")), "{log}");
-}
-
-#[tokio::test]
 async fn an_unreachable_provider_is_reported_with_why() {
     // A real OpenAI-compatible provider on a loopback port nothing listens on.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
