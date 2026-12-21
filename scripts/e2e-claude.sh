@@ -25,7 +25,13 @@
 # must take ONE claude process, the server log must show 1 session=new and
 # 4 session=reused calls, the stand-in must have got the second prompt on
 # stdin (no transcript) and the three results over the bridge, the first
-# with the note of the changed working directory. Last, the terminal is
+# with the note of the changed working directory. Then a follow-up
+# conversation (tools/fakeclaude/e2e/followup.json): one tool round and an
+# answer, a typed second prompt whose turn has a tool round of its own (its
+# tools/call comes without _meta, with the same arguments as the first
+# turn's): again ONE process, 4 calls (1 new, 3 reused), the second prompt on
+# stdin. A reused call after an answer also shows that the terminal gave the
+# answer back unchanged (the session compares it). Last, the terminal is
 # left idle for 20 s under netcheck with the server up (idle netcheck).
 # ZISCHT_SERVER_BIN picks the server binary (default the release build), so
 # a packaged binary can be checked too. Output: $ZISCHT_OUT (default
@@ -59,7 +65,7 @@ if [[ "$mode" == real ]]; then
         echo "e2e-claude: run the real mode on the host; it starts its own isolated container" >&2
         exit 2
     fi
-    exec "$root/scripts/e2e-real.sh" claude "$model" shell read edit multi long-output ask
+    exec "$root/scripts/e2e-real.sh" claude "$model" shell read edit multi long-output ask followup
 fi
 [[ "$mode" == mock ]] || { echo "usage: e2e-claude.sh [mock] | real <model>" >&2; exit 2; }
 
@@ -180,6 +186,45 @@ for p in problems:
 sys.exit(1 if problems else 0)
 PY
 
+# A follow-up that needs the first turn: one process, the second prompt on stdin.
+scenario=followup
+export FAKECLAUDE_SCRIPT="$root/tools/fakeclaude/e2e/followup.json"
+export FAKECLAUDE_CAPTURE="$out/$scenario/fakeclaude-capture.json"
+export FAKECLAUDE_RUNS="$out/$scenario/fakeclaude-runs.jsonl"
+mkdir -p "$out/$scenario"
+echo "=== conversation $scenario"
+ZISCHT_OUT="$out/$scenario/conversation" ZISCHT_SERVER_BIN="$server_bin" \
+    UI_AGENT_PROMPT="remember the word it prints" \
+    UI_AGENT_APPROVALS="Return" UI_AGENT_FOLLOWUP="which word was it, and print it again" \
+    UI_AGENT_FOLLOWUP_APPROVALS="Return" \
+    "$root/scripts/e2e-agent.sh" "$sessions_config" || failed+=("conversation-$scenario")
+cp "$out/$scenario/conversation/server.log" "$out/$scenario/server.log" 2>/dev/null
+echo "=== the stand-in's record ($scenario)"
+python3 -I - "$FAKECLAUDE_RUNS" "$FAKECLAUDE_CAPTURE" "$out/$scenario/server.log" <<'PY' || failed+=("record-$scenario")
+import json, sys
+runs = [json.loads(line) for line in open(sys.argv[1])]
+capture = json.load(open(sys.argv[2]))
+log = open(sys.argv[3]).read()
+problems = []
+calls = [l for l in log.splitlines() if "claude_call " in l]
+new = sum("session=new" in l for l in calls)
+reused = sum("session=reused" in l for l in calls)
+misses = sorted({w for l in calls for w in l.split() if w.startswith("miss=")})
+print("followup: %d process start(s), %d claude_call lines, %d new, %d reused, %s" % (len(runs), len(calls), new, reused, misses))
+if len(runs) != 1:
+    problems.append("%d claude processes, expected 1" % len(runs))
+if (len(calls), new, reused) != (4, 1, 3):
+    problems.append("expected 4 claude_call lines: 1 new, 3 reused")
+texts = [m["message"]["content"][0]["text"] for m in capture.get("stdin", [])]
+if len(texts) != 2 or not texts[1].startswith("which word was it"):
+    problems.append("stdin: expected the prompt and the second prompt: %r" % [t[:60] for t in texts])
+if [r["id"] for r in capture.get("tool_results", [])] != ["toolu_f1", "toolu_f2"]:
+    problems.append("tool results over the bridge: %r" % [r["id"] for r in capture.get("tool_results", [])])
+for p in problems:
+    print("e2e-claude: " + p, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PY
+
 echo "=== idle netcheck"
 NO_COLOR=1 "$server_bin" --config "$config" >"$out/idle-server.log" 2>&1 &
 server_pid=$!
@@ -195,7 +240,7 @@ wait "$server_pid" 2>/dev/null
 [[ "$(stat -c %a "$out/claude-config" 2>/dev/null)" == 700 ]] || failed+=(config-dir)
 grep -q "\"config_dir\": \"$out/claude-config\"" "$FAKECLAUDE_CAPTURE" || failed+=(config-dir-passed)
 # One working directory for all conversations, still there, empty.
-python3 -I - "$out" ${E2E_CLAUDE_STAGE1-s1 s2 s3 s4} sessions <<'PY' || failed+=(working-directory)
+python3 -I - "$out" ${E2E_CLAUDE_STAGE1-s1 s2 s3 s4} sessions followup <<'PY' || failed+=(working-directory)
 import json, os, sys
 cwds = {json.load(open(os.path.join(sys.argv[1], s, "fakeclaude-capture.json")))["cwd"] for s in sys.argv[2:]}
 ok = len(cwds) == 1 and all(os.path.isdir(c) and not os.listdir(c) for c in cwds)

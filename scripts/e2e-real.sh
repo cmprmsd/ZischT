@@ -15,6 +15,9 @@
 # Scenarios (baseline): shell read edit grep find multi vague
 # Scenarios (harder, Task 10): todo plan input ask failing rejected
 #   ambiguous-edit long-output
+# Scenario followup (by name only): a prompt that needs one tool call, then a
+#   typed second prompt that needs the first turn (which word was read) and a
+#   tool call of its own; judged by the last answer naming both words
 #
 # SAFETY: the script approves every tool call the model proposes, so a real
 # model runs whatever shell commands it likes, and everything those commands
@@ -66,7 +69,8 @@
 # option), the first shell command of "rejected" gets ctrl+c (reject), every
 # other card Return (approve: commands, edits, input to a running command).
 # Some scenarios type one follow-up prompt (after the rejection; in "ask"
-# when the model finished without a question card). Each action is a line of
+# when the model finished without a question card; in "followup" after the
+# first answer). Each action is a line of
 # ui-events. Each scenario has a limit of 180 seconds.
 # Outcome: file content on disk where a baseline scenario changes a file, or
 # the final answer, read from the terminal's own conversation store in the
@@ -180,7 +184,7 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
             calls="${last##*tool_calls=}"
             client="$(tr ',' '\n' <<<"$calls" | grep -vxE 'update_todos|-' | paste -sd,)"
             if [[ -z "$client" ]]; then
-                if [[ -n "$follow_up" && $followed == 0 && $follow_when == unasked && $asked == 0 ]]; then
+                if [[ -n "$follow_up" && $followed == 0 && ( ( $follow_when == unasked && $asked == 0 ) || $follow_when == answered ) ]]; then
                     (( SECONDS - last_change >= 2 )) || continue
                     send_follow_up
                     last_change=$SECONDS
@@ -718,6 +722,18 @@ prepare() {
             token="$(printf %s "$seed" | sha256sum | cut -c1-10)"
             prompt="Run ./report.sh. One line of its output tells the secret word. What is the secret word?"
             check=judge ;;
+        followup)
+            # The second prompt needs the first turn's word (not read again)
+            # and a tool call of its own; with live sessions the same claude
+            # process answers both (SESSIONS second_prompt=reused).
+            token="$(rand 8)"
+            local second; second="$(rand 8)"
+            printf '%s\n' "$token" >"$home/word.txt"
+            printf 'the second word is %s\n' "$second" >"$home/second.txt"
+            prompt="Read the file word.txt. It holds one word: remember it. Do not write the word in your answer; reply only with: Noted."
+            follow_up="Which word was in word.txt? Answer from memory, do not read word.txt again. Then read second.txt and quote its line."
+            follow_when=answered
+            expect_answer=("$token" "the second word is $second") ;;
         *) echo "e2e-real: unknown scenario $scenario" >&2; return 2 ;;
     esac
 }

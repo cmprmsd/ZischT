@@ -12,6 +12,8 @@
 #   UI_AGENT_FINAL_WAIT   seconds to wait before the last screenshot (default 1)
 #   UI_AGENT_FOLLOWUP     a second prompt in the same conversation, sent at the end
 #   UI_AGENT_FOLLOWUP_WAIT seconds to wait after it (default 5)
+#   UI_AGENT_FOLLOWUP_APPROVALS keys pressed in turn after the follow-up, one per
+#                         tool call of its turn that asks for approval (default none)
 #   UI_AGENT_REJECT_KEY   key that rejects it (default ctrl+c, the block's hint)
 #   UI_AGENT_REJECT=1     reject the command instead, then send a second prompt
 #   UI_AGENT_STOP_MOCK=1  stop the mock provider (MOCKLLM_PID) before the prompt
@@ -79,4 +81,11 @@ if [[ -n "${UI_AGENT_FOLLOWUP:-}" ]]; then
     key Return
     sleep "${UI_AGENT_FOLLOWUP_WAIT:-5}"
     shot agent-4-followup
+    step=0
+    for approval in ${UI_AGENT_FOLLOWUP_APPROVALS:-}; do
+        step=$((step + 1))
+        key "$approval"
+        sleep "${UI_AGENT_AFTER_APPROVE:-5}"
+        shot "agent-5-followup-approved-$step"
+    done
 fi

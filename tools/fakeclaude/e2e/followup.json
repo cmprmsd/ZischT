@@ -1,0 +1,18 @@
+{"turns": [
+  {"rounds": [
+    [{"text": "Reading the word."},
+     {"tool": "run_shell_command", "id": "toolu_f1", "input": {"command": "echo zischt-word-otter", "is_read_only": true, "is_risky": false}},
+     {"stop": "tool_use"},
+     {"call_tool": "run_shell_command", "id": "toolu_f1", "input": {"command": "echo zischt-word-otter", "is_read_only": true, "is_risky": false}},
+     {"await_results": true}],
+    [{"text": "Noted."}, {"stop": "end_turn"}, {"result": "Noted."}]
+  ]},
+  {"rounds": [
+    [{"text": "Reading it again."},
+     {"tool": "run_shell_command", "id": "toolu_f2", "input": {"command": "echo zischt-word-otter", "is_read_only": true, "is_risky": false}},
+     {"stop": "tool_use"},
+     {"call_tool": "run_shell_command", "id": "toolu_f2", "meta": false, "input": {"command": "echo zischt-word-otter", "is_read_only": true, "is_risky": false}},
+     {"await_results": true}],
+    [{"text": "The word was zischt-word-otter, and it still is."}, {"stop": "end_turn"}, {"result": "The word was zischt-word-otter, and it still is."}]
+  ]}
+]}
