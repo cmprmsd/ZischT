@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use warp_multi_agent_api::message::update_todos::Operation;
 use warp_multi_agent_api::{CreateTodoList, MarkTodosCompleted, TodoItem, UpdatePendingTodos};
 
-use super::{object, read_arguments};
+use super::{object, read_arguments, CallError, RepairKind};
 use crate::agent::attachments::{cut, line};
 use crate::provider::ToolSpec;
 
@@ -111,39 +111,39 @@ struct ItemArgument {
 }
 
 /// The model's arguments -> the list it wants. Err text is for the model.
-pub fn parse(arguments: &str) -> Result<Vec<Todo>, String> {
+pub fn parse(arguments: &str) -> Result<Vec<Todo>, CallError> {
     let arguments: Value = serde_json::from_str(arguments)
-        .map_err(|err| format!("Arguments were not valid JSON: {err}"))?;
+        .map_err(CallError::bad_json)?;
     let arguments: Arguments = read_arguments(UPDATE_TODOS, arguments)?;
     if arguments.todos.len() > MAX_TODOS {
-        return Err(format!(
+        return Err(CallError::too_large(format!(
             "todos has {} items; at most {MAX_TODOS} are accepted. Group small steps together.",
             arguments.todos.len()
-        ));
+        )));
     }
     let mut ids = HashSet::new();
     let mut todos = Vec::with_capacity(arguments.todos.len());
     for item in arguments.todos {
         let title = item.title.trim().to_owned();
         if title.is_empty() {
-            return Err("A todo has an empty title.".to_owned());
+            return Err(CallError::new(RepairKind::MissingField, "A todo has an empty title."));
         }
         if title.contains(['\n', '\r']) {
-            return Err("A todo title must be one line: put details into description.".to_owned());
+            return Err("A todo title must be one line: put details into description.".to_owned().into());
         }
         let count = title.chars().count();
         if count > TODO_TITLE_CHARS {
-            return Err(format!(
+            return Err(CallError::too_large(format!(
                 "A todo title is {count} characters; at most {TODO_TITLE_CHARS} are accepted."
-            ));
+            )));
         }
         let description = item.description.unwrap_or_default().trim().to_owned();
         let count = description.chars().count();
         if count > TODO_DESCRIPTION_CHARS {
-            return Err(format!(
+            return Err(CallError::too_large(format!(
                 "A todo description is {count} characters; at most {TODO_DESCRIPTION_CHARS} \
                  are accepted."
-            ));
+            )));
         }
         let status = match item.status.as_deref().map(str::trim) {
             None | Some("pending") => Status::Pending,
@@ -153,7 +153,7 @@ pub fn parse(arguments: &str) -> Result<Vec<Todo>, String> {
                 return Err(format!(
                     "status {:?} is not known: use pending, in_progress or completed.",
                     line(other)
-                ))
+                ).into())
             }
         };
         let id = match item.id.map(|id| id.trim().to_owned()) {
@@ -161,13 +161,13 @@ pub fn parse(arguments: &str) -> Result<Vec<Todo>, String> {
             Some(id) if id.is_empty() => None,
             Some(id) => {
                 if id.chars().count() > TODO_ID_CHARS || id.chars().any(char::is_control) {
-                    return Err(format!(
+                    return Err(CallError::too_large(format!(
                         "A todo id must be one line of at most {TODO_ID_CHARS} characters; \
                          use the ids the update_todos result gave, or omit id for a new item."
-                    ));
+                    )));
                 }
                 if !ids.insert(id.clone()) {
-                    return Err(format!("The id {id:?} is given to two todos."));
+                    return Err(format!("The id {id:?} is given to two todos.").into());
                 }
                 Some(id)
             }

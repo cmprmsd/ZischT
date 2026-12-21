@@ -1436,6 +1436,9 @@ fn a_record_followed_by_the_users_text_gets_a_lead_in() {
     lead_into_new_messages(&mut two);
     assert!(!two[0].content.contains(NEW_MESSAGE));
     assert!(two[1].content.ends_with(NEW_MESSAGE));
+    // Applied again (after the budget), the line is not added twice.
+    lead_into_new_messages(&mut two);
+    assert_eq!(two[1].content.matches(NEW_MESSAGE).count(), 1, "{}", two[1].content);
 }
 
 #[test]

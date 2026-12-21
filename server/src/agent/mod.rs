@@ -36,6 +36,7 @@ use crate::sse::sse_frame;
 use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
 use tools::todos::{self, TodoLists};
+use tools::{CallError, RepairKind};
 use usage::{CallUsage, ConversationUsage, Tally};
 
 /// Events buffered between the turn task and the response body.
@@ -687,6 +688,7 @@ async fn respond(
             u32::try_from(mcp.spec_chars().div_ceil(budget::CHARS_PER_TOKEN)).unwrap_or(u32::MAX),
         );
     let mut messages = chat_messages(rules.section.as_deref());
+    history::lead_into_new_messages(&mut messages);
     let mut dropped = budget::dropped(&messages, window);
     // The rules are within their allowance, but the rest of the request may
     // still leave no room for them: then once more without them, a note in
@@ -698,6 +700,7 @@ async fn respond(
             rules.kept
         );
         messages = chat_messages(Some(rules::LEFT_OUT_FOR_WINDOW));
+        history::lead_into_new_messages(&mut messages);
         dropped = budget::dropped(&messages, window);
     }
     let Ok(dropped) = dropped else {
@@ -728,6 +731,7 @@ async fn respond(
         .await?;
         if let Some(compacted) = compacted {
             messages = compacted;
+            history::lead_into_new_messages(&mut messages);
         }
     }
     // Shortens what is still too long (tool outputs, then whole turns:
@@ -804,6 +808,11 @@ async fn respond(
             Ok(steps) => steps,
             Err(error) => {
                 if repairs == MAX_REPAIR_ROUNDS {
+                    for call in &round.calls {
+                        if let Err(error) = read_call(call, turn, &mcp) {
+                            log_unusable("tool_call_unusable", call, &error, &output.request_id);
+                        }
+                    }
                     return Ok(Err(Failure::new(
                         FinishError::Internal(format!(
                             "The model kept producing invalid tool calls: {error}"
@@ -1033,12 +1042,12 @@ enum Step {
 
 /// A model call -> what to do with it. Err text is for the model.
 /// `update_todos` exists only when the terminal shows todos; otherwise it is
-/// an unknown function like any other.
+/// an unknown function like any other (logged as `not_offered`).
 fn read_call(
     call: &ToolCallRequest,
     turn: &Turn,
     mcp: &mcp::McpCatalogue,
-) -> Result<Step, String> {
+) -> Result<Step, CallError> {
     if turn.todos_ui && call.name == todos::UPDATE_TODOS {
         return Ok(Step::Todos {
             id: call.id.clone(),
@@ -1046,7 +1055,10 @@ fn read_call(
         });
     }
     if !turn.offers_tools {
-        return Err(format!("There is no tool named {:?} here.", call.name));
+        return Err(CallError::new(
+            RepairKind::NotOffered,
+            format!("There is no tool named {:?} here.", call.name),
+        ));
     }
     match turn.cli.as_ref().filter(|cli| !cli.command_id.is_empty()) {
         Some(cli) => tools::parse_call(
@@ -1057,6 +1069,17 @@ fn read_call(
         None => tools::parse_call(call, &turn.supported_tools, mcp),
     }
     .map(Step::Client)
+    // The model is told it does not exist; the log says it was not offered.
+    .map_err(|error| {
+        if call.name == todos::UPDATE_TODOS {
+            CallError {
+                kind: RepairKind::NotOffered,
+                ..error
+            }
+        } else {
+            error
+        }
+    })
 }
 
 /// The system message's note for a turn in a CLI sub-task: the user typed
@@ -1148,9 +1171,7 @@ async fn provider_round(
 
 /// Appends a failed round to the chat: the assistant message with its calls,
 /// and for each call a tool message, the error for an unusable one.
-/// Each unusable call is logged as `tool_call_repaired kind=<kind>
-/// tool=<function>` (`tools::repair_reason`): kinds only, never the
-/// arguments, an MCP tool's name or the model's text.
+/// Each unusable call is logged as `tool_call_repaired` (`log_unusable`).
 fn ask_for_repair(
     chat: &mut ChatRequest,
     round: Round,
@@ -1170,18 +1191,8 @@ fn ask_for_repair(
             role: Role::Tool,
             content: match read_call(call, turn, mcp) {
                 Err(error) => {
-                    let (kind, tool) = tools::repair_reason(
-                        call,
-                        turn.offers_tools,
-                        &turn.supported_tools,
-                        turn.todos_ui,
-                        mcp,
-                        &error,
-                    );
-                    tracing::info!(
-                        "tool_call_repaired request={request_id} kind={kind} tool={tool}"
-                    );
-                    error
+                    log_unusable("tool_call_repaired", call, &error, request_id);
+                    error.message
                 }
                 Ok(_) => "Not run, because another tool call in the same response was \
                           invalid. Call it again if it is still needed."
@@ -1200,6 +1211,16 @@ fn ask_for_repair(
         images: Vec::new(),
     });
     chat.messages.extend(answers);
+}
+
+/// Logs an unusable model call as `<event> request=<id> kind=<kind>
+/// tool=<function>`: kinds only, never the arguments, an MCP tool's name or
+/// the model's text. `tool_call_repaired` when the model is asked again,
+/// `tool_call_unusable` when the last repair round ends the turn.
+fn log_unusable(event: &str, call: &ToolCallRequest, error: &CallError, request_id: &str) {
+    let kind = error.kind.as_str();
+    let tool = tools::repair_tool(call);
+    tracing::info!("{event} request={request_id} kind={kind} tool={tool}");
 }
 
 /// How a provider failure ends the turn, after telling the user what the

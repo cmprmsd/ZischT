@@ -281,15 +281,50 @@ fn every_setting_of_the_example_is_one_the_loader_takes() {
     assert_eq!(plain.providers[0].idle_timeout, Duration::from_secs(120));
 }
 
+/// The settings a section of the config takes, as serde names them when it
+/// refuses an unknown one (every config struct denies unknown fields), so
+/// a setting added to a struct is found here without a list to update.
+fn settings_of(document: &str) -> Vec<String> {
+    let error = match toml::from_str::<RawConfig>(document) {
+        Ok(_) => panic!("an unknown setting was accepted:\n{document}"),
+        Err(error) => error.to_string(),
+    };
+    // "unknown field `x`, expected `a`", "… expected `a` or `b`" or
+    // "… expected one of `a`, `b`, `c`".
+    let expected = error
+        .split("`, expected ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no field list in: {error}"));
+    let expected = expected.lines().next().unwrap_or("");
+    expected
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn the_example_names_every_setting() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
     let text = std::fs::read_to_string(path).unwrap();
-    for name in [
-        "listen", "token", "default_model", "prompts_dir", "database", "auto_compact", "enabled",
-        "automatic", "pr_text", "model", "name", "kind", "base_url", "api_key", "api_key_env",
-        "idle_timeout_secs", "id", "display_name", "context_window", "vision", "max_tokens_field",
-    ] {
+    const UNKNOWN: &str = "not_a_setting_of_warp_local = 1";
+    let sections = [
+        format!("{UNKNOWN}\n{MINIMAL}"),
+        format!("{MINIMAL}\n[drive]\n{UNKNOWN}\n"),
+        format!("{MINIMAL}\n[agent]\n{UNKNOWN}\n"),
+        format!("{MINIMAL}\n[helpers]\n{UNKNOWN}\n"),
+        format!("default_model = \"a/b\"\n[[providers]]\nname = \"a\"\n{UNKNOWN}\n"),
+        format!("{MINIMAL}{UNKNOWN}\n"),
+    ];
+    let tables = ["drive", "agent", "helpers", "providers", "models"];
+    let mut names: Vec<String> = sections.iter().flat_map(|document| settings_of(document)).collect();
+    names.retain(|name| !tables.contains(&name.as_str()));
+    names.sort();
+    names.dedup();
+    // Fewer would mean the field lists were not read.
+    assert!(names.len() >= 21, "{names:?}");
+    for name in &names {
         assert!(text.contains(&format!("{name} = ")), "{name} is not in the example");
     }
 }

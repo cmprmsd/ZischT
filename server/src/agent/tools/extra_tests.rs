@@ -25,6 +25,7 @@ fn send(arguments: &str) -> Result<ToolCall, String> {
         &[ToolType::WriteToLongRunningShellCommand],
         &McpCatalogue::default(),
     )
+    .map_err(|error| error.message)
 }
 
 fn write(arguments: &str) -> WriteToLongRunningShellCommand {
@@ -387,7 +388,7 @@ fn send_input_is_not_offered_without_its_tool_type() {
     )
     .unwrap_err();
     assert!(
-        refused.contains("not available in this session"),
+        refused.message.contains("not available in this session"),
         "{refused}"
     );
 
@@ -427,6 +428,7 @@ fn plan(name: &str, arguments: Value) -> Result<ToolCall, String> {
         ],
         &McpCatalogue::default(),
     )
+    .map_err(|error| error.message)
 }
 
 #[test]
@@ -545,6 +547,7 @@ fn ask(arguments: Value) -> Result<ToolCall, String> {
         &[ToolType::AskUserQuestion],
         &McpCatalogue::default(),
     )
+    .map_err(|error| error.message)
 }
 
 fn questions_of(parsed: &ToolCall) -> &[warp_multi_agent_api::ask_user_question::Question] {

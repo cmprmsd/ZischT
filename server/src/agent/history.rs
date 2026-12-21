@@ -541,12 +541,15 @@ fn is_record(message: &ChatMessage) -> bool {
 
 /// Ends every record directly followed by the user's text (a user message
 /// that is neither a record nor the server's "continue") with the line
-/// [`NEW_MESSAGE`]. Applied to the chat as it is sent, after the budget.
+/// [`NEW_MESSAGE`]. Applied before the budget is measured, so the line is
+/// counted, and again to the chat as it is sent (a summary may have become
+/// a record since); a record that has the line keeps one.
 pub fn lead_into_new_messages(messages: &mut [ChatMessage]) {
     for index in 1..messages.len() {
         let next = &messages[index];
         let user_text = next.role == Role::User && !is_record(next) && next.content != CONTINUE;
-        if user_text && is_record(&messages[index - 1]) {
+        let previous = &messages[index - 1];
+        if user_text && is_record(previous) && !previous.content.ends_with(NEW_MESSAGE) {
             messages[index - 1].content.push_str(&format!("\n\n{NEW_MESSAGE}"));
         }
     }

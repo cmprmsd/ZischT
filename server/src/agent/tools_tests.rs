@@ -43,7 +43,9 @@ fn parse(name: &str, arguments: &str) -> Tool {
 }
 
 fn parse_err(name: &str, arguments: &str) -> String {
-    parse_call(&call(name, arguments), &[], &McpCatalogue::default()).unwrap_err()
+    parse_call(&call(name, arguments), &[], &McpCatalogue::default())
+        .unwrap_err()
+        .message
 }
 
 fn names(specs: &[ToolSpec]) -> Vec<&str> {
@@ -342,7 +344,8 @@ fn bad_calls_are_explained() {
         &[ToolType::RunShellCommand, ToolType::Grep],
         &McpCatalogue::default(),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .message;
     assert!(
         unavailable.contains("not available in this session"),
         "{unavailable}"
@@ -767,15 +770,17 @@ fn every_catalogue_entry_has_its_own_schema_and_parser() {
 #[test]
 fn repair_reasons_name_kinds_and_server_functions_only() {
     let mcp = McpCatalogue::default();
+    // The kind comes with the error (`CallError`); `update_todos` outside a
+    // todo-showing terminal is refused before parsing (`agent::read_call`,
+    // covered by the turn tests).
     let reason = |name: &str, arguments: &str, supported: &[ToolType], todos_ui: bool| {
         let call = call(name, arguments);
-        let supported = supported.to_vec();
         let error = if name == todos::UPDATE_TODOS && todos_ui {
             todos::parse(arguments).unwrap_err()
         } else {
-            parse_call(&call, &supported, &mcp).unwrap_err()
+            parse_call(&call, supported, &mcp).unwrap_err()
         };
-        repair_reason(&call, true, &supported, todos_ui, &mcp, &error)
+        (error.kind.as_str(), repair_tool(&call))
     };
     let all: &[ToolType] = &[];
     assert_eq!(reason("grep", "{not json", all, true), ("bad_json", "grep"));
@@ -788,7 +793,19 @@ fn repair_reasons_name_kinds_and_server_functions_only() {
         reason("grep", r#"{"queries": ["x"]}"#, &[ToolType::ReadFiles], true),
         ("not_offered", "grep")
     );
-    assert_eq!(reason("update_todos", "{}", all, false), ("not_offered", "update_todos"));
+    assert_eq!(reason("update_todos", "{}", all, true), ("missing_field", "update_todos"));
+    assert_eq!(
+        reason("update_todos", r#"{"todos": [{"title": " "}]}"#, all, true),
+        ("missing_field", "update_todos")
+    );
+    assert_eq!(
+        reason("ask_user", r#"{"questions": [{"question": "q", "options": ["a", ""]}]}"#, &[ToolType::AskUserQuestion], true),
+        ("missing_field", "ask_user")
+    );
+    assert_eq!(
+        reason("create_plan", &format!(r#"{{"title": "{}", "content": "c"}}"#, "t".repeat(500)), all, true),
+        ("too_large", "create_plan")
+    );
     let many: Vec<String> = (0..60).map(|i| format!(r#"{{"title": "t{i}", "status": "pending"}}"#)).collect();
     assert_eq!(
         reason("update_todos", &format!(r#"{{"todos": [{}]}}"#, many.join(",")), all, true),
@@ -804,4 +821,27 @@ fn repair_reasons_name_kinds_and_server_functions_only() {
         ),
         ("too_large", "send_input_to_command")
     );
+}
+
+#[test]
+fn every_protocol_tool_type_is_offered_or_listed_as_not_offered() {
+    // The proto's values run from 0 to 35 with gaps; a newer proto adds
+    // values above them, so a margin is checked too.
+    let mut seen = 0;
+    for value in 0..256 {
+        let Ok(tool_type) = ToolType::try_from(value) else {
+            continue;
+        };
+        seen += 1;
+        let offered = all_tools().any(|(_, offered)| offered == tool_type)
+            || MCP_TOOL_TYPES.contains(&tool_type);
+        let listed = NOT_OFFERED.iter().filter(|(listed, _)| *listed == tool_type).count();
+        assert!(
+            offered ^ (listed == 1),
+            "{} is {} and listed as not offered {listed} times",
+            tool_type.as_str_name(),
+            if offered { "offered" } else { "not offered" },
+        );
+    }
+    assert_eq!(seen, CATALOGUE.len() + extra::EXTRAS.len() + MCP_TOOL_TYPES.len() + NOT_OFFERED.len());
 }

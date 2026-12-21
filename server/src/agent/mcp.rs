@@ -27,6 +27,7 @@ use warp_multi_agent_api::{
 
 pub use super::attachments::TRUNCATED;
 use super::attachments::{cut, fenced, line};
+use super::tools::{CallError, RepairKind};
 use crate::provider::ToolSpec;
 
 /// The function that reads an MCP resource. It has no `mcp__` prefix, and
@@ -482,7 +483,7 @@ impl McpCatalogue {
 
     /// The model's call of an MCP function -> the protocol tool. Err is
     /// written for the model.
-    pub fn parse(&self, name: &str, arguments: &str) -> Result<Tool, String> {
+    pub fn parse(&self, name: &str, arguments: &str) -> Result<Tool, CallError> {
         if name == READ_RESOURCE {
             return self.parse_read(arguments);
         }
@@ -497,7 +498,7 @@ impl McpCatalogue {
         }))
     }
 
-    fn parse_read(&self, arguments: &str) -> Result<Tool, String> {
+    fn parse_read(&self, arguments: &str) -> Result<Tool, CallError> {
         if !self.read_offered() {
             return Err(no_such_tool(READ_RESOURCE));
         }
@@ -510,7 +511,7 @@ impl McpCatalogue {
         if uri.is_empty() {
             return Err(format!(
                 "Invalid arguments for {READ_RESOURCE}: give the uri of a listed resource."
-            ));
+            ).into());
         }
         let server_name = arguments.get("server").and_then(Value::as_str);
         let matching: Vec<&Resource> = self.resources.iter().filter(|r| r.uri == uri).collect();
@@ -725,25 +726,28 @@ fn identity(server: &Server) -> McpServerIdentity {
     identity
 }
 
-fn no_such_tool(name: &str) -> String {
-    format!("There is no tool named {name:?} in this session.")
+fn no_such_tool(name: &str) -> CallError {
+    CallError::new(
+        RepairKind::UnknownFunction,
+        format!("There is no tool named {name:?} in this session."),
+    )
 }
 
 /// The arguments of an MCP call: a JSON object. No arguments, empty text or
 /// `null` mean none; any other JSON value is an error for the model.
-fn object_arguments(name: &str, arguments: &str) -> Result<Map<String, Value>, String> {
+fn object_arguments(name: &str, arguments: &str) -> Result<Map<String, Value>, CallError> {
     if arguments.trim().is_empty() {
         return Ok(Map::new());
     }
     let value: Value = serde_json::from_str(arguments)
-        .map_err(|err| format!("Arguments were not valid JSON: {err}"))?;
+        .map_err(CallError::bad_json)?;
     match value {
         Value::Object(map) => Ok(map),
         Value::Null => Ok(Map::new()),
         _ => Err(format!(
             "Invalid arguments for {name}: give a JSON object of named arguments, such as {{}} \
              for none."
-        )),
+        ).into()),
     }
 }
 

@@ -46,7 +46,7 @@ use warp_multi_agent_api::message::tool_call::{Tool, WriteToLongRunningShellComm
 use warp_multi_agent_api::ToolType;
 
 use super::render::COMMAND_OUTPUT_CHARS;
-use super::{object, read_arguments, require};
+use super::{object, read_arguments, require, require_given, CallError};
 use crate::agent::attachments::{cut, fenced, line};
 
 /// One tool of this module.
@@ -57,7 +57,7 @@ pub(super) struct ExtraTool {
     /// Description and JSON schema of the parameters.
     pub spec: fn() -> (&'static str, Value),
     /// The model's arguments -> the protocol tool. Err text is for the model.
-    pub parse: fn(Value) -> Result<Tool, String>,
+    pub parse: fn(Value) -> Result<Tool, CallError>,
 }
 
 pub(super) const SEND_INPUT: &str = "send_input_to_command";
@@ -230,16 +230,16 @@ struct SendInputArguments {
     mode: Option<String>,
 }
 
-fn send_input_call(arguments: Value) -> Result<Tool, String> {
+fn send_input_call(arguments: Value) -> Result<Tool, CallError> {
     let arguments: SendInputArguments = read_arguments(SEND_INPUT, arguments)?;
-    require(
+    require_given(
         !arguments.command_id.trim().is_empty(),
         "command_id is empty: give the command_id of the still-running command.",
     )?;
     let (input, mode) = match arguments.mode.as_deref().unwrap_or("line") {
         "line" => (line_input(&arguments.input)?, mode::Mode::Raw(())),
         "block" => {
-            require(
+            require_given(
                 !arguments.input.is_empty(),
                 "input is empty: give the text to paste.",
             )?;
@@ -260,15 +260,15 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
         other => {
             return Err(format!(
                 "mode {other:?} is not known: use line, raw or block."
-            ))
+            ).into())
         }
     };
     if input.len() > MAX_INPUT_BYTES {
-        return Err(format!(
+        return Err(CallError::too_large(format!(
             "input is {} bytes; at most {MAX_INPUT_BYTES} bytes are sent in one call. Send it \
              in parts.",
             input.len()
-        ));
+        )));
     }
     Ok(Tool::WriteToLongRunningShellCommand(
         WriteToLongRunningShellCommand {
@@ -283,7 +283,7 @@ fn send_input_call(arguments: Value) -> Result<Tool, String> {
 /// The text and a carriage return (Enter), sent raw. One line break the
 /// model put at the end is dropped rather than sent as a second Enter; one
 /// left inside is repaired, since it would press Enter in the middle.
-fn line_input(input: &str) -> Result<Vec<u8>, String> {
+fn line_input(input: &str) -> Result<Vec<u8>, CallError> {
     let input = input
         .strip_suffix("\r\n")
         .or_else(|| input.strip_suffix('\n'))
@@ -306,7 +306,7 @@ fn key_name(input: &str) -> &str {
     input.trim_matches(|c: char| c.is_ascii_whitespace())
 }
 
-fn decode_raw(input: &str) -> Result<Vec<u8>, String> {
+fn decode_raw(input: &str) -> Result<Vec<u8>, CallError> {
     let name = key_name(input);
     if let Some((_, bytes)) = KEYS.iter().find(|(key, _)| name.eq_ignore_ascii_case(key)) {
         return Ok(bytes.to_vec());
@@ -319,9 +319,9 @@ fn decode_raw(input: &str) -> Result<Vec<u8>, String> {
              the word {name:?} itself, use line mode, or in raw mode escape its first letter: \
              \\x{first:02x}{}.",
             &name[1..]
-        ));
+        ).into());
     }
-    require(!input.is_empty(), "input is empty: give the bytes to send.")?;
+    require_given(!input.is_empty(), "input is empty: give the bytes to send.")?;
     let bytes = input.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -346,7 +346,7 @@ fn decode_raw(input: &str) -> Result<Vec<u8>, String> {
                 decoded.push(byte);
                 index += 4;
             }
-            _ => return Err(format!("Invalid escape in input. {RAW_SYNTAX}")),
+            _ => return Err(format!("Invalid escape in input. {RAW_SYNTAX}").into()),
         }
     }
     Ok(decoded)
@@ -560,18 +560,20 @@ struct ReadPlanArguments {
     document_id: String,
 }
 
-fn within(text: &str, limit: usize, name: &str) -> Result<(), String> {
+fn within(text: &str, limit: usize, name: &str) -> Result<(), CallError> {
     let count = text.chars().count();
-    require(
-        count <= limit,
-        &format!("{name} is {count} characters; at most {limit} are accepted. Shorten it."),
-    )
+    if count <= limit {
+        return Ok(());
+    }
+    Err(CallError::too_large(format!(
+        "{name} is {count} characters; at most {limit} are accepted. Shorten it."
+    )))
 }
 
-fn create_plan_call(arguments: Value) -> Result<Tool, String> {
+fn create_plan_call(arguments: Value) -> Result<Tool, CallError> {
     let arguments: CreatePlanArguments = read_arguments(CREATE_PLAN, arguments)?;
     let title = arguments.title.trim();
-    require(
+    require_given(
         !title.is_empty(),
         "title is empty: give the plan a short title on one line.",
     )?;
@@ -580,7 +582,7 @@ fn create_plan_call(arguments: Value) -> Result<Tool, String> {
         "title must be one line: put the details into content.",
     )?;
     within(title, PLAN_TITLE_CHARS, "title")?;
-    require(
+    require_given(
         !arguments.content.trim().is_empty(),
         "content is empty: write the plan in content.",
     )?;
@@ -595,7 +597,7 @@ fn create_plan_call(arguments: Value) -> Result<Tool, String> {
 
 /// The id as the terminal reads it, or the repair message: the terminal
 /// drops an id that is not a UUID without a word (tools §3.1).
-fn document_id(id: &str) -> Result<String, String> {
+fn document_id(id: &str) -> Result<String, CallError> {
     let id = id.trim();
     uuid::Uuid::try_parse(id)
         .map(|_| id.to_owned())
@@ -605,13 +607,14 @@ fn document_id(id: &str) -> Result<String, String> {
              0b9c3f9e-6a43-4c1e-9d55-2f1f3c8b7a10) that the create_plan result gave.",
                 line(id)
             )
+            .into()
         })
 }
 
-fn edit_plan_call(arguments: Value) -> Result<Tool, String> {
+fn edit_plan_call(arguments: Value) -> Result<Tool, CallError> {
     let arguments: EditPlanArguments = read_arguments(EDIT_PLAN, arguments)?;
     let document_id = document_id(&arguments.document_id)?;
-    require(
+    require_given(
         !arguments.search.trim().is_empty(),
         "search is empty: copy the text to replace from the plan (read_plan shows it).",
     )?;
@@ -626,7 +629,7 @@ fn edit_plan_call(arguments: Value) -> Result<Tool, String> {
     }))
 }
 
-fn read_plan_call(arguments: Value) -> Result<Tool, String> {
+fn read_plan_call(arguments: Value) -> Result<Tool, CallError> {
     let arguments: ReadPlanArguments = read_arguments(READ_PLAN, arguments)?;
     Ok(Tool::ReadDocuments(ReadDocuments {
         documents: vec![read_documents::Document {
@@ -821,7 +824,7 @@ struct QuestionArgument {
 /// object has a description and both fit the label limit (the card shows
 /// labels only; other fields are dropped). Hidden format characters are
 /// taken out (`clean`).
-fn option_label(option: &Value) -> Result<String, String> {
+fn option_label(option: &Value) -> Result<String, CallError> {
     match option {
         Value::String(label) => Ok(clean(label)),
         Value::Object(fields) => match fields.get("label") {
@@ -844,9 +847,9 @@ fn option_label(option: &Value) -> Result<String, String> {
                     },
                 )
             }
-            _ => Err(OPTION_SHAPE.to_owned()),
+            _ => Err(OPTION_SHAPE.to_owned().into()),
         },
-        _ => Err(OPTION_SHAPE.to_owned()),
+        _ => Err(OPTION_SHAPE.to_owned().into()),
     }
 }
 
@@ -867,7 +870,7 @@ fn question_id(index: usize) -> String {
     format!("q{}", index + 1)
 }
 
-fn ask_user_call(arguments: Value) -> Result<Tool, String> {
+fn ask_user_call(arguments: Value) -> Result<Tool, CallError> {
     let arguments: AskUserArguments = read_arguments(ASK_USER, arguments)?;
     let count = arguments.questions.len();
     require(
@@ -877,7 +880,10 @@ fn ask_user_call(arguments: Value) -> Result<Tool, String> {
     let mut questions = Vec::with_capacity(count);
     for (index, argument) in arguments.questions.into_iter().enumerate() {
         questions.push(
-            question(index, argument).map_err(|err| format!("Question {}: {err}", index + 1))?,
+            question(index, argument).map_err(|err| CallError {
+                message: format!("Question {}: {}", index + 1, err.message),
+                ..err
+            })?,
         );
     }
     Ok(Tool::AskUserQuestion(AskUserQuestion { questions }))
@@ -886,10 +892,10 @@ fn ask_user_call(arguments: Value) -> Result<Tool, String> {
 fn question(
     index: usize,
     argument: QuestionArgument,
-) -> Result<ask_user_question::Question, String> {
+) -> Result<ask_user_question::Question, CallError> {
     let text = clean(&argument.question);
     let text = text.trim();
-    require(!text.is_empty(), "question is empty: write the question.")?;
+    require_given(!text.is_empty(), "question is empty: write the question.")?;
     within(text, QUESTION_CHARS, "question")?;
     let count = argument.options.len();
     require(
@@ -903,7 +909,7 @@ fn question(
     let mut labels: Vec<&str> = Vec::with_capacity(count);
     for label in &owned {
         let label = label.as_str();
-        require(!label.is_empty(), "an option label is empty.")?;
+        require_given(!label.is_empty(), "an option label is empty.")?;
         require(
             !label.contains(['\n', '\r']),
             "an option label must be one line.",

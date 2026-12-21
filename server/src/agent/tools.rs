@@ -64,6 +64,103 @@ fn all_tools() -> impl Iterator<Item = (&'static str, ToolType)> {
         .chain(extra::EXTRAS.iter().map(|tool| (tool.name, tool.tool_type)))
 }
 
+/// Why a model call could not be used, as logged (`tool_call_repaired`,
+/// `tool_call_unusable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairKind {
+    UnknownFunction,
+    NotOffered,
+    BadJson,
+    MissingField,
+    TooLarge,
+    BadValue,
+}
+
+impl RepairKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepairKind::UnknownFunction => "unknown_function",
+            RepairKind::NotOffered => "not_offered",
+            RepairKind::BadJson => "bad_json",
+            RepairKind::MissingField => "missing_field",
+            RepairKind::TooLarge => "too_large",
+            RepairKind::BadValue => "bad_value",
+        }
+    }
+}
+
+/// A model call that cannot be used: the message is written for the model,
+/// the kind is what the log says of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallError {
+    pub kind: RepairKind,
+    pub message: String,
+}
+
+impl CallError {
+    pub fn new(kind: RepairKind, message: impl Into<String>) -> CallError {
+        CallError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    pub fn bad_json(error: serde_json::Error) -> CallError {
+        CallError::new(RepairKind::BadJson, format!("Arguments were not valid JSON: {error}"))
+    }
+
+    pub fn too_large(message: impl Into<String>) -> CallError {
+        CallError::new(RepairKind::TooLarge, message)
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Any other refusal is a bad value.
+impl From<String> for CallError {
+    fn from(message: String) -> CallError {
+        CallError::new(RepairKind::BadValue, message)
+    }
+}
+
+/// The tool types of the MCP catalogue's functions (`mcp.rs`), offered for
+/// the servers the terminal lists.
+pub const MCP_TOOL_TYPES: [ToolType; 2] = [ToolType::CallMcpTool, ToolType::ReadMcpResource];
+
+/// Every other tool type of the protocol, never offered to the model, with
+/// the reason (docs/server.md, "Tools that stay unavailable", mirrors it).
+/// A test checks that each protocol tool type is offered or listed here.
+pub const NOT_OFFERED: [(ToolType, &str); 21] = [
+    (ToolType::SearchCodebase, "needs Warp's codebase indexing service"),
+    (ToolType::SuggestPlan, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::SuggestCreatePlan, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::FileGlob, "replaced by FileGlobV2 (find_files)"),
+    (ToolType::SuggestNewConversation, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::SuggestPrompt, "a suggestion card Warp's own agent makes; not built"),
+    (ToolType::OpenCodeReview, "opening the code review panel; not built"),
+    (ToolType::InitProject, "Warp's project setup flow; not built"),
+    (ToolType::Subagent, "sub-agents are not built; the server opens CLI sub-tasks itself"),
+    (ToolType::UseComputer, "controls the desktop; left out"),
+    (ToolType::InsertReviewComments, "code review comments; not built"),
+    (ToolType::ReadSkill, "skills are not built"),
+    (ToolType::RequestComputerUse, "controls the desktop; left out"),
+    (ToolType::FetchConversation, "reads conversations from Warp's cloud"),
+    (ToolType::SendMessageToAgent, "agent-to-agent messages; orchestration is not built"),
+    (
+        ToolType::TransferShellCommandControlToUser,
+        "handing a running command to the user; the user takes over from the card instead",
+    ),
+    (ToolType::UploadFileArtifact, "uploads to Warp's cloud storage"),
+    (ToolType::RunAgents, "orchestration is not built"),
+    (ToolType::WaitForEvents, "orchestration is not built"),
+    (ToolType::StartRecording, "recording needs Warp's cloud"),
+    (ToolType::StopRecording, "recording needs Warp's cloud"),
+];
+
 pub fn offered_names(supported: &[ToolType]) -> Vec<&'static str> {
     all_tools()
         .filter(|(_, tool)| is_offered(*tool, supported))
@@ -372,16 +469,16 @@ pub fn parse_call(
     call: &ToolCallRequest,
     supported: &[ToolType],
     mcp: &McpCatalogue,
-) -> Result<ToolCall, String> {
+) -> Result<ToolCall, CallError> {
     let mut offered = offered_names(supported);
     let mcp_names = mcp.names();
     offered.extend(mcp_names.iter().copied());
     let available = offered.join(", ");
     let tool = if McpCatalogue::owns(&call.name) {
         if !mcp_names.contains(&call.name.as_str()) {
-            return Err(format!(
-                "There is no tool named {:?}. Available tools: {available}.",
-                call.name
+            return Err(CallError::new(
+                RepairKind::UnknownFunction,
+                format!("There is no tool named {:?}. Available tools: {available}.", call.name),
             ));
         }
         mcp.parse(&call.name, &call.arguments)?
@@ -399,54 +496,19 @@ pub fn parse_call(
     })
 }
 
-/// Why a model's call was unusable, for a log line: the kind of problem
-/// (`bad_json`, `unknown_function`, `not_offered`, `missing_field`,
-/// `too_large` or `bad_value`) and the server's own name for the function:
-/// one of its functions, `mcp` for an MCP tool or resource, `unknown` for
-/// a name it does not have. Never the arguments, an MCP tool's or server's
-/// name, or the model's text. `offers_tools` and `todos_ui` are the turn's;
-/// `error` is the repair message the call got (the server's own wording,
-/// read for its fixed phrases only).
-pub fn repair_reason(
-    call: &ToolCallRequest,
-    offers_tools: bool,
-    supported: &[ToolType],
-    todos_ui: bool,
-    mcp: &McpCatalogue,
-    error: &str,
-) -> (&'static str, &'static str) {
-    let is_mcp = McpCatalogue::owns(&call.name);
-    let builtin = all_tools().find(|(name, _)| *name == call.name);
-    let tool = if is_mcp {
+/// The function a model call names, as logged: `mcp` for any MCP function
+/// (its name holds a server's and a tool's name), `unknown` for a name the
+/// server never offers.
+pub fn repair_tool(call: &ToolCallRequest) -> &'static str {
+    if McpCatalogue::owns(&call.name) {
         "mcp"
     } else if call.name == todos::UPDATE_TODOS {
         todos::UPDATE_TODOS
     } else {
-        builtin.map_or("unknown", |(name, _)| name)
-    };
-    let kind = if tool == "unknown" {
-        "unknown_function"
-    } else if call.name == todos::UPDATE_TODOS && !todos_ui {
-        "not_offered"
-    } else if !offers_tools && call.name != todos::UPDATE_TODOS {
-        "not_offered"
-    } else if is_mcp && !mcp.names().contains(&call.name.as_str()) {
-        "unknown_function"
-    } else if builtin.is_some_and(|(_, tool_type)| !is_offered(tool_type, supported)) {
-        "not_offered"
-    } else if !(is_mcp && call.arguments.trim().is_empty())
-        && serde_json::from_str::<Value>(&call.arguments).is_err()
-    {
-        "bad_json"
-    } else if error.contains("missing field") || error.contains(" is empty") || error.contains("an empty ")
-    {
-        "missing_field"
-    } else if error.contains("at most") {
-        "too_large"
-    } else {
-        "bad_value"
-    };
-    (kind, tool)
+        all_tools()
+            .find(|(name, _)| *name == call.name)
+            .map_or("unknown", |(name, _)| name)
+    }
 }
 
 /// A call of one of the server's own functions -> the protocol tool.
@@ -454,20 +516,21 @@ fn builtin_call(
     call: &ToolCallRequest,
     supported: &[ToolType],
     available: &str,
-) -> Result<Tool, String> {
+) -> Result<Tool, CallError> {
     let Some((name, tool_type)) = all_tools().find(|(name, _)| *name == call.name) else {
-        return Err(format!(
-            "There is no tool named {:?}. Available tools: {available}.",
-            call.name
+        return Err(CallError::new(
+            RepairKind::UnknownFunction,
+            format!("There is no tool named {:?}. Available tools: {available}.", call.name),
         ));
     };
     if !is_offered(tool_type, supported) {
-        return Err(format!(
-            "The tool {name} is not available in this session. Available tools: {available}."
+        return Err(CallError::new(
+            RepairKind::NotOffered,
+            format!("The tool {name} is not available in this session. Available tools: {available}."),
         ));
     }
     let arguments: Value = serde_json::from_str(&call.arguments)
-        .map_err(|err| format!("Arguments were not valid JSON: {err}"))?;
+        .map_err(CallError::bad_json)?;
     if let Some(tool) = extra::find(name) {
         return (tool.parse)(arguments);
     }
@@ -478,27 +541,50 @@ fn builtin_call(
         "edit_files" => edit_call(read_arguments(name, arguments)?)?,
         "grep" => grep_call(read_arguments(name, arguments)?)?,
         "find_files" => find_call(read_arguments(name, arguments)?)?,
-        other => return Err(format!("The tool {other} cannot be used in this build.")),
+        other => {
+            return Err(CallError::new(
+                RepairKind::UnknownFunction,
+                format!("The tool {other} cannot be used in this build."),
+            ))
+        }
     };
     Ok(tool)
 }
 
-fn read_arguments<T: DeserializeOwned>(name: &str, arguments: Value) -> Result<T, String> {
-    serde_json::from_value(arguments).map_err(|err| format!("Invalid arguments for {name}: {err}"))
+fn read_arguments<T: DeserializeOwned>(name: &str, arguments: Value) -> Result<T, CallError> {
+    serde_json::from_value(arguments).map_err(|err| {
+        // serde_json has no error kind for a missing field; its message is the
+        // only place that says so.
+        let kind = if err.to_string().starts_with("missing field") {
+            RepairKind::MissingField
+        } else {
+            RepairKind::BadValue
+        };
+        CallError::new(kind, format!("Invalid arguments for {name}: {err}"))
+    })
 }
 
-fn require(present: bool, message: &str) -> Result<(), String> {
+fn require(present: bool, message: &str) -> Result<(), CallError> {
+    require_as(RepairKind::BadValue, present, message)
+}
+
+/// `require` for an argument that is there but empty.
+fn require_given(present: bool, message: &str) -> Result<(), CallError> {
+    require_as(RepairKind::MissingField, present, message)
+}
+
+fn require_as(kind: RepairKind, present: bool, message: &str) -> Result<(), CallError> {
     if present {
         Ok(())
     } else {
-        Err(message.to_owned())
+        Err(CallError::new(kind, message))
     }
 }
 
 /// A command is risky and not read-only unless the model says otherwise, so
 /// the terminal's "agent decides" setting does not run it unasked.
-fn shell_call(arguments: ShellArguments) -> Result<Tool, String> {
-    require(
+fn shell_call(arguments: ShellArguments) -> Result<Tool, CallError> {
+    require_given(
         !arguments.command.trim().is_empty(),
         "The command is empty: give the command line in command.",
     )?;
@@ -511,8 +597,8 @@ fn shell_call(arguments: ShellArguments) -> Result<Tool, String> {
     }))
 }
 
-fn wait_call(arguments: WaitArguments) -> Result<Tool, String> {
-    require(
+fn wait_call(arguments: WaitArguments) -> Result<Tool, CallError> {
+    require_given(
         !arguments.command_id.trim().is_empty(),
         "command_id is empty: give the command_id of the still-running command.",
     )?;
@@ -531,14 +617,14 @@ fn wait_call(arguments: WaitArguments) -> Result<Tool, String> {
 
 /// The terminal reads `start..end` with an exclusive end, while the model gives
 /// an inclusive end_line.
-fn read_call(arguments: ReadArguments) -> Result<Tool, String> {
-    require(
+fn read_call(arguments: ReadArguments) -> Result<Tool, CallError> {
+    require_given(
         !arguments.files.is_empty(),
         "files is empty: list at least one file to read.",
     )?;
     let mut files = Vec::with_capacity(arguments.files.len());
     for file in arguments.files {
-        require(
+        require_given(
             !file.path.trim().is_empty(),
             "A file path in files is empty.",
         )?;
@@ -551,7 +637,7 @@ fn read_call(arguments: ReadArguments) -> Result<Tool, String> {
                         return Err(format!(
                             "For {}, end_line {end} is before start_line {start}.",
                             file.path
-                        ))
+                        ).into())
                     }
                     Some(end) => end.saturating_add(1),
                     None => u32::MAX,
@@ -567,7 +653,7 @@ fn read_call(arguments: ReadArguments) -> Result<Tool, String> {
     Ok(Tool::ReadFiles(ReadFiles { files }))
 }
 
-fn edit_call(arguments: EditArguments) -> Result<Tool, String> {
+fn edit_call(arguments: EditArguments) -> Result<Tool, CallError> {
     require(
         !(arguments.edits.is_empty()
             && arguments.new_files.is_empty()
@@ -575,7 +661,7 @@ fn edit_call(arguments: EditArguments) -> Result<Tool, String> {
         "Nothing to do: give at least one of edits, new_files and deleted_files.",
     )?;
     for edit in &arguments.edits {
-        require(
+        require_given(
             !edit.search.is_empty(),
             "An edit has an empty search: copy the lines to replace from the file, or use new_files to create a file.",
         )?;
@@ -616,8 +702,8 @@ fn directory_or_current(directory: Option<String>) -> String {
         .unwrap_or_else(|| ".".to_owned())
 }
 
-fn grep_call(arguments: GrepArguments) -> Result<Tool, String> {
-    require(
+fn grep_call(arguments: GrepArguments) -> Result<Tool, CallError> {
+    require_given(
         !arguments.queries.is_empty(),
         "queries is empty: give at least one regular expression.",
     )?;
@@ -627,8 +713,8 @@ fn grep_call(arguments: GrepArguments) -> Result<Tool, String> {
     }))
 }
 
-fn find_call(arguments: FindArguments) -> Result<Tool, String> {
-    require(
+fn find_call(arguments: FindArguments) -> Result<Tool, CallError> {
+    require_given(
         !arguments.patterns.is_empty(),
         "patterns is empty: give at least one file name pattern.",
     )?;

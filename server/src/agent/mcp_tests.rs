@@ -317,9 +317,9 @@ fn non_object_arguments_are_repaired_not_sent() {
             &catalogue,
         )
         .unwrap_err();
-        assert!(error.contains("JSON object"), "{arguments}: {error}");
+        assert!(error.message.contains("JSON object"), "{arguments}: {error}");
         assert!(
-            error.contains("mcp__mock__proof_token"),
+            error.message.contains("mcp__mock__proof_token"),
             "{arguments}: {error}"
         );
     }
@@ -330,7 +330,7 @@ fn non_object_arguments_are_repaired_not_sent() {
     )
     .unwrap_err();
     assert!(
-        error.starts_with("Arguments were not valid JSON"),
+        error.message.starts_with("Arguments were not valid JSON"),
         "{error}"
     );
 }
@@ -517,7 +517,7 @@ fn resources_are_read_by_uri_through_one_function() {
         &catalogue,
     )
     .unwrap_err();
-    assert!(unknown.contains("docs://other"), "{unknown}");
+    assert!(unknown.message.contains("docs://other"), "{unknown}");
 
     // No resources listed: no function.
     assert!(proof_catalogue()

@@ -5054,3 +5054,42 @@ async fn a_repaired_call_logs_its_kind_and_never_its_arguments() {
     assert!(repaired[2].contains("kind=unknown_function tool=mcp"), "{}", repaired[2]);
     assert!(repaired[3].contains("kind=unknown_function tool=unknown"), "{}", repaired[3]);
 }
+
+#[tokio::test]
+async fn the_last_repair_round_logs_the_kinds_that_end_the_turn() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let call = |id: &str, name: &str, arguments: &str| {
+        Ok(ProviderEvent::ToolCall(ToolCallRequest {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        }))
+    };
+    let round = || {
+        Ok(vec![
+            call("c1", "grep", r#"{"queries": [], "path": "UNUSABLEMARK-1"}"#),
+            call("c2", "update_todos", r#"{"todos": [{"title": "UNUSABLEMARK-2"}]}"#),
+            call("c3", "find_files", r#"{"patterns": ["UNUSABLEMARK-3"]}"#),
+        ])
+    };
+    let (app, seen) = scripted(vec![round(), round(), round()]);
+    let events = post_agent(&app, request_with(vec![user_query("q")], vec![], "")).await;
+    assert!(!internal_error(&events).is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("UNUSABLEMARK"), "{text}");
+    let repaired = text.lines().filter(|line| line.contains("tool_call_repaired")).count();
+    assert_eq!(repaired, 4, "{text}");
+    let unusable: Vec<&str> = text.lines().filter(|line| line.contains("tool_call_unusable")).collect();
+    // The usable find_files call is not named.
+    assert_eq!(unusable.len(), 2, "{text}");
+    assert!(unusable[0].contains("kind=missing_field tool=grep"), "{}", unusable[0]);
+    // A terminal that shows no todo list is not offered update_todos.
+    assert!(unusable[1].contains("kind=not_offered tool=update_todos"), "{}", unusable[1]);
+}
