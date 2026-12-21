@@ -1,6 +1,6 @@
 # ZischT: setup and first run
 
-ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), without login or any connection to Warp's services, and is not affiliated with Warp. It comes in two packages: the terminal (still packaged as `warp-local`) and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
+ZischT is a terminal with a built-in agent that talks only to a server you name. It is a modified build of the open-source Warp terminal (github.com/warpdotdev/warp), without login or any connection to Warp's services, and is not affiliated with Warp. It comes in two packages: the terminal `zischt` and the companion server `zischt-server`, which is the server the terminal talks to. The server speaks the terminal's wire protocol and runs the agent on any OpenAI-compatible provider, such as Melious or a local Ollama. This guide takes you from the two packages to a first agent conversation with a real provider key.
 
 ## Install
 
@@ -9,7 +9,7 @@ Both packages are built from this repository inside the build container and inst
 ```sh
 scripts/in-container.sh scripts/make-package.sh              # the terminal (about 25 minutes)
 scripts/in-container.sh scripts/make-server-package.sh       # the server
-sudo pacman -U packaging/warp-local/warp-local-*.pkg.tar.zst \
+sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst \
                packaging/zischt-server/zischt-server-*.pkg.tar.zst
 ```
 
@@ -26,20 +26,39 @@ The server itself writes one file, the Drive database (see "Drive"), by default 
 
 ### Coming from a warp-local build
 
-Until 2026-12-21 the server was called `warp-local-server`. Nothing reads the old names any more, so move the server's files once, with the old service stopped:
+Until 2026-12-21 the terminal was called `warp-local` (binary `warp-oss`, application id `org.warplocal.WarpLocal`) and the server `warp-local-server`. Nothing reads the old names any more, so move your files once. Quit the terminal and stop the old service first. The `move` helper below never puts a directory inside an existing one: if the new name already exists (for example because `zischt-server` was started once and created an empty state directory), it skips that line and says so; see below for what to do then.
 
 ```sh
+move() { if [ -e "$2" ]; then echo "skipped: $2 already exists" >&2; elif [ -e "$1" ]; then mv -T "$1" "$2"; fi; }
+
+# The server
 systemctl --user disable --now warp-local-server
-mv ~/.config/warp-local-server ~/.config/zischt-server                  # config.toml, env, prompts/
-mv ~/.local/state/warp-local-server ~/.local/state/zischt-server        # the Drive database
-[ -d ~/.config/systemd/user/warp-local-server.service.d ] && \
-  mv ~/.config/systemd/user/warp-local-server.service.d ~/.config/systemd/user/zischt-server.service.d
-sudo pacman -R warp-local-server
-sudo pacman -U packaging/zischt-server/zischt-server-*.pkg.tar.zst
+move ~/.config/warp-local-server ~/.config/zischt-server                  # config.toml, env, prompts/
+move ~/.local/state/warp-local-server ~/.local/state/zischt-server        # the Drive database
+move ~/.config/systemd/user/warp-local-server.service.d ~/.config/systemd/user/zischt-server.service.d
+
+# The terminal
+move ~/.config/warp-terminal-local ~/.config/zischt                       # settings.toml, user_preferences.json
+move ~/.local/share/warp-terminal-local ~/.local/share/zischt             # warp.sqlite and other data
+move ~/.local/state/warp-terminal-local ~/.local/state/zischt             # logs (old ones are named warp-local.log)
+move ~/.cache/warp-terminal-local ~/.cache/zischt
+move ~/.warp-local ~/.zischt                                              # .mcp.json, skills
+move ~/.config/warp-local-flags.conf ~/.config/zischt-flags.conf         # launcher flags
+move ~/.config/warp-local.env ~/.config/zischt.env                       # launcher environment
+
+sudo pacman -R warp-local warp-local-server
+sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst packaging/zischt-server/zischt-server-*.pkg.tar.zst
 systemctl --user enable --now zischt-server
 ```
 
-Then check `~/.config/zischt-server/config.toml` for paths that still name `warp-local-server` (`prompts_dir`, `database`) and rename a `WARP_LOCAL_SERVER_LOG` line in the env file to `ZISCHT_SERVER_LOG`. `zischt-server --check-config` prints the database path it uses.
+If a line says `skipped`, the new directory or file was created before you moved the old one. Do not merge them by hand while a program is running. Stop the server (`systemctl --user stop zischt-server`) or quit the terminal, look at what the new one holds, and if it is only what a first start created (for the server: a `drive.sqlite` with no objects, `sqlite3 ~/.local/state/zischt-server/drive.sqlite "select count(*) from objects"` prints 0), move it aside (`mv -T ~/.local/state/zischt-server ~/.local/state/zischt-server.unused`) and run that `move` line again. Otherwise the new program would start with the empty one, and your Drive or settings would look lost.
+
+Then:
+
+- In `~/.config/zischt.env`, rename the token line `WARP_LOCAL_TOKEN=…` to `ZISCHT_TOKEN=…` (same value). The terminal no longer reads the old name.
+- Check `~/.config/zischt-server/config.toml` for paths that still name `warp-local-server` (`prompts_dir`, `database`) and rename a `WARP_LOCAL_SERVER_LOG` line in the server's env file to `ZISCHT_SERVER_LOG`. `zischt-server --check-config` prints the database path it uses.
+- Secrets the terminal saved in the system keyring (keys and credentials entered in its settings, such as an MCP server's login) are stored under the old application id and are not found by ZischT: enter them again. Old keyring entries labelled `org.warplocal.WarpLocal: …` can be deleted with your keyring tool (for example Seahorse).
+- Window-manager rules or shortcuts that match the window class `org.warplocal.WarpLocal` must name `org.zischt.ZischT`.
 
 ## Configure the server
 
@@ -95,7 +114,7 @@ touch ~/.config/zischt-server/env && chmod 600 ~/.config/zischt-server/env
 
 This is safe to repeat: it does not change the contents of an existing file. Then open the file in an editor (for example `${EDITOR:-nano} ~/.config/zischt-server/env`) and add the line `MELIOUS_API_KEY=your-key-here`. Typing the key into the editor keeps it out of your shell history.
 
-The unit reads this file as literal `NAME=value` lines: no `export`, and quotes follow systemd's own rules. The variable name must match `api_key_env` in the config. (The terminal's `~/.config/warp-local.env` is different: the launcher sources it with a shell, so shell syntax applies there.)
+The unit reads this file as literal `NAME=value` lines: no `export`, and quotes follow systemd's own rules. The variable name must match `api_key_env` in the config. (The terminal's `~/.config/zischt.env` is different: the launcher sources it with a shell, so shell syntax applies there.)
 
 ### Check the configuration
 
@@ -132,13 +151,17 @@ Never logged, at any level: your prompts, anything you attached or selected, the
 
 ## Point the terminal at the server
 
-The terminal's launcher reads command-line flags from `~/.config/warp-local-flags.conf`, one or more per line (lines starting with `#` are ignored), and environment variables from `~/.config/warp-local.env`. Tell it where the server is:
+The terminal's launcher reads command-line flags from `~/.config/zischt-flags.conf`, one or more per line (lines starting with `#` are ignored), and environment variables from `~/.config/zischt.env`. Tell it where the server is:
 
 ```sh
-echo '--server-root-url http://127.0.0.1:8787' >> ~/.config/warp-local-flags.conf
+echo '--server-root-url http://127.0.0.1:8787' >> ~/.config/zischt-flags.conf
 ```
 
-Start the terminal with `warp-local`. Without that flag the terminal has no server and the agent cannot work.
+Start the terminal with `zischt`. Without that flag the terminal has no server and the agent cannot work.
+
+A personal shell alias such as `alias zt=zischt` is fine. The package does not install a `zt` command, because a package of another terminal emulator already uses that name.
+
+The flag has an environment form, `WARP_SERVER_ROOT_URL` (and `WARP_WS_SERVER_URL` for the live-update address). These names are the stock terminal's own, so they keep the `WARP_` prefix.
 
 The terminal decides whether the machine is online by looking at NetworkManager's "connected" state. If NetworkManager does not report one, the terminal may treat the machine as offline and disable the agent. A machine with only a local network connection counts as online.
 
@@ -151,13 +174,13 @@ listen = "0.0.0.0:8787"       # or one LAN address, for example "192.168.1.10:87
 token = "a-long-random-string"
 ```
 
-The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24` and copy it from the terminal output into both files. Make sure the server's `config.toml` is readable by you only (`chmod 600 ~/.config/zischt-server/config.toml`). On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/warp-local.env`:
+The server refuses to start on a non-loopback address without a token. Generate one with `openssl rand -hex 24` and copy it from the terminal output into both files. Make sure the server's `config.toml` is readable by you only (`chmod 600 ~/.config/zischt-server/config.toml`). On the terminal's machine, point the flag at the server (`--server-root-url http://192.168.1.10:8787`) and put the same token into `~/.config/zischt.env`:
 
 ```sh
-touch ~/.config/warp-local.env && chmod 600 ~/.config/warp-local.env
+touch ~/.config/zischt.env && chmod 600 ~/.config/zischt.env
 ```
 
-Then add the line `WARP_LOCAL_TOKEN=a-long-random-string` with an editor, which keeps the token out of your shell history. The launcher sources this file with a shell, so shell syntax applies (the server's own env file is read differently, see "Provider keys").
+Then add the line `ZISCHT_TOKEN=a-long-random-string` with an editor, which keeps the token out of your shell history. The launcher sources this file with a shell, so shell syntax applies (the server's own env file is read differently, see "Provider keys").
 
 The terminal sends the token as a bearer token. With a token set, the server does not check which host name the terminal used to reach it, since names on a LAN vary. The connection is plain HTTP: the token and all agent traffic, including file contents, commands and their output, cross the network unencrypted. Anyone on the path can read it and reuse the token, which is one shared secret with no per-client scope. On a network you do not fully trust, leave the server on loopback and reach it through an SSH tunnel (`ssh -L 8787:127.0.0.1:8787 server-host`, then point the terminal at `http://127.0.0.1:8787`) or a VPN such as WireGuard. Open the port in your firewall only if you listen on a LAN address.
 
@@ -210,7 +233,7 @@ All files together get the same allowance as the Drive rules, separately from th
 
 ### MCP tools
 
-MCP servers run in the terminal, not in the companion server: the terminal starts them, lists their tools in each request, and runs the calls. The server only offers those tools to the model and passes the calls on. Configure servers in the terminal's own file `~/.warp-local/.mcp.json` (this build's directory; not `~/.warp/.mcp.json`) in the usual form:
+MCP servers run in the terminal, not in the companion server: the terminal starts them, lists their tools in each request, and runs the calls. The server only offers those tools to the model and passes the calls on. Configure servers in the terminal's own file `~/.zischt/.mcp.json` (this build's directory; not `~/.warp/.mcp.json`) in the usual form:
 
 ```json
 {"mcpServers": {"files": {"command": "/usr/bin/my-mcp-server", "args": [], "env": {}}}}
@@ -218,7 +241,7 @@ MCP servers run in the terminal, not in the companion server: the terminal start
 
 Servers in that file start when the terminal starts, and the first agent request waits for them. Each tool call shows a card first, "OK if I call MCP tool `<name>`", with the arguments, Reject (`ctrl+c`) and Run (`Return`); after Run the block shows a collapsed row for the call.
 
-**A brand-new home cannot start them.** The terminal starts a command-line MCP server only with the `PATH` it saved from an earlier shell session (the private setting `MCPExecutionPath` in `~/.config/warp-terminal-local/user_preferences.json`). On the very first start of a fresh home it has none: the start fails with the toast "PATH required to launch MCP server", and nothing retries. Start the terminal once, let a shell session start, quit, and start it again. (The test run seeded that setting instead of restarting, so the restart itself was not tried.)
+**A brand-new home cannot start them.** The terminal starts a command-line MCP server only with the `PATH` it saved from an earlier shell session (the private setting `MCPExecutionPath` in `~/.config/zischt/user_preferences.json`). On the very first start of a fresh home it has none: the start fails with the toast "PATH required to launch MCP server", and nothing retries. Start the terminal once, let a shell session start, quit, and start it again. (The test run seeded that setting instead of restarting, so the restart itself was not tried.)
 
 Limits: at most 64 MCP tools are offered (the model is told how many were left out); tool arguments pass through JSON numbers, so integers above 2^53 lose precision on the way to the terminal; an image in an MCP tool's result reaches the model as a placeholder, never as an image, even for a vision model. When servers list resources, the model also gets `read_mcp_resource` for the listed ones.
 
@@ -264,7 +287,7 @@ The ring in the input footer shows how full the model's window is; hover it to r
 
 ## Approvals and what the agent can do without asking
 
-The terminal's active execution profile decides which of the agent's actions need your approval; the server only marks each shell command as risky and not read-only unless the model said otherwise. The profile has one permission each for applying file edits, reading files, running commands, interacting with running commands (writes), calling MCP servers and asking questions. In this build the default profile, stored in `~/.config/warp-terminal-local/settings.toml` under `[agents.execution_profiles.default]`, has:
+The terminal's active execution profile decides which of the agent's actions need your approval; the server only marks each shell command as risky and not read-only unless the model said otherwise. The profile has one permission each for applying file edits, reading files, running commands, interacting with running commands (writes), calling MCP servers and asking questions. In this build the default profile, stored in `~/.config/zischt/settings.toml` under `[agents.execution_profiles.default]`, has:
 
 | Permission (settings key) | Default | What that meant in the test runs |
 |---|---|---|
@@ -277,18 +300,18 @@ The terminal's active execution profile decides which of the agent's actions nee
 
 Change them in the terminal's settings, on the "Profiles" page of the agent settings (where the terminal's source puts it; the page itself was not opened in the test runs), or in that file while the terminal is closed. If you let the agent decide about commands, the terminal runs whatever the model marks as safe without asking, so that setting trusts the model (see "Privacy").
 
-**Reading files is not asked about by default.** With the default profile, "Read files" is "agent decides", and the terminal does not ask before the agent reads, searches or lists any file your user can read, your key files and dotfiles (`~/.ssh`, `~/.config/...`, `.env` files) included. What the agent reads goes to the provider as part of the conversation. To be asked before every read, set the profile's "Read files" to always ask in the terminal's settings, or, with the terminal closed, set `read_files = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/warp-terminal-local/settings.toml`. Even then, paths under the profile's read allowlist are read without asking, and once you allow a read, the agent can read below the same paths again in that conversation without asking (the terminal's `can_read_files`). Commands the model runs are a separate permission ("Run commands", always ask by default), and a command such as `cat` reads files too.
+**Reading files is not asked about by default.** With the default profile, "Read files" is "agent decides", and the terminal does not ask before the agent reads, searches or lists any file your user can read, your key files and dotfiles (`~/.ssh`, `~/.config/...`, `.env` files) included. What the agent reads goes to the provider as part of the conversation. To be asked before every read, set the profile's "Read files" to always ask in the terminal's settings, or, with the terminal closed, set `read_files = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/zischt/settings.toml`. Even then, paths under the profile's read allowlist are read without asking, and once you allow a read, the agent can read below the same paths again in that conversation without asking (the terminal's `can_read_files`). Commands the model runs are a separate permission ("Run commands", always ask by default), and a command such as `cat` reads files too.
 
-**"Always allow" on the read card in a command's view.** With reads set to always ask, a read, search or file listing asked for in a command's view shows a card with an "Always allow" box, which works like the write card's box below: in this build it starts unticked on every new card, ticking it alone changes nothing, Refine or Take over never sets it, and only Allow with the box ticked sets "Read files" to always allow in the active profile and stops offering the box (release 6 and later) (it writes `"ShouldShowAgentModeCodingReadPermissionsNudge": false` to `~/.config/warp-terminal-local/user_preferences.json`). Upstream pre-ticks this box too, and its first decision of any kind, Refine and Take over included, stored the box's state as the permission (ticked: always allow; unticked: always ask) and retired the box (patch 0012). To undo a tick, set `read_files` back as above and remove that preference entry or set it to `true`.
+**"Always allow" on the read card in a command's view.** With reads set to always ask, a read, search or file listing asked for in a command's view shows a card with an "Always allow" box, which works like the write card's box below: in this build it starts unticked on every new card, ticking it alone changes nothing, Refine or Take over never sets it, and only Allow with the box ticked sets "Read files" to always allow in the active profile and stops offering the box (release 6 and later) (it writes `"ShouldShowAgentModeCodingReadPermissionsNudge": false` to `~/.config/zischt/user_preferences.json`). Upstream pre-ticks this box too, and its first decision of any kind, Refine and Take over included, stored the box's state as the permission (ticked: always allow; unticked: always ask) and retired the box (patch 0012). To undo a tick, set `read_files` back as above and remove that preference entry or set it to `true`.
 
 **"Always allow" on the write card in a command's view.** The card that asks before the agent types into a running command, in the view of a command you started (see "A prompt typed while a command runs"), has an "Always allow" box. Ticking it and clicking Allow sets "Interact with running commands" to always allow in the active profile, for every conversation and on the main conversation's card too, and the box is not offered again. In this build the box starts unticked on every new card, even when you ticked it on an earlier card that went away without Allow; one click ticks it; ticking it alone changes nothing, and Refine or Take over never sets it (patch 0012). Upstream pre-ticks the box, so the first Allow on such a card, and even a Refine, turned the permission to always allow.
 
 To check or undo it, two settings change on that Allow, and both need resetting:
 
-1. The permission: in the terminal's settings, set the profile's "Interact with running commands" back to always ask, or, with the terminal closed, set `write_to_pty = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/warp-terminal-local/settings.toml` (that is the default profile; for another profile use the settings page).
-2. The box itself: Allow with the box ticked also writes `"ShouldShowAgentModeWriteToPtySpeedbump": false` to `~/.config/warp-terminal-local/user_preferences.json`, and while it is false the card shows no "Always allow" box at all. With the terminal closed, remove that entry or set it to `true` to have the box offered again.
+1. The permission: in the terminal's settings, set the profile's "Interact with running commands" back to always ask, or, with the terminal closed, set `write_to_pty = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/zischt/settings.toml` (that is the default profile; for another profile use the settings page).
+2. The box itself: Allow with the box ticked also writes `"ShouldShowAgentModeWriteToPtySpeedbump": false` to `~/.config/zischt/user_preferences.json`, and while it is false the card shows no "Always allow" box at all. With the terminal closed, remove that entry or set it to `true` to have the box offered again.
 
-**If you ran an earlier build** (the `warp-local` package at release 3 or lower) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check both settings as above and set them back. Release 4 already started the box unticked and set nothing on Refine or Take over. Release 5 adds a guard: a tick belongs to the card it was made on, so a new card always starts unticked. No tested path in release 4 carried a tick from one card to the next (`ctrl+c` clears it, and a command that ends closes the view), so this is a precaution, not a known fault of release 4. Release 6 does the same for the read card's box; up to release 5 that box was still upstream's, so if you set reads to always ask and then answered a read card in a command's view, check `read_files` and the read preference as well.
+**If you ran an earlier build** (the `warp-local` package, as the terminal was called before ZischT, at release 3 or lower; every `zischt` release includes the fixes of `warp-local` release 6) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check both settings as above and set them back. Release 4 already started the box unticked and set nothing on Refine or Take over. Release 5 adds a guard: a tick belongs to the card it was made on, so a new card always starts unticked. No tested path in release 4 carried a tick from one card to the next (`ctrl+c` clears it, and a command that ends closes the view), so this is a precaution, not a known fault of release 4. Release 6 does the same for the read card's box; up to release 5 that box was still upstream's, so if you set reads to always ask and then answered a read card in a command's view, check `read_files` and the read preference as well.
 
 ## One-shot helpers
 
@@ -422,7 +445,7 @@ The terminal knows more agent tools than this server offers. The server offers r
 | Suggesting a new conversation (`SUGGEST_NEW_CONVERSATION`) | A suggestion card; not built. |
 | Opening code review (`OPEN_CODE_REVIEW`) | Opens the code review panel; not built. |
 | Review comments (`INSERT_REVIEW_COMMENTS`) | Code review comments; not built. |
-| Project setup (`INIT_PROJECT`) | Upstream's project setup flow; not built. |
+| Project setup (`INIT_PROJECT`) | The stock terminal's project setup flow; not built. |
 | Handing a running command to you (`TRANSFER_SHELL_COMMAND_CONTROL_TO_USER`) | Deliberately not offered: in a command's view you take over with the write card's own Take over button; the card in the main conversation has only Run and Cancel. |
 | Sub-agents (`SUBAGENT`) | Not offered to the model; the server opens the command's view itself when you type a prompt while a command runs. The CLI "Full Terminal Use" agent stays in the model picker but is not backed. |
 | Orchestration (`RUN_AGENTS`, `WAIT_FOR_EVENTS`, `SEND_MESSAGE_TO_AGENT`) | Not built: the server runs one agent per conversation. |
@@ -559,7 +582,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 4. **Start the service.** Run `systemctl --user enable --now zischt-server`, then `curl -sS http://127.0.0.1:8787/healthz`. Success: `ok`. If not, run `systemctl --user status zischt-server` and `journalctl --user -u zischt-server -n 50`. A failure to bind means another program holds the port; the config error appears in the first lines of the log.
 
-5. **Start the terminal.** Run `warp-local`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
+5. **Start the terminal.** Run `zischt`. Success: a terminal window opens without a login screen. The server log shows at most a few `unhandled` warnings, for requests of features this build does not have; the requests the terminal makes at start, Drive included, are otherwise answered without a log line at the default level.
 
 6. **Open an agent conversation and pick the model.** Press `ctrl+shift+Return`. In the agent input type `/model`. Success: the picker lists the models from your config. Choose one.
 
@@ -589,7 +612,7 @@ Follow these steps from top to bottom with a real key. Each step says what succe
 
 15. **Search for a command.** In the terminal input type `# list files by size` and wait. Success: up to three commands are listed; choosing one puts it in the input without running it. (Skip this if you set `[helpers] enabled = false`.)
 
-16. **Create a Drive object and see it come back.** Open the Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `warp-local` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/zischt-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart zischt-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
+16. **Create a Drive object and see it come back.** Open the Drive panel, click the `+` beside Personal and choose Workflow. Give it a title and a command, for example `hello-workflow` and `echo hello`, and click Create. Success: it is listed in the panel without an error mark. Quit the terminal, start `zischt` again and open the panel. Success: the workflow is still there. To see that the server stored it (the terminal also keeps a cache of its own), run `sqlite3 ~/.local/state/zischt-server/drive.sqlite "select count(*) from objects where kind = 'workflow'"`: it prints at least 1. Then restart the server (`systemctl --user restart zischt-server`), wait half a minute, and check that the workflow is still listed and the journal shows no `drive_failed` line. If a second machine uses the same server, create another object on one and watch it appear on the other within a second or two.
 
 17. **If the model behaves oddly**, try another model: switching with `/model` takes effect on the next message. The journal does not hold the model's output at any level; `tool_call_repaired` lines show when the model produced tool calls the server had to send back for repair, and why (by kind only).
 
@@ -615,7 +638,7 @@ These have not been run anywhere so far:
 
 ## Measuring a model with `scripts/e2e-real.sh`
 
-For developers, `scripts/e2e-real.sh` runs scripted conversations against a real provider, to measure how a model copes with the agent's tools. It needs the terminal and the server built in the build container (`scripts/build-warp.sh skip_login` and `scripts/build-server.sh build` through `scripts/in-container.sh`). With the key in your environment, run it on the host: `scripts/e2e-real.sh melious glm-5.3 all`, or a group (`baseline`: `shell read edit grep find multi vague`; `harder`: `todo plan input ask failing rejected ambiguous-edit long-output`), or a list of scenarios.
+For developers, `scripts/e2e-real.sh` runs scripted conversations against a real provider, to measure how a model copes with the agent's tools. It needs the terminal and the server built in the build container (`scripts/build-terminal.sh skip_login` and `scripts/build-server.sh build` through `scripts/in-container.sh`). With the key in your environment, run it on the host: `scripts/e2e-real.sh melious glm-5.3 all`, or a group (`baseline`: `shell read edit grep find multi vague`; `harder`: `todo plan input ask failing rejected ambiguous-edit long-output`), or a list of scenarios.
 
 **It approves every command, edit and input the model proposes, and everything those commands print and those tools read is sent to the provider.** For that reason it runs isolated from the repository: it starts its own build container with only `scripts/` and `tools/` mounted read-only, `build/e2e-real/` for its output and the built binaries read-only, and refuses to run if it can see `server/` or `.git` (so it cannot be run through `scripts/in-container.sh`, which mounts the whole repository). The key is passed into the container by name (`docker run -e`), so it never appears on a command line, and reaches only the server: the terminal, and so the model's shell, runs as a second user without sudo rights or capabilities and with an allowlisted environment without the key, so it cannot read the server's environment either. A self-test checks this as that user before any model is contacted and refuses to run otherwise, and after each conversation the terminal's process tree is checked again; the first leak stops the run before any model output is printed.
 

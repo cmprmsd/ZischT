@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Mon, 21 Dec 2026 09:04:31 +0100
+Subject: [PATCH] Call the build ZischT
+
+Give the login-free open-source build an identity of its own:
+
+- application id org.zischt.ZischT (window class, Wayland app id, D-Bus
+  name and path, keyring service name and the XDG directories follow it:
+  ~/.config/zischt, ~/.local/state/zischt, ~/.local/share/zischt,
+  ~/.cache/zischt); log file zischt.log;
+- binary and default-run target zischt; bundle metadata without Warp's name
+  as ours;
+- the Oss channel's CLI command name and display string zischt, its URL
+  scheme zischt;
+- home config directory ~/.zischt: an application name without the "Warp"
+  prefix is used as is instead of becoming .warp-<suffix>;
+- the local-control registry under $XDG_RUNTIME_DIR/zischt (or ~/.zischt),
+  so a stock Warp on the same machine does not share it; IPC sockets named
+  /tmp/zischt-ipc-*;
+- the shared server token is read from ZISCHT_TOKEN; log hints say zischt:
+  and zischt-flags.conf.
+
+Left as they are: the shell integration (WARP_* variables, TERM_PROGRAM),
+the keyring fallback key derivation, warp.sqlite, WARP.md/.warp, the stock
+WARP_SERVER_ROOT_URL family of variables, the remote-server directory
+~/.warp-dev/remote-server (shared with the remote binary), and the
+warpctrl-oss control command name (no wrapper exists in a Linux build).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/Cargo.toml                                | 12 ++++-----
+ app/src/auth/auth_manager.rs                  |  4 +--
+ app/src/bin/oss.rs                            |  4 +--
+ app/src/lib.rs                                |  6 ++---
+ crates/ipc/src/protocol.rs                    |  2 +-
+ crates/local_control/src/discovery.rs         |  7 +++--
+ crates/warp_core/src/channel/mod.rs           |  4 +--
+ crates/warp_core/src/channel/state.rs         |  2 +-
+ crates/warp_core/src/channel/state_tests.rs   | 11 ++++++--
+ crates/warp_core/src/paths.rs                 | 11 +++++---
+ crates/warp_core/src/paths_tests.rs           | 26 ++++++++++++++++---
+ crates/warp_server_auth/src/local_token.rs    |  2 +-
+ .../warp_server_auth/src/local_token_tests.rs |  6 ++---
+ crates/warp_server_client/src/auth/session.rs |  2 +-
+ .../src/auth/session_tests.rs                 |  4 +--
+ 15 files changed, 68 insertions(+), 35 deletions(-)
+
+diff --git a/app/Cargo.toml b/app/Cargo.toml
+index b272ba6..9ce9e0a 100644
+--- a/app/Cargo.toml
++++ b/app/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ authors = ["Warp Team <dev@warp.dev>"]
+-default-run = "warp-oss"
++default-run = "zischt"
+ description = "The cloud-backed terminal for individuals and teams"
+ edition = "2024"
+ autobins = false
+@@ -18,7 +18,7 @@ path = "src/lib.rs"
+ # flag overrides). Otherwise these binaries are exactly identical to our main binary.
+ 
+ [[bin]]
+-name = "warp-oss"
++name = "zischt"
+ path = "src/bin/oss.rs"
+ test = false
+ 
+@@ -1058,14 +1058,14 @@ stored_screenshots = []
+ cloud_agent_shell_respawn = []
+ acp_harness = []
+ 
+-[package.metadata.bundle.bin.warp-oss]
++[package.metadata.bundle.bin.zischt]
+ category = "public.app-category.developer-tools"
+ copyright = "© 2025, Denver Technologies, Inc"
+-identifier = "dev.warp.WarpOss"
+-name = "WarpOss"
++identifier = "org.zischt.ZischT"
++name = "ZischT"
+ resources = ["assets/onboarding"]
+ icon = ["channels/oss/icon/no-padding/512x512.png", "channels/oss/icon/no-padding/icon.ico"]
+-short_description = "The open-source, cloud-backed terminal for individuals and teams."
++short_description = "Terminal with a built-in agent that talks only to your own server (based on Warp)."
+ 
+ [package.metadata.bundle.bin.stable]
+ category = "public.app-category.developer-tools"
+diff --git a/app/src/auth/auth_manager.rs b/app/src/auth/auth_manager.rs
+index 2c62f55..eb1d5a1 100644
+--- a/app/src/auth/auth_manager.rs
++++ b/app/src/auth/auth_manager.rs
+@@ -330,10 +330,10 @@ impl AuthManager {
+     #[cfg(feature = "skip_login")]
+     fn start_local_session(&self, ctx: &mut ModelContext<Self>) {
+         if !ChannelState::is_server_configured() {
+-            log::info!("warp-local: no server configured, not loading Drive or synced settings");
++            log::info!("zischt: no server configured, not loading Drive or synced settings");
+             return;
+         }
+-        log::info!("warp-local: loading Drive and synced settings from the configured server");
++        log::info!("zischt: loading Drive and synced settings from the configured server");
+ 
+         SettingsInitializer::handle(ctx).update(ctx, |initializer, ctx| {
+             initializer.handle_user_fetched(self.auth_state.clone(), ctx);
+diff --git a/app/src/bin/oss.rs b/app/src/bin/oss.rs
+index d214137..bbcfa48 100644
+--- a/app/src/bin/oss.rs
++++ b/app/src/bin/oss.rs
+@@ -13,8 +13,8 @@ fn main() -> Result<()> {
+         ChannelConfig {
+             // A distinct identity keeps settings, data and keyring entries apart from an
+             // official Warp install on the same machine.
+-            app_id: AppId::new("org", "warplocal", "WarpLocal"),
+-            logfile_name: "warp-local.log".into(),
++            app_id: AppId::new("org", "zischt", "ZischT"),
++            logfile_name: "zischt.log".into(),
+             // No server is baked in: the user supplies their own with `--server-root-url`.
+             server_config: WarpServerConfig::unconfigured(),
+             oz_config: OzConfig::unconfigured(),
+diff --git a/app/src/lib.rs b/app/src/lib.rs
+index 2c96ab2..9c91a57 100644
+--- a/app/src/lib.rs
++++ b/app/src/lib.rs
+@@ -785,7 +785,7 @@ pub(crate) fn take_server_address_notice() -> Option<String> {
+ fn log_server_configuration() {
+     let rejected: Vec<String> = REJECTED_SERVER_URLS.lock().drain(..).collect();
+     for rejected in &rejected {
+-        log::error!("warp-local: ignoring {rejected}");
++        log::error!("zischt: ignoring {rejected}");
+     }
+     if !rejected.is_empty() {
+         *SERVER_ADDRESS_NOTICE.lock() = Some(format!(
+@@ -795,8 +795,8 @@ fn log_server_configuration() {
+     }
+     if !ChannelState::is_server_configured() {
+         log::warn!(
+-            "warp-local: no companion server configured; AI features are off. Set \
+-             WARP_SERVER_ROOT_URL or add --server-root-url to warp-local-flags.conf."
++            "zischt: no companion server configured; AI features are off. Set \
++             WARP_SERVER_ROOT_URL or add --server-root-url to zischt-flags.conf."
+         );
+     }
+ }
+diff --git a/crates/ipc/src/protocol.rs b/crates/ipc/src/protocol.rs
+index 524eb39..1b4e9c0 100644
+--- a/crates/ipc/src/protocol.rs
++++ b/crates/ipc/src/protocol.rs
+@@ -22,7 +22,7 @@ pub struct ConnectionAddress(pub(super) String);
+ impl ConnectionAddress {
+     /// Returns a `ConnectionAddress` containing a path for a socket address.
+     pub(super) fn new() -> Self {
+-        Self(format!("/tmp/warp-ipc-{}.sock", rand::random::<i64>()))
++        Self(format!("/tmp/zischt-ipc-{}.sock", rand::random::<i64>()))
+     }
+ }
+ 
+diff --git a/crates/local_control/src/discovery.rs b/crates/local_control/src/discovery.rs
+index 2cea887..6d39231 100644
+--- a/crates/local_control/src/discovery.rs
++++ b/crates/local_control/src/discovery.rs
+@@ -277,15 +277,18 @@ impl Drop for RegisteredInstance {
+ }
+ 
+ /// Returns the private registry shared by app publishers and local clients.
++///
++/// ZischT keeps a registry of its own, so a stock Warp install on the same machine neither
++/// lists its instances nor sees ours.
+ pub fn discovery_dir() -> PathBuf {
+     if let Some(path) = std::env::var_os(DISCOVERY_DIR_ENV) {
+         return PathBuf::from(path);
+     }
+     if let Some(path) = std::env::var_os("XDG_RUNTIME_DIR") {
+-        return PathBuf::from(path).join("warp").join("local-control");
++        return PathBuf::from(path).join("zischt").join("local-control");
+     }
+     let home = std::env::var_os("HOME").unwrap_or_else(|| ".".into());
+-    PathBuf::from(home).join(".warp").join("local-control")
++    PathBuf::from(home).join(".zischt").join("local-control")
+ }
+ 
+ /// Returns compatible live instances from `channel` that pass an authenticated app ping.
+diff --git a/crates/warp_core/src/channel/mod.rs b/crates/warp_core/src/channel/mod.rs
+index ba409b2..e579a0b 100644
+--- a/crates/warp_core/src/channel/mod.rs
++++ b/crates/warp_core/src/channel/mod.rs
+@@ -57,7 +57,7 @@ impl Channel {
+             Channel::Preview => "oz-preview",
+             Channel::Local => "oz-local",
+             Channel::Integration => "oz-integration",
+-            Channel::Oss => "warp-oss",
++            Channel::Oss => "zischt",
+         }
+     }
+ 
+@@ -82,7 +82,7 @@ impl fmt::Display for Channel {
+             Channel::Dev => "dev",
+             Channel::Integration => "integration",
+             Channel::Local => "local",
+-            Channel::Oss => "warp-oss",
++            Channel::Oss => "zischt",
+         })
+     }
+ }
+diff --git a/crates/warp_core/src/channel/state.rs b/crates/warp_core/src/channel/state.rs
+index 1e691dd..8496ea5 100644
+--- a/crates/warp_core/src/channel/state.rs
++++ b/crates/warp_core/src/channel/state.rs
+@@ -527,7 +527,7 @@ impl ChannelState {
+             // Dummy value--integration tests shouldn't support URL schemes.
+             Channel::Integration => "warpintegration",
+             Channel::Local => "warplocal",
+-            Channel::Oss => "warposs",
++            Channel::Oss => "zischt",
+         }
+     }
+ }
+diff --git a/crates/warp_core/src/channel/state_tests.rs b/crates/warp_core/src/channel/state_tests.rs
+index 8b8be3f..63a3d11 100644
+--- a/crates/warp_core/src/channel/state_tests.rs
++++ b/crates/warp_core/src/channel/state_tests.rs
+@@ -24,8 +24,8 @@ fn unconfigured_oss_state() -> ChannelState {
+     ChannelState::new(
+         Channel::Oss,
+         ChannelConfig {
+-            app_id: AppId::new("org", "warplocal", "WarpLocal"),
+-            logfile_name: "warp-local.log".into(),
++            app_id: AppId::new("org", "zischt", "ZischT"),
++            logfile_name: "zischt.log".into(),
+             server_config: WarpServerConfig::unconfigured(),
+             oz_config: OzConfig::unconfigured(),
+             telemetry_config: None,
+@@ -41,6 +41,12 @@ fn oss_channel_allows_server_url_overrides() {
+     assert!(Channel::Oss.allows_server_url_overrides());
+ }
+ 
++#[test]
++fn oss_channel_is_called_zischt() {
++    assert_eq!(Channel::Oss.cli_command_name(), "zischt");
++    assert_eq!(Channel::Oss.to_string(), "zischt");
++}
++
+ #[test]
+ fn unconfigured_server_config_never_names_warp() {
+     let config = WarpServerConfig::unconfigured();
+@@ -61,6 +67,7 @@ fn unconfigured_server_config_never_names_warp() {
+ #[test]
+ fn server_is_configured_only_after_a_valid_override() {
+     ChannelState::set(unconfigured_oss_state());
++    assert_eq!(ChannelState::url_scheme(), "zischt");
+     assert!(!ChannelState::is_server_configured());
+ 
+     for bad in [
+diff --git a/crates/warp_core/src/paths.rs b/crates/warp_core/src/paths.rs
+index efbc7da..6494a89 100644
+--- a/crates/warp_core/src/paths.rs
++++ b/crates/warp_core/src/paths.rs
+@@ -33,15 +33,18 @@ pub const WARP_CONFIG_DIR: &str = ".warp";
+ pub const WARP_LOGS_DIR: &str = "logs";
+ 
+ /// The home config directory of an open-source build. A build that renamed itself gets a
+-/// directory of its own ("WarpLocal" uses `.warp-local`), so its skills and MCP servers are
+-/// not shared with a stock open-source install.
++/// directory of its own, so its skills and MCP servers are not shared with a stock open-source
++/// install: "WarpLocal" uses `.warp-local`, a name without the "Warp" prefix ("ZischT") uses
++/// `.zischt`.
+ fn oss_config_dir_name(app_id: &AppId) -> String {
+     let name = app_id.application_name();
+     if is_stock_oss_app_name(name) {
+         return format!("{WARP_CONFIG_DIR}-oss");
+     }
+-    let suffix = name.strip_prefix("Warp").unwrap_or(name).to_ascii_lowercase();
+-    format!("{WARP_CONFIG_DIR}-{suffix}")
++    match name.strip_prefix("Warp") {
++        Some(suffix) => format!("{WARP_CONFIG_DIR}-{}", suffix.to_ascii_lowercase()),
++        None => format!(".{}", name.to_ascii_lowercase()),
++    }
+ }
+ 
+ /// Whether `name` is one of the application names upstream ships for the open-source channel.
+diff --git a/crates/warp_core/src/paths_tests.rs b/crates/warp_core/src/paths_tests.rs
+index d5ae821..b932a36 100644
+--- a/crates/warp_core/src/paths_tests.rs
++++ b/crates/warp_core/src/paths_tests.rs
+@@ -236,12 +236,32 @@ fn test_oss_config_dir_is_separate_for_a_renamed_build() {
+         oss_config_dir_name(&AppId::new("org", "warplocal", "WarpLocal")),
+         ".warp-local"
+     );
++    assert_eq!(
++        oss_config_dir_name(&AppId::new("org", "zischt", "ZischT")),
++        ".zischt"
++    );
+ }
+ 
+ #[test]
+ fn test_gui_app_id_keeps_a_renamed_oss_build() {
+-    let gui_app_id =
+-        gui_app_id_for_channel(Channel::Oss, AppId::new("org", "warplocal", "WarpLocal"));
++    let gui_app_id = gui_app_id_for_channel(Channel::Oss, AppId::new("org", "zischt", "ZischT"));
++
++    assert_eq!(gui_app_id.to_string(), "org.zischt.ZischT");
++}
+ 
+-    assert_eq!(gui_app_id.to_string(), "org.warplocal.WarpLocal");
++#[test]
++fn test_project_path_for_zischt_app_id() {
++    let project_dirs = project_dirs_for_app_id(AppId::new("org", "zischt", "ZischT"), None)
++        .expect("should be able to compute project dirs");
++    cfg_if::cfg_if! {
++        if #[cfg(target_os = "macos")] {
++            assert_eq!(project_dirs.project_path(), "org.zischt.ZischT");
++        } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
++            assert_eq!(project_dirs.project_path(), "zischt");
++        } else if #[cfg(windows)] {
++            assert_eq!(project_dirs.project_path(), "zischt\\ZischT");
++        } else {
++            unimplemented!("Need to update tests for current platform!");
++        }
++    }
+ }
+diff --git a/crates/warp_server_auth/src/local_token.rs b/crates/warp_server_auth/src/local_token.rs
+index 9101917..e298045 100644
+--- a/crates/warp_server_auth/src/local_token.rs
++++ b/crates/warp_server_auth/src/local_token.rs
+@@ -3,7 +3,7 @@
+ use crate::credentials::AuthToken;
+ 
+ /// Environment variable holding the shared token the local build sends to its server.
+-const LOCAL_TOKEN_ENV: &str = "WARP_LOCAL_TOKEN";
++const LOCAL_TOKEN_ENV: &str = "ZISCHT_TOKEN";
+ 
+ /// The token taken out of the environment by [`capture_local_token`].
+ static CAPTURED_LOCAL_TOKEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+diff --git a/crates/warp_server_auth/src/local_token_tests.rs b/crates/warp_server_auth/src/local_token_tests.rs
+index f40cedd..9f653e5 100644
+--- a/crates/warp_server_auth/src/local_token_tests.rs
++++ b/crates/warp_server_auth/src/local_token_tests.rs
+@@ -5,15 +5,15 @@ use crate::credentials::Credentials;
+ #[test]
+ fn placeholder_credentials_carry_the_shared_token() {
+     // SAFETY: no other test in this crate reads or writes this variable.
+-    unsafe { std::env::remove_var("WARP_LOCAL_TOKEN") };
++    unsafe { std::env::remove_var("ZISCHT_TOKEN") };
+     assert!(matches!(Credentials::Test.bearer_token(), AuthToken::NoAuth));
+ 
+-    unsafe { std::env::set_var("WARP_LOCAL_TOKEN", "s3cret") };
++    unsafe { std::env::set_var("ZISCHT_TOKEN", "s3cret") };
+     assert!(matches!(
+         Credentials::Test.bearer_token(),
+         AuthToken::Bearer(token) if token == "s3cret"
+     ));
+     assert!(matches!(auth_token(), AuthToken::Bearer(token) if token == "s3cret"));
+ 
+-    unsafe { std::env::remove_var("WARP_LOCAL_TOKEN") };
++    unsafe { std::env::remove_var("ZISCHT_TOKEN") };
+ }
+diff --git a/crates/warp_server_client/src/auth/session.rs b/crates/warp_server_client/src/auth/session.rs
+index c53c8a2..a57bc2c 100644
+--- a/crates/warp_server_client/src/auth/session.rs
++++ b/crates/warp_server_client/src/auth/session.rs
+@@ -246,7 +246,7 @@ impl AuthSession {
+ 
+     pub async fn get_or_refresh_access_token(&self) -> Result<AuthToken> {
+         // The local build has no account. Requests go to the user's own server, carrying the
+-        // shared token from `WARP_LOCAL_TOKEN` when one is configured.
++        // shared token from `ZISCHT_TOKEN` when one is configured.
+         #[cfg(feature = "skip_login")]
+         if matches!(self.auth_state.credentials(), Some(Credentials::Test)) {
+             return Ok(local_auth_token(current_local_token()));
+diff --git a/crates/warp_server_client/src/auth/session_tests.rs b/crates/warp_server_client/src/auth/session_tests.rs
+index 39259b3..ae197dc 100644
+--- a/crates/warp_server_client/src/auth/session_tests.rs
++++ b/crates/warp_server_client/src/auth/session_tests.rs
+@@ -839,10 +839,10 @@ mod skip_login {
+         use crate::auth::session::{capture_local_token, current_local_token};
+ 
+         // SAFETY: no other test reads or writes this variable.
+-        unsafe { std::env::set_var("WARP_LOCAL_TOKEN", "from-env") };
++        unsafe { std::env::set_var("ZISCHT_TOKEN", "from-env") };
+         capture_local_token();
+ 
+-        assert!(std::env::var("WARP_LOCAL_TOKEN").is_err());
++        assert!(std::env::var("ZISCHT_TOKEN").is_err());
+         assert_eq!(current_local_token().as_deref(), Some("from-env"));
+     }
+ 

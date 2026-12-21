@@ -2,17 +2,15 @@
 #   source "$(dirname "${BASH_SOURCE[0]}")/names.sh"
 # It only sets shell variables (nothing is exported).
 
-# The terminal's own names, as the current terminal build has them. The
-# terminal keeps its warp-local identity until Task 2 of the ZischT rename
-# plan (docs/superpowers/plans/2026-12-21-zischt-rename.md); that task changes
-# this block and nothing else in the scripts.
-TERMINAL_BIN_NAME=warp-oss                 # binary under /target/release
-TERMINAL_TOKEN_VAR=WARP_LOCAL_TOKEN        # variable the terminal reads the server token from
-TERMINAL_HOME_DIR=.warp-local              # its directory under $HOME (.mcp.json)
-TERMINAL_XDG_NAME=warp-terminal-local      # its directory under the XDG config/state/data/cache dirs
-TERMINAL_APP_ID=org.warplocal.WarpLocal    # application id
-TERMINAL_LOG_NAME=warp-local.log           # its log file under the XDG state dir
-TERMINAL_WM_CLASS=warp                     # xdotool --class pattern (case-insensitive) for its window
+# The terminal's own names (its identity comes from the upstream patch "Call
+# the build ZischT"). Scripts take them from here only.
+TERMINAL_BIN_NAME=zischt                   # binary under /target/release
+TERMINAL_TOKEN_VAR=ZISCHT_TOKEN            # variable the terminal reads the server token from
+TERMINAL_HOME_DIR=.zischt                  # its directory under $HOME (.mcp.json)
+TERMINAL_XDG_NAME=zischt                   # its directory under the XDG config/state/data/cache dirs
+TERMINAL_APP_ID=org.zischt.ZischT          # application id
+TERMINAL_LOG_NAME=zischt.log               # its log file under the XDG state dir
+TERMINAL_WM_CLASS='^org\.zischt\.ZischT$'  # xdotool --class pattern (regex, case-insensitive) for its window
 
 # The build container. The two volumes are internal build-cache names that
 # only these scripts use: they keep their old names because docker cannot

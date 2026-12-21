@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the warp-local Arch package. Run inside the container (or on an Arch
+# Build the zischt Arch package. Run inside the container (or on an Arch
 # machine): copies the patch series next to the PKGBUILD and runs makepkg.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-pkgdir="$root/packaging/warp-local"
+pkgdir="$root/packaging/zischt"
 
 pin="$(tr -d '[:space:]' < "$root/upstream.lock")"
 if ! grep -q "^_commit=${pin}\$" "$pkgdir/PKGBUILD"; then

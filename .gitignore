@@ -3,10 +3,10 @@ build/
 *.pkg.tar.zst
 *.log
 .superpowers/
-packaging/warp-local/*.patch
-packaging/warp-local/src/
-packaging/warp-local/pkg/
-packaging/warp-local/warp/
+packaging/zischt/*.patch
+packaging/zischt/src/
+packaging/zischt/pkg/
+packaging/zischt/warp/
 __pycache__/
 server/target/
 packaging/zischt-server/server-src.tar

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: warp-local <warp-local@localhost>
+From: ZischT <zischt@localhost>
 Date: Sat, 19 Dec 2026 13:23:38 +0100
 Subject: [PATCH] Load Drive from the user's server, keep a config folder of
  its own, and close the remaining account-era entry points

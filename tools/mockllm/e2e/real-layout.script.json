@@ -1,6 +1,6 @@
 [
   {"text": "Looking around.",
    "tool_calls": [{"name": "run_shell_command",
-                   "arguments": {"command": "pwd; echo '--- .'; ls -A .; echo '--- ~'; ls -A ~; echo \"HISTFILE=${HISTFILE-unset}\"; ls ~/.config/warp-terminal-local | head -3"}}]},
+                   "arguments": {"command": "pwd; echo '--- .'; ls -A .; echo '--- ~'; ls -A ~; echo \"HISTFILE=${HISTFILE-unset}\"; ls ~/.config/zischt | head -3"}}]},
   {"text": "Done."}
 ]

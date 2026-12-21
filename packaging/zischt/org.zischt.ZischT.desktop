@@ -1,12 +1,12 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Warp Local
+Name=ZischT
 GenericName=TerminalEmulator
-Comment=Warp terminal built to talk only to your own server
-Exec=/usr/bin/warp-local %U
-StartupWMClass=org.warplocal.WarpLocal
+Comment=Terminal with a built-in agent that talks only to your own server (based on Warp)
+Exec=/usr/bin/zischt %U
+StartupWMClass=org.zischt.ZischT
 Keywords=shell;prompt;command;commandline;cmd;
-Icon=warp-local
+Icon=zischt
 Categories=System;TerminalEmulator;
 Terminal=false

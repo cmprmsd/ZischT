@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: warp-local <warp-local@localhost>
+From: ZischT <zischt@localhost>
 Date: Sat, 19 Dec 2026 20:30:49 +0100
 Subject: [PATCH] Fetch the model list from the user's server and count LAN
  connectivity as online

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: warp-local <warp-local@localhost>
+From: ZischT <zischt@localhost>
 Date: Mon, 14 Dec 2026 01:16:14 +0100
 Subject: [PATCH] Do not attempt telemetry or version checks without a
  configured destination

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: warp-local <warp-local@localhost>
+From: ZischT <zischt@localhost>
 Date: Sun, 20 Dec 2026 11:49:23 +0100
 Subject: [PATCH] Never open the Drive sharing dialog or its onboarding block
  in the login-free build
