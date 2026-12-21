@@ -633,7 +633,6 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 ## What is not there yet
 
-- A Claude Code provider that keeps one `claude` process per conversation (answering its tool calls when the terminal has run them, instead of starting it again for every round). The current one starts `claude` for every model call.
 - The tools listed under "Tools that stay unavailable".
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
