@@ -1269,6 +1269,39 @@ id = "m"
 }
 
 #[tokio::test]
+async fn a_result_id_cannot_forge_a_debug_line() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // A result for a call the history does not hold, with an id as a
+    // provider could make it.
+    let result = user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: format!("K\nFORGED-LINE {}", "x".repeat(300)),
+        result: Some(tool_call_result::Result::RunShellCommand(
+            RunShellCommandResult::default(),
+        )),
+    });
+    let task = Task {
+        id: "T".to_owned(),
+        messages: vec![history_user("T", "u1", "hi")],
+        ..Default::default()
+    };
+    post_agent(&app(), request_with(vec![result], vec![task], "C")).await;
+    let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("answers no open tool call"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(line.contains("K\\nFORGED-LINE"), "{line}");
+    assert!(!line.contains(&"x".repeat(101)), "{line}");
+    assert!(!log.lines().any(|line| line.starts_with("FORGED-LINE")), "{log}");
+}
+
+#[tokio::test]
 async fn an_unreachable_provider_is_reported_with_why() {
     // A real OpenAI-compatible provider on a loopback port nothing listens on.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2917,6 +2950,37 @@ fn root_after(before: &[Message], events: &[ResponseEvent]) -> Task {
         messages,
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn a_result_arriving_as_its_subtask_closes_is_in_the_transcript() {
+    use warp_multi_agent_api::AgentType;
+    // The write's result and a query on the root come in one request: the
+    // sub-task is closed with the result in its transcript.
+    let (app, seen) = recording(vec![ProviderEvent::TextDelta("You're welcome.".to_owned())]);
+    let result = user_input::Input::ToolCallResult(ToolCallResult {
+        tool_call_id: "W".to_owned(),
+        result: Some(write_finished(&format!("hello\nARRIVED-OUTPUT {}", "o".repeat(5_000)))),
+    });
+    let events = post_agent(
+        &app,
+        cli_request(
+            vec![result, query_for("thanks", AgentType::Primary)],
+            root_and_subtask(vec![]),
+        ),
+    )
+    .await;
+    assert!(is_done(events.last().unwrap()), "{:?}", events.last());
+    let results = subagent_results(&events, "R");
+    assert_eq!(results.len(), 1, "{results:?}");
+    let transcript = &results[0].1;
+    assert!(transcript.contains("ARRIVED-OUTPUT"), "{transcript}");
+    assert!(!transcript.contains("no result came back"), "{transcript}");
+    // Bounded as usual.
+    assert!(transcript.chars().count() <= agent_history::TRANSCRIPT_CHARS, "{}", transcript.len());
+    let seen = seen.lock().unwrap();
+    assert!(all_text_of(&seen[0]).contains("ARRIVED-OUTPUT"));
+    assert_valid_chat(&seen[0].messages);
 }
 
 #[tokio::test]

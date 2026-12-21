@@ -1065,3 +1065,41 @@ async fn the_title_comes_before_the_usage_and_finished() {
     let finished = events.iter().position(is_finished).expect("finished");
     assert!(title < usage && usage < finished, "title {title}, usage {usage}, finished {finished}");
 }
+
+#[tokio::test]
+async fn a_large_code_review_body_is_answered_and_a_huge_one_neutrally() {
+    let (logs, _guard) = capture(tracing::Level::INFO);
+    let (provider, seen) = answering(&["Add the feature"]);
+    let app = app(provider);
+    // A long branch: about 2 MiB of commit subjects, over the 1 MiB other
+    // helpers take, with a diff the terminal has cut to 16 000 bytes.
+    let subjects: Vec<String> = (0..40_000).map(|n| format!("SUBJECT-{n:05} {}", "s".repeat(50))).collect();
+    let mut body = code_review_body("pr_title", &format!("+{}", "d".repeat(15_999)));
+    body["commit_messages"] = json!(subjects);
+    assert!(body.to_string().len() > 2 * 1024 * 1024);
+    let (status, answer) = post(&app, CODE_REVIEW, None, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, json!({"content": "Add the feature"}));
+    let user = user_of(&seen.lock().unwrap()[0]).to_owned();
+    assert!(user.contains("SUBJECT-39999") && !user.contains("SUBJECT-39979"), "the newest 20");
+    let lines = logs.lines();
+    assert!(
+        lines.iter().any(|line| line.contains("helper_input_cut kind=pr_title diff_chars=16000 commit_messages=40000")),
+        "{lines:#?}"
+    );
+
+    // Past 8 MiB: the neutral answer, not a 413, and the model is not asked.
+    let subjects: Vec<String> = (0..150_000).map(|n| format!("SUBJECT-{n:06} {}", "s".repeat(50))).collect();
+    body["commit_messages"] = json!(subjects);
+    assert!(body.to_string().len() > 8 * 1024 * 1024);
+    let (status, answer) = post(&app, CODE_REVIEW, None, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, parse(NEUTRAL_CODE_REVIEW));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let lines = logs.lines();
+    assert!(
+        lines.iter().any(|line| line.contains("helper_failed kind=code_review reason=body_too_large status=413")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().all(|line| !line.contains("SUBJECT")), "counts only");
+}

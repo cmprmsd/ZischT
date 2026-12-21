@@ -108,6 +108,11 @@ const AGENT_BODY_BYTES: usize = 64 * 1024 * 1024;
 const GRAPHQL_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Largest body of every other endpoint.
 const OTHER_BODY_BYTES: usize = 1024 * 1024;
+/// Largest body of the code review helper. The terminal cuts the diff to
+/// 16 000 bytes but sends every commit subject of the branch, so a very
+/// long branch can pass 1 MiB; a larger body still gets the neutral answer
+/// (`helpers::commit_text::handler`).
+const CODE_REVIEW_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// The body type of the agent endpoints.
 const PROTOBUF: &str = "application/x-protobuf";
 /// Paths whose body must be protobuf.
@@ -123,7 +128,10 @@ fn routes(state: AppState) -> Router {
         )
         .route("/ai/generate_input_suggestions", post(helpers::next_command::handler))
         .route("/ai/generate_am_query_suggestions", post(helpers::prompt_suggestion::handler))
-        .route("/ai/generate_code_review_content", post(helpers::commit_text::handler))
+        .route(
+            "/ai/generate_code_review_content",
+            post(helpers::commit_text::handler).layer(DefaultBodyLimit::max(CODE_REVIEW_BODY_BYTES)),
+        )
         .route("/api/v1/agent/conversations/{id}/rename", post(helpers::rename::handler))
         .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
         .route("/ai/passive-suggestions", post(agent::passive_suggestions).layer(agent_limit))

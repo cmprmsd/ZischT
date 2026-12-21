@@ -205,7 +205,7 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
                 tool_call_id: call_id.to_owned(),
                 context: None,
                 result: Some(message::tool_call_result::Result::Subagent(SubagentResult {
-                    payload: transcript(task, &mcp, send_input),
+                    payload: transcript(task, &echoes, &mcp, send_input),
                 })),
             }));
             message
@@ -461,12 +461,14 @@ pub const TRANSCRIPT_CHARS: usize = 16_000;
 
 /// The CLI sub-task `task` as text for the model: each typed prompt, each
 /// answer, each tool call with its arguments and its result as the model
-/// saw them. Cut to [`TRANSCRIPT_CHARS`], keeping the end. User content:
-/// never logged.
-fn transcript(task: &Task, mcp: &McpCatalogue, send_input: bool) -> String {
+/// saw them, `arrived` (this request's inputs that go to the task, such as
+/// the result of its last call) after its own messages. Cut to
+/// [`TRANSCRIPT_CHARS`], keeping the end. User content: never logged.
+fn transcript(task: &Task, arrived: &[Message], mcp: &McpCatalogue, send_input: bool) -> String {
     let mut chat = Vec::new();
     let mut todos = TodoLists::default();
-    for message in &task.messages {
+    let arrived = arrived.iter().filter(|message| message.task_id == task.id);
+    for message in task.messages.iter().chain(arrived) {
         push_chat_message(
             &mut chat,
             message,
@@ -999,9 +1001,10 @@ fn push_chat_message(
                     ..plain(Role::Tool, &content)
                 });
             } else {
+                // The id comes from the provider, through the terminal.
                 tracing::debug!(
                     "tool result {} answers no open tool call; left out of the chat",
-                    result.tool_call_id
+                    crate::http::log_field(&result.tool_call_id)
                 );
             }
         }

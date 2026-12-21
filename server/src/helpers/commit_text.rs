@@ -12,6 +12,7 @@
 //! (PR) with a log line and no error shown, so it is the neutral answer.
 
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::State;
 use axum::Json;
 use serde::Deserialize;
@@ -93,7 +94,22 @@ fn content(text: &str) -> Json<Value> {
     Json(json!({"content": text}))
 }
 
-pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> {
+pub async fn handler(
+    State(state): State<AppState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Json<Value> {
+    // A body over the route's limit gets the neutral answer, not a 413
+    // the terminal would show as an error; the log says so, by kind only.
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            tracing::warn!(
+                "helper_failed kind=code_review reason=body_too_large status={}",
+                rejection.status().as_u16()
+            );
+            return content("");
+        }
+    };
     if !enabled(&state) {
         return content("");
     }
@@ -124,6 +140,13 @@ pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> 
         let lines: Vec<String> = newest.iter().map(|m| one_line(m, COMMIT_MESSAGE_CHARS)).collect();
         user.push_str(&data("The branch's commit messages.", &lines.join("\n")));
         user.push('\n');
+    }
+    let diff_chars = body.diff.chars().count();
+    if diff_chars > DIFF_CHARS || body.commit_messages.len() > COMMIT_MESSAGES {
+        tracing::info!(
+            "helper_input_cut kind={kind} diff_chars={diff_chars} commit_messages={}",
+            body.commit_messages.len()
+        );
     }
     user.push_str(&data("The diff.", &head(&body.diff, DIFF_CHARS)));
     let system = super::prompt(&state, kind, output.default_prompt());
