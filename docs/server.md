@@ -257,7 +257,7 @@ To check or undo it, two settings change on that Allow, and both need resetting:
 1. The permission: in the terminal's settings, set the profile's "Interact with running commands" back to always ask, or, with the terminal closed, set `write_to_pty = "always_ask"` under `[agents.execution_profiles.default]` in `~/.config/warp-terminal-local/settings.toml` (that is the default profile; for another profile use the settings page).
 2. The box itself: Allow with the box ticked also writes `"ShouldShowAgentModeWriteToPtySpeedbump": false` to `~/.config/warp-terminal-local/user_preferences.json`, and while it is false the card shows no "Always allow" box at all. With the terminal closed, remove that entry or set it to `true` to have the box offered again.
 
-**If you ran an earlier build** (the `warp-local` package at release 3 or lower) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check both settings as above and set them back. Release 4 already started the box unticked and set nothing on Refine or Take over, but a tick left on a card that went away without a choice (the command ended, or `ctrl+c`) still showed ticked on the next card in the same view, so its Allow set always allow; from release 5 every new card starts unticked.
+**If you ran an earlier build** (the `warp-local` package at release 3 or lower) and approved, refined or took over a write in a command's view, the permission is probably set to always allow: check both settings as above and set them back. Release 4 already started the box unticked and set nothing on Refine or Take over. Release 5 adds a guard: a tick belongs to the card it was made on, so a new card always starts unticked. No tested path in release 4 carried a tick from one card to the next (`ctrl+c` clears it, and a command that ends closes the view), so this is a precaution, not a known fault of release 4.
 
 ## One-shot helpers
 
@@ -311,7 +311,7 @@ No local backend has been run against this server; the points above come from th
 
 ### Verified with real models
 
-On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the helpers at their defaults. The runs used the server and terminal as they were at commit `36f5aae`: patch 0012 before its later amendments, and the server before the changes of commit `c3b9c07` (Task 11a); nothing since has been run against a real model. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
+On 2026-12-20 the agent was run against three models at Melious (`https://api.melious.ai/v1`) with `scripts/e2e-real.sh`, with the helpers at their defaults. The runs used the server and terminal as they were at commit `36f5aae`: patch 0012 before its later amendments, and the server before the changes of commit `c3b9c07` (Task 11a); nothing since has been run against a real model. Of the two final rounds, the first ran a server with one extra uncommitted debug log line; only the second ran exactly the committed code. Each cell is verdict / requests to the model / wall time (which includes the driver's 5 s wait before each approval), for the two final rounds on glm-5.3 and deepseek-v4.1-flash and one round on glm-5.3-flash:
 
 | Scenario | glm-5.3 | deepseek-v4.1-flash | glm-5.3-flash (once) |
 | --- | --- | --- | --- |
@@ -376,7 +376,7 @@ The terminal knows more agent tools than this server offers. The server offers r
 | Opening code review (`OPEN_CODE_REVIEW`) | Opens the code review panel; not built. |
 | Review comments (`INSERT_REVIEW_COMMENTS`) | Code review comments; not built. |
 | Project setup (`INIT_PROJECT`) | Warp's project setup flow; not built. |
-| Handing a running command to you (`TRANSFER_SHELL_COMMAND_CONTROL_TO_USER`) | Deliberately not offered: you take over from the write card's own button instead. |
+| Handing a running command to you (`TRANSFER_SHELL_COMMAND_CONTROL_TO_USER`) | Deliberately not offered: in a command's view you take over with the write card's own Take over button; the card in the main conversation has only Run and Cancel. |
 | Sub-agents (`SUBAGENT`) | Not offered to the model; the server opens the command's view itself when you type a prompt while a command runs. The CLI "Full Terminal Use" agent stays in the model picker but is not backed. |
 | Orchestration (`RUN_AGENTS`, `WAIT_FOR_EVENTS`, `SEND_MESSAGE_TO_AGENT`) | Not built: the server runs one agent per conversation. |
 | Computer use (`USE_COMPUTER`, `REQUEST_COMPUTER_USE`) | Controls the desktop; left out on purpose. |
