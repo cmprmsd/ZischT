@@ -1,14 +1,15 @@
 # Companion server for the ZischT terminal: speaks the terminal's wire
-# protocol and runs the agent on OpenAI-compatible providers.
+# protocol and runs the agent on OpenAI-compatible providers or Claude Code.
 #
 # Build with scripts/make-server-package.sh, which copies server/ from the
 # repository next to this file first, as a tar archive (makepkg extracts it
-# to $srcdir/server), together with the repository's LICENSE and NOTICE.
+# to $srcdir/server), together with the repository's LICENSE and NOTICE and
+# the tests' claude stand-in ($srcdir/tools/fakeclaude).
 
 pkgname=zischt-server
 pkgver=0.5.0
 pkgrel=1
-pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers"
+pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers or Claude Code"
 arch=('x86_64')
 url='https://github.com/cmprmsd/ZischT'
 # Original work under AGPL-3.0-only. It links the terminal's multi-agent
@@ -17,7 +18,13 @@ url='https://github.com/cmprmsd/ZischT'
 # 2026-12-21).
 license=('AGPL-3.0-only')
 depends=('glibc' 'gcc-libs')
+# A provider of kind "claude-code" starts the official claude client, which
+# is not packaged for Arch: install it yourself (npm or Anthropic's
+# installer) as the server's user and give its absolute path as `command`.
+optdepends=('claude-code: Claude Code as a provider (kind "claude-code"); not in the Arch repositories, install it from Anthropic')
 makedepends=('rustup' 'git' 'cmake' 'pkgconf' 'protobuf' 'cargo-about')
+# check() runs the server's tests, which start the claude stand-in.
+checkdepends=('python')
 options=('!lto' '!debug')
 
 source=('server-src.tar' 'zischt-server.service')

@@ -7,6 +7,9 @@
 #   scripts/e2e-real.sh melious glm-5.3 all
 # Usage: e2e-real.sh <provider> <model> <scenario>... | all | baseline | harder
 # Providers: melious (https://api.melious.ai/v1, key from MELIOUS_API_KEY)
+#   claude (kind "claude-code": the official claude client, whose host
+#   install is mounted read-only; token from CLAUDE_CODE_OAUTH_TOKEN, or the
+#   variable named in E2E_CLAUDE_KEY_ENV; see scripts/e2e-claude.sh)
 # Scenarios (baseline): shell read edit grep find multi vague
 # Scenarios (harder, Task 10): todo plan input ask failing rejected
 #   ambiguous-edit long-output
@@ -299,6 +302,13 @@ case "$provider" in
     # instead, to try the UI driver on another kind of step (a question card,
     # an input, a plan) without a paid run.
     mock) base_url="http://127.0.0.1:8899/v1"; key_env=E2E_REAL_MOCK_KEY ;;
+    # The server starts claude, which talks to api.anthropic.com. The token
+    # (from `claude setup-token`) is passed by name like any key and reaches
+    # claude through the provider's `env`.
+    claude)
+        base_url="https://api.anthropic.com"
+        key_env="${E2E_CLAUDE_KEY_ENV:-CLAUDE_CODE_OAUTH_TOKEN}"
+        [[ "$key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "e2e-real: bad E2E_CLAUDE_KEY_ENV" >&2; exit 2; } ;;
     *) echo "e2e-real: unknown provider $provider" >&2; exit 2 ;;
 esac
 [[ -n "${!key_env:-}" ]] || { echo "e2e-real: $key_env is not set" >&2; exit 2; }
@@ -312,8 +322,23 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
     docker image inspect "$image" >/dev/null 2>&1 \
         || { echo "e2e-real: image $image missing; build it with scripts/in-container.sh true" >&2; exit 2; }
     mkdir -p "$root/build/e2e-real"
+    # claude: the host's install (the npm package's native binary, which
+    # needs only glibc) is mounted read-only; nothing is installed.
+    extra=()
+    if [[ $provider == claude ]]; then
+        claude_dir="${E2E_CLAUDE_DIR:-}"
+        if [[ -z "$claude_dir" ]]; then
+            found="$(command -v claude)" || { echo "e2e-real: claude is not in PATH; set E2E_CLAUDE_DIR" >&2; exit 2; }
+            found="$(readlink -f "$found")"
+            claude_dir="$(dirname "$(dirname "$found")")"
+        fi
+        [[ -x "$claude_dir/bin/claude.exe" ]] \
+            || { echo "e2e-real: no bin/claude.exe in $claude_dir (the @anthropic-ai/claude-code package)" >&2; exit 2; }
+        extra=(-v "$claude_dir:/opt/claude-code:ro")
+    fi
     exec docker run --rm --init \
         --cap-add SYS_PTRACE \
+        "${extra[@]}" \
         -e "$key_env" -e E2E_REAL_IN_CONTAINER=1 -e E2E_REAL_MOCK_SCRIPT="$mock_script" \
         -v "$root/scripts:/work/scripts:ro" \
         -v "$root/tools:/work/tools:ro" \
@@ -393,6 +418,33 @@ else
 fi
 
 config="$base/config.toml"
+if [[ $provider == claude ]]; then
+    claude_bin=/opt/claude-code/bin/claude.exe
+    # Refuse to start without a login: `claude auth status` (no model call)
+    # with this script's environment, which holds the token variable; the
+    # token never goes on a command line. Its output is only grepped.
+    status="$("$claude_bin" auth status 2>/dev/null)"
+    if ! grep -qE '"loggedIn": *true' <<<"$status"; then
+        echo "e2e-real: claude auth status does not report a login with $key_env; not starting" >&2
+        exit 2
+    fi
+    cat >"$config" <<CFG
+listen = "127.0.0.1:8787"
+default_model = "$provider/$model"
+
+[[providers]]
+name = "$provider"
+kind = "claude-code"
+command = "$claude_bin"
+env = ["$key_env"]
+idle_timeout_secs = 300
+
+[[providers.models]]
+id = "$model"
+display_name = "$model (Claude Code)"
+context_window = 150000
+CFG
+else
 cat >"$config" <<CFG
 listen = "127.0.0.1:8787"
 default_model = "$provider/$model"
@@ -407,6 +459,7 @@ api_key_env = "$key_env"
 id = "$model"
 display_name = "$model"
 CFG
+fi
 
 # Counts occurrences of the key in the files under the given paths without the
 # key ever being an argument of a command. grep -r follows no symbolic link

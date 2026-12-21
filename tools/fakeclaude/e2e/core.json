@@ -1,0 +1,18 @@
+{"rounds": [
+  [
+    {"thinking": true},
+    {"text": "Running the proof command."},
+    {"tool": "run_shell_command", "id": "toolu_e2e_1",
+     "input": {"command": "echo zischt-proof", "is_read_only": true, "is_risky": false}},
+    {"stop": "tool_use"},
+    {"call_tool": "run_shell_command", "id": "toolu_e2e_1",
+     "input": {"command": "echo zischt-proof", "is_read_only": true, "is_risky": false}},
+    {"sleep": 60}
+  ],
+  [
+    {"thinking": true},
+    {"text": "Done: the command printed zischt-proof."},
+    {"stop": "end_turn"},
+    {"result": "Done: the command printed zischt-proof."}
+  ]
+]}

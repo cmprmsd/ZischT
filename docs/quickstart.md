@@ -2,6 +2,8 @@
 
 From two installed packages to a first answer from the agent. This is the short path for one machine and one OpenAI-compatible provider; [server.md](server.md) is the full guide and explains every setting.
 
+To use the Claude Code client installed on this machine as the provider instead (its own login, no API key in the server), see "Claude Code as a provider" in [server.md](server.md); the steps below still apply apart from the key.
+
 Nothing is configured after installation: neither the server's config nor the terminal's flags file exists until you create them in steps 2 and 5.
 
 ## 1. Install

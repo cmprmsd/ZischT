@@ -22,6 +22,13 @@ TimeoutStopSec=10
 # directory must stay readable, so ProtectHome is deliberately not set.
 StateDirectory=zischt-server
 StateDirectoryMode=0700
+# A claude-code provider gives each call a private directory here
+# ($RUNTIME_DIRECTORY, /run/user/<uid>/zischt-server), which ProtectSystem
+# would otherwise leave read-only; unused by other providers. claude also
+# writes its own state under the home directory: see "Claude Code as a
+# provider" in the guide for the drop-in that allows that.
+RuntimeDirectory=zischt-server
+RuntimeDirectoryMode=0700
 ProtectSystem=strict
 PrivateTmp=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

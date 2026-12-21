@@ -51,6 +51,8 @@ The top-level settings are:
 
 Each `[[providers]]` entry describes one OpenAI-compatible endpoint: `name` (must not contain `/`), `base_url`, and the key as either `api_key_env` (the name of an environment variable) or `api_key` (the key itself, which puts a secret into the config file; prefer `api_key_env`). A provider that needs no key, such as a local Ollama, simply has neither. An optional `idle_timeout_secs` (default 120, minimum 5, maximum 3600) is how long a response may stay silent before the server gives up on it; raise it for a local model that takes minutes to load on its first request. Each `[[providers.models]]` entry under it has an `id`, an optional `display_name` (default: the id), an optional `context_window` (default 128000, at least 2048), `vision` (default `false`) and `max_tokens_field` (default `"max_tokens"`); "Models" below explains the last three. The server keeps each request within the model's context window, tool descriptions included, so set `context_window` to the model's real size. A model with less than about 5 600 tokens cannot run the agent (see "Models").
 
+A provider can instead be the Claude Code client on this machine (`kind = "claude-code"`); "Claude Code as a provider" below describes its settings.
+
 Two optional sections change what the agent and the helpers do: `[agent]` with `auto_compact` (default `true`, see "Summaries and the context ring") and `[helpers]` (see "One-shot helpers"). `config.example.toml` lists every setting with its default.
 
 For a local server such as Ollama, the real size is what that server is configured to use, not what the model could do: Ollama runs every model with its own `num_ctx` setting (a few thousand tokens unless you raise it) and silently cuts off whatever does not fit. Set `context_window` to that `num_ctx`. A value that is too large makes the server send requests that the local server truncates without telling anyone, so the model loses the start of the conversation, the system prompt included.
@@ -91,7 +93,7 @@ The unit reads this file as literal `NAME=value` lines: no `export`, and quotes 
 zischt-server --check-config
 ```
 
-For a good config it prints a line like `config ok: 1 providers, 2 models, default melious/model-one`, then `drive database: <path>`, and exits 0. The path is the one a server started from your shell would use; under the service it is the same unless `XDG_STATE_HOME` differs between your shell and your systemd user session. On a mistake it prints what is wrong (an unknown setting, a default model that is not listed, a missing `base_url`) and exits 2. This command checks the file only: it does not read the env file, does not look at the key and does not contact the provider. The key is read when a request is made, so a missing key shows up in the first real run below.
+For a good config it prints a line like `config ok: 1 providers, 2 models, default melious/model-one`, then `drive database: <path>` (and, for each `claude-code` provider, whether its `command` is found), and exits 0. The path is the one a server started from your shell would use; under the service it is the same unless `XDG_STATE_HOME` differs between your shell and your systemd user session. On a mistake it prints what is wrong (an unknown setting, a default model that is not listed, a missing `base_url`) and exits 2. This command checks the file only: it does not read the env file, does not look at the key and does not contact the provider. The key is read when a request is made, so a missing key shows up in the first real run below.
 
 ## Start the server
 
@@ -371,6 +373,84 @@ Every scenario passed on glm-5.3 and deepseek-v4.1-flash twice in a row. glm-5.3
 
 In these runs more than the prepared files reached the provider: the model's working directory was also the terminal's home, and in `vague` deepseek-v4.1-flash and glm-5.3-flash read the terminal's own `settings.toml` and `user_preferences.json` (deepseek-v4.1-flash also its shell history and log), and glm-5.3 listed its configuration directories: all test content inside the isolated container, with no key found anywhere. For that reason the harness starts the model's shell in a directory that holds only the prepared files, with the terminal's home elsewhere; the four-scenario run above was made that way. Melious accepted the request for token usage and reported counts (the first request of `shell` counted 3 538 tokens on glm-5.3, where the server's own estimate is about 4 450), and no rate limit or provider error occurred in 116 runs. Other providers and models have not been tried.
 
+## Claude Code as a provider
+
+A provider of kind `claude-code` runs the agent's model calls through the official `claude` command-line client installed on the server machine. The terminal still executes every command, edit and other tool, with its approval cards; `claude` only does the reasoning, with its own tools (shell, file editing, web access) switched off.
+
+How it works: for every model call the server starts `claude -p` in headless mode with streaming JSON in and out, gives it the conversation on its standard input, and offers the terminal's tools through a small MCP server inside `zischt-server`. That MCP server listens on its own loopback address (`127.0.0.1`, a random port, never the main `listen` address) and accepts only the call it was opened for, by a random path and secret. When the model asks for tools, the server passes the calls to the terminal and stops `claude`; the next request, with the results, starts a fresh `claude` that gets the whole conversation again. Each `claude` runs in a fresh private directory (mode 0700, removed afterwards) in its own process group, and the whole group is killed when the call ends for any reason, including when you stop the reply in the terminal.
+
+### Install and log in
+
+Install the client as the user the server runs as (Anthropic's installer or `npm install -g @anthropic-ai/claude-code`; it is not in the Arch repositories) and log it in once as that user:
+
+```sh
+claude auth login          # or: claude setup-token, for a long-lived token
+claude auth status         # must report "loggedIn": true
+command -v claude          # the absolute path for `command` below
+```
+
+A token from `claude setup-token` can instead go into the env file, for example `CLAUDE_CODE_OAUTH_TOKEN=...`, with its name in the provider's `env` list. An API key works the same way (`ANTHROPIC_API_KEY`).
+
+### The config block
+
+```toml
+[[providers]]
+name = "claude"
+kind = "claude-code"
+command = "/home/me/.local/bin/claude"    # absolute: the service's PATH is short
+env = ["CLAUDE_CODE_OAUTH_TOKEN"]          # names only; optional
+# max_processes = 4                         # claude processes at once, 1 to 32
+# idle_timeout_secs = 120                   # no output for that long ends the call
+
+[[providers.models]]
+id = "sonnet"                               # what `claude --model` takes: sonnet, opus, haiku or a full name
+display_name = "Claude Sonnet"
+context_window = 150000
+vision = true
+```
+
+- `command` (default `claude`) is looked up in `PATH` at every start. A systemd user service has a short `PATH`, so give the absolute path; `--check-config` says whether it finds the command from your shell (a warning only, since the service's `PATH` can differ).
+- `env` (default none) names environment variables of the server that `claude` gets. `claude` gets no other variable of the server's environment apart from `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, the `XDG_*` directories and `TMPDIR`; in particular no other provider's key and not the server's token. The server always sets `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1`, and `MCP_TOOL_TIMEOUT` (so a tool call is never given up while the terminal waits for your approval).
+- `max_processes` (default 4): a model call over the limit waits up to `idle_timeout_secs` for a free slot, then fails as unreachable.
+- `base_url`, `api_key`, `api_key_env` and `max_tokens_field` are configuration errors for this kind. A model id must not start with `-` or contain spaces.
+- Claude Code's own settings, plugins, hooks, skills and slash commands of the server's user are not loaded (`--setting-sources ""`), and no session is saved.
+
+### The systemd unit
+
+The packaged unit makes the home directory read-only (`ProtectSystem=strict`), but `claude` writes its own state there: `~/.claude/` and `~/.claude.json` (login refresh, settings). Allow that with a drop-in, created with `systemctl --user edit zischt-server`:
+
+```ini
+[Service]
+ReadWritePaths=%h/.claude %h/.claude.json
+```
+
+Both paths must exist first (they do once `claude` has run as that user). The unit already has `RuntimeDirectory=zischt-server`, where the per-call private directories go. If the journal shows `claude` failing with a read-only file system error for another path under your home, add that path to the drop-in. Then `systemctl --user daemon-reload` and `systemctl --user restart zischt-server`. The other providers do not need the drop-in.
+
+### What is sent where
+
+The server process itself opens no connection for this provider. The `claude` process it starts talks to Anthropic's services, under the login that client has, and to whatever a proxy variable you name in `env` points at. What it sends is the conversation: your prompts, what you attached, the commands' output and the files the agent read, every round, as with any other provider. It is a provider you configured; Claude Code's own terms apply to what it sends and stores, and the four `DISABLE_*` variables above are set.
+
+Which login is used is the client's: a subscription login, a token from `claude setup-token`, or an API key. Whether your plan permits this use (another program driving the client non-interactively) is governed by Anthropic's terms; check them for your plan. This guide makes no claim about it.
+
+### Costs and limits
+
+- Every round starts a fresh `claude` and sends the whole conversation again as new input. A long chain of tool calls therefore uses much more of a plan's allowance (or of an API budget) than the same work done in Claude Code itself, which keeps its process and its prompt cache between tool calls. There is no prompt caching across rounds in this version.
+- Claude Code's own system prompt goes in front of the server's (the server's goes in with `--append-system-prompt-file`). With two small tools it took about 4 000 tokens in the recorded runs, and every tool description adds to it. Set `context_window` below the model's real window by at least that much: the server counts only its own part.
+- Starting `claude` takes a moment for every call. The one-shot helpers give up after 10 seconds; pick a faster provider for them with `[helpers] model` if they come back empty.
+- The one-shot helpers' answer-length limit (`max_tokens`) is not passed on; `claude` has no option for it.
+- Images attached to your newest prompt go to models with `vision = true` as image blocks; earlier images are named in the conversation text, not sent again.
+
+### Errors and what they mean
+
+- `provider "<name>": cannot start <command>: No such file or directory (os error 2)`: the command was not found or is not executable. Give the absolute path.
+- `provider "<name>": Claude Code is not logged in for the server's user; run `claude auth login` (or set a token variable and name it in `env`)`: log in as the server's user, or put a token into the env file and its name into `env`, then restart the service.
+- `Could not reach <name>: claude exited with status <n>`: `claude` ended without an answer. Its error output is never logged (it can quote the conversation); run `claude -p` by hand as that user to see why.
+- `Could not reach <name>: no output from claude for <n> s`: it stayed silent for `idle_timeout_secs`.
+- `Could not reach <name>: all <n> claude processes of <name> stayed busy for <n> s`: `max_processes` calls were already running.
+- Any other error is the client's or Anthropic's own message, shown as it is, cut to 300 characters; a usage or rate limit says when it resets. It is logged by its length only.
+
+The log has one `claude_call` line per model call at `info`: provider, model, number of tools offered, outcome (`answer`, `tool_calls`, `cancelled` or the kind of failure), duration, number of tool calls and the token counts. Never a line of `claude`'s output or error output, the conversation, the system text, tool arguments, the MCP address or secret, or the value of a variable in `env`.
+
 ## Limits
 
 Every bound a user can run into, with what happens there. What the model sees where something was cut or removed is marked: `[truncated]` (with the number of characters left out when the middle is cut) for attachments, rules, rules files, plans, summaries and the summariser's copy of a conversation; `[... N characters omitted ...]` in the middle of a long tool result; `[output removed to save space]` in place of an older tool output the budget removed.
@@ -525,7 +605,7 @@ ZISCHT_SERVER_CAPTURE_DIR="$HOME/drive-capture" zischt-server
 
 ## Privacy
 
-The server makes no outbound connection except to the `base_url` of the providers you configure. The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on). It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
+The server makes no outbound connection except to the `base_url` of the providers you configure. A `claude-code` provider is the exception in kind, not in principle: the server itself connects nowhere for it, but the `claude` process it starts connects to Anthropic's services (see "Claude Code as a provider"). The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on). It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
 
 Web pages cannot use the server: a web page in your browser can send requests to `127.0.0.1`, so the server refuses every request a browser marks as coming from a page (one with an `Origin` or `Sec-Fetch-Site` header) and accepts agent requests only with the terminal's protobuf body type. Without a `token`, it also accepts only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, which stops a web page that points its own domain name at your machine (DNS rebinding).
 
@@ -533,7 +613,7 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 
 ## What is not there yet
 
-- A Claude Code provider is not built yet.
+- A Claude Code provider that keeps one `claude` process per conversation (answering its tool calls when the terminal has run them, instead of starting it again for every round). The current one starts `claude` for every model call.
 - The tools listed under "Tools that stay unavailable".
 - The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
@@ -598,6 +678,8 @@ These have not been run anywhere so far:
 - Take over in a command's view (it shares Refine's code path, which was run).
 - Two panes with running commands in one conversation.
 - A local model backend (Ollama, llama.cpp, vLLM).
+- A whole agent turn through a `claude-code` provider with a logged-in client. What was seen with the real client (claude-code 2.1.353): its start-up and MCP handshake against this server's bridge, not logged in; and, against a probe bridge with a login token, the stream lines of a tool call, of three tool calls in one message and of a final answer, and a held tool call. The server's tests and `scripts/e2e-claude.sh` (mock mode) run a stand-in built on those recordings. `scripts/e2e-claude.sh real <model>` is the check for a logged-in machine.
+- The `claude-code` unit drop-in under a real systemd user session; images and usage or rate-limit errors from the real client; its error texts other than "Not logged in".
 - The context ring with a real provider's numbers: Melious's token counts were seen in the server's log, the ring was only looked at with the scripted provider.
 - A second prompt typed in a command's view while the command still runs (covered by the server's turn tests only).
 - The terminal's own switch for rules: that it makes the server log `rules=off` was not tried in the terminal.

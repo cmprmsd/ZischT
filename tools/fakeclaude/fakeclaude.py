@@ -11,11 +11,16 @@ driven by a script file.
 
 Environment (pass the names through the provider's `env`):
   FAKECLAUDE_SCRIPT   JSON file: a list of steps (see STEPS below).
+  FAKECLAUDE_RUNS     optional: a JSON line per run is appended here (the
+                      message text, the tools listed, argv).
   FAKECLAUDE_CAPTURE  file this writes what it received to (JSON): argv,
                       environment variable names, working directory and its
                       files with their modes, stdin, the appended system
                       text, the tools listed, the pids of itself and of a
                       child it started.
+
+The script is a list of steps, or {"rounds": [steps, ...]}: round n plays
+a conversation that holds n tool results.
 
 STEPS, each an object with one of these keys:
   {"text": "..."}                      a text block (partial events + assistant line)
@@ -366,6 +371,19 @@ def main():
     if script_path:
         with open(script_path) as f:
             steps = json.load(f)
+    # {"rounds": [steps, steps, ...]}: round n answers a conversation holding
+    # n tool results (the last round repeats), so one script plays a whole
+    # agent turn across its fresh processes.
+    text = "".join(block.get("text", "") for block in messages[0]["message"]["content"] if block.get("type") == "text")
+    if isinstance(steps, dict):
+        rounds = steps["rounds"]
+        steps = rounds[min(text.count("\n## Tool result ("), len(rounds) - 1)]
+    runs = os.environ.get("FAKECLAUDE_RUNS")
+    if runs:
+        with open(runs, "a") as f:
+            f.write(json.dumps({"round_text_has_tool_result": "## Tool result (" in text,
+                                "text": text, "tools": [t[len(PREFIX):] for t in tools],
+                                "argv": sys.argv[1:]}) + "\n")
     out = Output("--include-partial-messages" in flags, model)
     for step in steps:
         if "text" in step:

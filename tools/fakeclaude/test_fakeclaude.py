@@ -114,6 +114,15 @@ class FakeClaudeTest(unittest.TestCase):
                                            "tools/list", "tools/call"])
         self.assertEqual(captured["tool_call_outcomes"], [["answered", 200]])
 
+    def test_rounds_follow_the_tool_results_in_the_transcript(self):
+        script = {"rounds": [[{"result": "first"}], [{"result": "second"}]]}
+        transcript = "This is the conversation so far\n\n## User\n\nhi\n\n## Tool result (grep, call c)\n\n```\nx\n```"
+        stdin = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": transcript}]}}) + "\n"
+        _, lines, _ = self.run_fake(BASE, script)
+        self.assertEqual(lines[-1]["result"], "first")
+        _, lines, _ = self.run_fake(BASE, script, stdin)
+        self.assertEqual(lines[-1]["result"], "second")
+
     def test_not_logged_in_prints_the_observed_lines_and_exits_1(self):
         code, lines, _ = self.run_fake(BASE, [{"not_logged_in": True}])
         self.assertEqual(code, 1)
