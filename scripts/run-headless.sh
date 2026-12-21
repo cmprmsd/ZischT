@@ -48,6 +48,14 @@ app_pid=$!
 sleep "$seconds"
 
 # Optional UI steps (xdotool clicks, extra screenshots via scripts/ui-shot.sh).
+# Keys pressed before the shell has started can be lost or stall its start, so
+# wait up to 60 s more for the app to log that the shell is ready.
+if [[ -n "${WARP_UI_SCRIPT:-}" ]]; then
+    for _ in $(seq 60); do
+        grep -rqsF --include='*.log' 'Received Bootstrapped hook' "$home" && break
+        sleep 1
+    done
+fi
 if [[ -n "${WARP_UI_SCRIPT:-}" ]]; then
     WARP_OUT="$out" bash "$WARP_UI_SCRIPT" || echo "ui script failed" >&2
 fi
