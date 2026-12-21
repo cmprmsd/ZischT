@@ -16,8 +16,6 @@ sets the permission nor retires the box, and an Allow with the box unticked
 leaves the profile as it is. A tick applies to the card it was given on: a
 new blocked write or read starts unticked even if an earlier card was left
 ticked. Ticking a box and allowing behaves as before.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  app/src/ai/blocklist/block/cli.rs | 94 +++++++++++++++++++++----------
  1 file changed, 65 insertions(+), 29 deletions(-)

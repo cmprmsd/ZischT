@@ -13,8 +13,6 @@ drawn by the CLI view's own helper, control bytes visible. The card shows the
 whole input, with no height cap (the server bounds it at 4 KB), so no part
 of what Run would send is hidden. Writes the profile auto-approves and the
 CLI-subagent view are unchanged.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  app/src/ai/blocklist/block.rs                 |  3 +
  app/src/ai/blocklist/block/cli.rs             | 15 ++--

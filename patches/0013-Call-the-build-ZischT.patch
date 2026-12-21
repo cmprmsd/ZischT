@@ -26,8 +26,6 @@ the keyring fallback key derivation, warp.sqlite, WARP.md/.warp, the stock
 WARP_SERVER_ROOT_URL family of variables, the remote-server directory
 ~/.warp-dev/remote-server (shared with the remote binary), and the
 warpctrl-oss control command name (no wrapper exists in a Linux build).
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  app/Cargo.toml                                | 12 ++++-----
  app/src/auth/auth_manager.rs                  |  4 +--

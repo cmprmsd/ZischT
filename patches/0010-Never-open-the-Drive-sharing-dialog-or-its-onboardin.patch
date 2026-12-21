@@ -6,8 +6,6 @@ Subject: [PATCH] Never open the Drive sharing dialog or its onboarding block
 
 There are no other users to share with, so toggle_share_dialog and the
 first-object sharing onboarding block return early without Warp accounts.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  app/src/drive/index.rs    | 5 +++++
  app/src/workspace/view.rs | 5 +++++

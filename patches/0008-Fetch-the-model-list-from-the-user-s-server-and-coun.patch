@@ -8,8 +8,6 @@ In the login-free build with a configured server, ask the server for the
 model choices once at start. NetworkManager states 50, 60 and 70 now count
 as online, so a machine reaching only a LAN or localhost server still sends
 prompts.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  app/src/auth/auth_manager.rs                  |  9 +++++++++
  .../team_workspace_settings.rs                |  2 +-

@@ -12,8 +12,6 @@ disables are now locked so nothing can enable them later.
 The cloud agent hint on the start pages is shown only where the cloud key
 binding is active. The model specs panel no longer mentions Warp benchmarks
 or credits and is left out when the server sends no ratings.
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
  app/src/ai/blocklist/agent_view/mod.rs        | 10 +++
  .../blocklist/agent_view/zero_state_block.rs  | 78 +++++++++----------
