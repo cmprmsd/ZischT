@@ -14,7 +14,7 @@ Options (before the command):
   --server URL                 default http://127.0.0.1:8787
   --token-file PATH            file holding the token (first line)
 
-The token comes from WARP_LOCAL_TOKEN or --token-file, never from the command
+The token comes from ZISCHT_TOKEN or --token-file, never from the command
 line, where `ps` would show it. It is never printed. Object content is not
 printed either: only typenames, uids and titles.
 
@@ -45,7 +45,7 @@ def read_token(path):
         with open(path, encoding="utf-8") as handle:
             line = handle.readline().strip()
         return line or None
-    return os.environ.get("WARP_LOCAL_TOKEN") or None
+    return os.environ.get("ZISCHT_TOKEN") or None
 
 
 def split_server(url):

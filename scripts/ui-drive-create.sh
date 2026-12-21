@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Open the Warp Drive panel and create the workflow e2e-workflow (command
+# Open the Drive panel and create the workflow e2e-workflow (command
 # "echo e2e-workflow-body") and the notebook e2e-notebook (text "e2e notebook
-# body"), taking a screenshot after each step. Run through WARP_UI_SCRIPT of
+# body"), taking a screenshot after each step. Run through ZISCHT_UI_SCRIPT of
 # run-headless.sh. Positions are for the 1280x800 window with the Drive panel
 # empty apart from the default "MCP Servers" and "Rules" entries.
 set -uo pipefail

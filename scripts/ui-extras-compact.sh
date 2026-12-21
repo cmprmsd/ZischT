@@ -14,7 +14,7 @@
 #   UI_COMPACT_SUMMARY "x y" of the "Conversation summarized" row, clicked
 #                     to open it (default "142 628"; compact-5-summary-open)
 #   UI_COMPACT_PROMPT the /compact instructions (default "keep the tokens")
-# Run through WARP_UI_SCRIPT of run-headless.sh.
+# Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 shot() { "$here/ui-shot.sh" "$1"; }

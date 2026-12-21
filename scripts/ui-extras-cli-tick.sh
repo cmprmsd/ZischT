@@ -7,14 +7,15 @@
 # second card (tick-3, must show the box unticked), clicks the box once
 # (tick-4, must show it ticked) and leaves with ctrl+c again (tick-5).
 # For each screenshot the box's mean brightness is appended to
-# $WARP_OUT/tick-box.txt as "<name> <mean>" (e2e-extras.sh judges it), and the
+# $ZISCHT_OUT/tick-box.txt as "<name> <mean>" (e2e-extras.sh judges it), and the
 # terminal's write_to_pty setting and speedbump preference after the last
-# ctrl+c to $WARP_OUT/tick-states.txt.
+# ctrl+c to $ZISCHT_OUT/tick-states.txt.
 #   UI_TICK_BOX   x,y of the box's centre (default 934,762)
-# Run through WARP_UI_SCRIPT of run-headless.sh.
+# Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out="${WARP_OUT:-/work/build}"
+source "$here/names.sh"
+out="${ZISCHT_OUT:-/work/build}"
 box="${UI_TICK_BOX:-934,762}"
 bx="${box%,*}" by="${box#*,}"
 # The pointer is moved off afterwards: a hovered box is lighter.
@@ -32,14 +33,14 @@ shot() {
         -format '%[fx:mean]' info:)"
     echo "$1 $mean" >>"$out/tick-box.txt"
 }
-rm -f "$out/tick-box.txt" "$out/tick-states.txt" /tmp/warp-cli-e2e.out
+rm -f "$out/tick-box.txt" "$out/tick-states.txt" /tmp/zischt-cli-e2e.out
 
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 click 800 500
 sleep 0.5
-xdotool type --delay 30 "sh -c 'read x; echo got-\$x; read y; echo got-\$y; echo \"\$x-\$y\" >/tmp/warp-cli-e2e.out'"
+xdotool type --delay 30 "sh -c 'read x; echo got-\$x; read y; echo got-\$y; echo \"\$x-\$y\" >/tmp/zischt-cli-e2e.out'"
 xdotool key Return
 sleep 3
 xdotool key ctrl+shift+Return
@@ -65,11 +66,11 @@ xdotool key ctrl+c
 sleep 3
 shot tick-5-card-gone
 {
-    state=absent; [[ -e /tmp/warp-cli-e2e.out ]] && state=present
+    state=absent; [[ -e /tmp/zischt-cli-e2e.out ]] && state=present
     echo "command output file: $state"
-    grep -h 'write_to_pty' "${WARP_HOME:-/tmp/warp-home}/.config/warp-terminal-local/settings.toml" 2>/dev/null \
+    grep -h 'write_to_pty' "${ZISCHT_HOME:-/tmp/zischt-home}/.config/$TERMINAL_XDG_NAME/settings.toml" 2>/dev/null \
         || echo "settings.toml: no write_to_pty"
     grep -o '"ShouldShowAgentModeWriteToPtySpeedbump"[^,}]*' \
-        "${WARP_HOME:-/tmp/warp-home}/.config/warp-terminal-local/user_preferences.json" 2>/dev/null \
+        "${ZISCHT_HOME:-/tmp/zischt-home}/.config/$TERMINAL_XDG_NAME/user_preferences.json" 2>/dev/null \
         || echo "ShouldShowAgentModeWriteToPtySpeedbump: not set"
 } >"$out/tick-states.txt"

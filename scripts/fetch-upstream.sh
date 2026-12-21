@@ -8,8 +8,8 @@ url="https://github.com/warpdotdev/warp.git"
 if [[ ! -d "$root/upstream/.git" ]]; then
     git init -q -b local "$root/upstream"
     git -C "$root/upstream" remote add origin "$url"
-    git -C "$root/upstream" config user.name "warp-local"
-    git -C "$root/upstream" config user.email "warp-local@localhost"
+    git -C "$root/upstream" config user.name "ZischT"
+    git -C "$root/upstream" config user.email "zischt@localhost"
 fi
 if ! git -C "$root/upstream" cat-file -e "${pin}^{commit}" 2>/dev/null; then
     git -C "$root/upstream" fetch -q --depth 1 origin "$pin"

@@ -148,7 +148,7 @@ class MockLlmTest(unittest.TestCase):
                 {"role": "user", "content": "run it"},
                 {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
                     "function": {"name": "run_shell_command", "arguments": "{}"}}]},
-                {"role": "tool", "tool_call_id": "c1", "content": "warp-local-proof"},
+                {"role": "tool", "tool_call_id": "c1", "content": "zischt-proof"},
             ],
             model="beta",
             tools=["run_shell_command", "grep"],
@@ -159,7 +159,7 @@ class MockLlmTest(unittest.TestCase):
         self.assertEqual(lines[0]["model"], "beta")
         self.assertEqual(lines[0]["roles"], ["system", "user", "assistant", "tool"])
         self.assertEqual(lines[0]["tools"], ["run_shell_command", "grep"])
-        self.assertEqual(lines[0]["last_content"], "warp-local-proof")
+        self.assertEqual(lines[0]["last_content"], "zischt-proof")
         self.assertEqual(lines[0]["user_contents"], ["run it"])
 
     def test_command_id_placeholder_is_filled_from_the_last_tool_message(self):

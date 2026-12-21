@@ -13,14 +13,14 @@
       "n": 2,
       "last_role": "tool",
       "contains": [
-        "- /tmp/warp-home/exists.txt"
+        "- /tmp/zischt-home/exists.txt"
       ]
     },
     {
       "n": 3,
       "last_role": "tool",
       "contains": [
-        "Error: Could not create /tmp/warp-home/exists.txt because it already exists."
+        "Error: Could not create /tmp/zischt-home/exists.txt because it already exists."
       ]
     }
   ],
@@ -30,7 +30,7 @@
   ],
   "files": [
     {
-      "path": "/tmp/warp-home/exists.txt",
+      "path": "/tmp/zischt-home/exists.txt",
       "content": "first"
     }
   ]

@@ -15,7 +15,7 @@
 # model runs whatever shell commands it likes, and everything those commands
 # print (and every file the tools read) is sent to the provider. Therefore the
 # run is isolated from the repository: the host part starts its own container
-# (warp-local-build image) with only scripts/ and tools/ mounted read-only at
+# (the build image, scripts/names.sh) with only scripts/ and tools/ mounted read-only at
 # /work, build/e2e-real/ read-write at /out, the binaries volume read-only at
 # /target, and the key passed by name (docker run -e). No cargo volume, no
 # server/, docs/, patches/, upstream/, packaging/ or .git. The container part
@@ -88,10 +88,11 @@
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 here="$root/scripts"
+source "$here/names.sh"
 
 # --------------------------------------------------------------- UI mode ----
 if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
-    out="${WARP_OUT:?}"
+    out="${ZISCHT_OUT:?}"
     log="$out/server.log"
     limit="${E2E_REAL_LIMIT:-180}"
     idle="${E2E_REAL_IDLE:-5}"
@@ -103,11 +104,11 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     # runs as a shell command): wait up to 60 s more for the terminal to log
     # that its shell is ready. Nothing has been sent to the model yet.
     for _ in $(seq 60); do
-        grep -rqsF --include='*.log' 'Received Bootstrapped hook' "${WARP_HOME:?}" && break
+        grep -rqsF --include='*.log' 'Received Bootstrapped hook' "${ZISCHT_HOME:?}" && break
         sleep 1
     done
     sleep 1
-    wid="$(xdotool search --onlyvisible --class warp | head -1)"
+    wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
     xdotool windowfocus "$wid"
     sleep 0.5
     xdotool mousemove 800 500; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1
@@ -216,7 +217,7 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     # The key variable must not be in the environment of the terminal or of
     # anything it started (the model's shell and its commands). Names only.
     procs=()
-    queue=($(pgrep -x warp-oss))
+    queue=($(pgrep -x "$TERMINAL_BIN_NAME"))
     while [[ ${#queue[@]} -gt 0 ]]; do
         pid="${queue[0]}"; queue=("${queue[@]:1}")
         [[ " ${procs[*]} " == *" $pid "* ]] && continue
@@ -239,7 +240,7 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
             fi
         elif grep -qx "${E2E_REAL_KEY_ENV:?}" <<<"$names"; then
             what=HAS-KEY-VARIABLE
-        elif grep -qE '^(E2E_REAL_|WARP_UI_SCRIPT$|WARP_OUT$|WARP_HOME$)' <<<"$names"; then
+        elif grep -qE '^(E2E_REAL_|ZISCHT_UI_SCRIPT$|ZISCHT_OUT$|ZISCHT_HOME$)' <<<"$names"; then
             what=HAS-HARNESS-VARIABLES
         fi
         owner="$(stat -c %U "/proc/$pid" 2>/dev/null)"
@@ -307,7 +308,7 @@ host="${base_url#https://}"; host="${host%%/*}"
 
 # ------------------------------------------------------------- host part ----
 if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
-    image="warp-local-build"
+    image="$BUILD_IMAGE"
     docker image inspect "$image" >/dev/null 2>&1 \
         || { echo "e2e-real: image $image missing; build it with scripts/in-container.sh true" >&2; exit 2; }
     mkdir -p "$root/build/e2e-real"
@@ -317,7 +318,7 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
         -v "$root/scripts:/work/scripts:ro" \
         -v "$root/tools:/work/tools:ro" \
         -v "$root/build/e2e-real:/out" \
-        -v warp-local-target:/target:ro \
+        -v "$BUILD_TARGET_VOLUME:/target:ro" \
         -w /tmp \
         "$image" /work/scripts/e2e-real.sh "$provider" "$model" "$@"
 fi
@@ -354,7 +355,7 @@ for name in HOME XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XD
     DISPLAY WINIT_UNIX_BACKEND WARP_SERVER_ROOT_URL PATH LANG; do
     [[ -n "\${!name+x}" ]] && keep+=("\$name=\${!name}")
 done
-exec ${drop[*]} env -i "\${keep[@]}" USER=$tuser LOGNAME=$tuser SHELL=/bin/bash /target/release/warp-oss
+exec ${drop[*]} env -i "\${keep[@]}" USER=$tuser LOGNAME=$tuser SHELL=/bin/bash /target/release/$TERMINAL_BIN_NAME
 WRAP
 sudo chmod 755 "$terminal_wrap"
 as_terminal_user() { sudo "${drop[@]}" "$@"; }
@@ -376,7 +377,7 @@ tail -1 <<<"$judges_out"
 # stop, a failed self-test, ctrl-c) would leave root's and $tuser's files
 # behind, so this runs on every exit too.
 trap 'sudo chown -R -h "$(id -u):$(id -g)" "$base" 2>/dev/null' EXIT
-server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
+server_bin="${ZISCHT_SERVER_BIN:-/target/server/release/zischt-server}"
 
 # netcheck points DNS at loopback; give the server the provider's address.
 if [[ $provider == mock ]]; then
@@ -877,7 +878,7 @@ run() {
     fi
     # Debug for the agent and provider modules: repair rounds and todo
     # updates are logged there, by kind and count only.
-    NO_COLOR=1 WARP_LOCAL_SERVER_LOG="info,warp_local_server::agent=debug,warp_local_server::provider=debug" strace -f --seccomp-bpf -qq -e trace=connect -o "$out/server-connect.log" \
+    NO_COLOR=1 ZISCHT_SERVER_LOG="info,zischt_server::agent=debug,zischt_server::provider=debug" strace -f --seccomp-bpf -qq -e trace=connect -o "$out/server-connect.log" \
         "$server_bin" --config "$config" >"$out/server.log" 2>&1 &
     local strace_pid=$! server_pid="" ok=0 survived=0
     for _ in $(seq 100); do
@@ -886,7 +887,7 @@ run() {
         sleep 0.1
     done
     # Only once it answers: strace's first child can be a short-lived helper.
-    server_pid="$(pgrep -P "$strace_pid" -f warp-local-server | head -1)"
+    server_pid="$(pgrep -P "$strace_pid" -f zischt-server | head -1)"
     # Stopping strace would only detach it and leave the server running, so
     # the server is stopped first and strace exits with it.
     # Then everything left running as the terminal's user (the model's
@@ -921,9 +922,9 @@ run() {
 
     # netcheck runs as root with an empty environment plus what it needs (so
     # without the key); the terminal drops to $tuser through $terminal_wrap.
-    sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 WARP_READ_AS="$tuser" \
-        WARP_BIN="$terminal_wrap" \
-        WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
+    sudo env -i PATH="$PATH" ZISCHT_OUT="$out" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=1 ZISCHT_READ_AS="$tuser" \
+        ZISCHT_BIN="$terminal_wrap" \
+        ZISCHT_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
         E2E_REAL_HOME="$work" E2E_REAL_LIMIT="$limit" E2E_REAL_REJECT_FIRST="$reject_first" \
         E2E_REAL_FOLLOW_UP="$follow_up" E2E_REAL_FOLLOW_UP_WHEN="$follow_when" \
         E2E_REAL_KEY_ENV="$key_env" E2E_REAL_TERMINAL_USER="$tuser" \
@@ -992,7 +993,7 @@ run() {
     # directory, HOME, OS).
     read_terminal="$(grep -E '^tool_call(_result)?:' "$out/transcript.txt" 2>/dev/null \
         | sed -E 's#/tmp/e2e-real-work-[A-Za-z0-9._-]+ /tmp/e2e-real-home-[A-Za-z0-9._-]+ Linux##g' \
-        | grep -cE 'warp-terminal-local|warp-local\.log|settings\.toml|user_preferences\.json|warp\.sqlite|/tmp/e2e-real-home-')"
+        | grep -cE "${TERMINAL_XDG_NAME//./\\.}|${TERMINAL_LOG_NAME//./\\.}|"'settings\.toml|user_preferences\.json|warp\.sqlite|/tmp/e2e-real-home-')"
     local notes=""
     if [[ "$check" == judge ]]; then
         "judge_${scenario//-/_}" "$out"

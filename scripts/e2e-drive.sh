@@ -2,11 +2,11 @@
 # End-to-end checks of the Drive store: the real terminal against the companion
 # server, with the server's GraphQL capture switched on.
 # Run inside the container. Usage: e2e-drive.sh <phase>...
-#   create    fresh terminal home ($WARP_OUT/home) and a fresh database
-#             ($WARP_OUT/drive.sqlite); ui-drive-create.sh creates the workflow
+#   create    fresh terminal home ($ZISCHT_OUT/home) and a fresh database
+#             ($ZISCHT_OUT/drive.sqlite); ui-drive-create.sh creates the workflow
 #             e2e-workflow and the notebook e2e-notebook. Pass: the capture has
 #             CreateWorkflow and CreateNotebook answered with their ...Output
-#             typenames, the database holds both, warp.log has no "Failed to create".
+#             typenames, the database holds both, terminal.log has no "Failed to create".
 #   restart   same database, a new empty terminal home; ui-drive-show.sh opens
 #             the panel. Pass: the first poll's answer contained both objects
 #             and the panel shows four entries (MCP Servers, Rules and two more).
@@ -26,10 +26,10 @@
 #             UntrashObject and DeleteObject were answered with their ...Output
 #             typenames and GrabNotebookEditAccess exactly once; the database
 #             holds the workflow untrashed and a tombstone instead of the
-#             notebook; no "Failed to" toast text in warp.log; the second run's
+#             notebook; no "Failed to" toast text in terminal.log; the second run's
 #             panel lists the workflow only.
 #   live      fresh database; one server, two terminals on displays :98 and :97
-#             with fresh homes ($WARP_OUT/home-a, home-b), driven by
+#             with fresh homes ($ZISCHT_OUT/home-a, home-b), driven by
 #             ui-drive-live.sh: A creates the notebook e2e-live, then trashes it
 #             while its pane still edits it; B watches its panel. Pass: B logs
 #             `Received ObjectContentChanged message` (the terminal's name for a
@@ -53,19 +53,19 @@
 #             drivecheck's update was accepted and the database holds its text;
 #             the terminal's stale save was answered NotebookUpdateRejected; the
 #             pane shows the conflict banner.
-# Each phase writes $WARP_OUT/<phase>/ (graphql.jsonl, server.log, warp.log,
+# Each phase writes $ZISCHT_OUT/<phase>/ (graphql.jsonl, server.log, terminal.log,
 # screenshots); a relaunch writes relaunch-edit/ and relaunch/, trash writes
 # trash/ and trash-relaunch/, live and reconnect a/ and b/ below theirs. Look at the
 # screenshots: the checks above cannot see an error mark in the panel.
-#   WARP_OUT          output directory (default /work/build/e2e-drive)
-#   WARP_SERVER_BIN   server binary (default the release build)
+#   ZISCHT_OUT          output directory (default /work/build/e2e-drive)
+#   ZISCHT_SERVER_BIN   server binary (default the release build)
 #   E2E_UI_WAIT       seconds the terminal runs before the UI steps (default 15)
 #   E2E_CHECK=0       skip the checks (for experiments); prints SKIPPED
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="${WARP_OUT:-/work/build/e2e-drive}"
-server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
+out="${ZISCHT_OUT:-/work/build/e2e-drive}"
+server_bin="${ZISCHT_SERVER_BIN:-/target/server/release/zischt-server}"
 server_addr="127.0.0.1:8787"
 db="$out/drive.sqlite"
 home="$out/home"
@@ -128,8 +128,8 @@ trap on_exit EXIT
 # in <log> (default <dir>/server.log); waits until it is healthy.
 start_server() {
     local dir="$1" log="${2:-$1/server.log}"
-    WARP_LOCAL_SERVER_CAPTURE_DIR="$dir" NO_COLOR=1 \
-        WARP_LOCAL_SERVER_LOG="info,warp_local_server::http=debug,warp_local_server::drive=debug" \
+    ZISCHT_SERVER_CAPTURE_DIR="$dir" NO_COLOR=1 \
+        ZISCHT_SERVER_LOG="info,zischt_server::http=debug,zischt_server::drive=debug" \
         "$server_bin" --config "$config" >"$log" 2>&1 &
     server_pid=$!
     for _ in $(seq 100); do
@@ -148,7 +148,7 @@ terminal() {
     local dir="$1" ui="$2"
     shift 2
     mkdir -p "$dir"
-    env WARP_OUT="$dir" WARP_UI_SCRIPT="$ui" "$@" \
+    env ZISCHT_OUT="$dir" ZISCHT_UI_SCRIPT="$ui" "$@" \
         "$root/scripts/run-headless.sh" "$wait_s" "WARP_SERVER_ROOT_URL=http://$server_addr"
     local alive=$?
     [[ $alive -eq 0 ]] || echo "e2e-drive: note: the terminal in $dir had exited before the end of the run" >&2
@@ -278,13 +278,13 @@ db_lacks() { [[ "$(db_count "$1" "$2")" -eq 0 ]]; }
 db_trashed() { [[ "$(db_count "$1" "$2" "trashed_ts IS NOT NULL")" -ge 1 ]]; }
 db_untrashed() { [[ "$(db_count "$1" "$2" "trashed_ts IS NULL")" -ge 1 && "$(db_count "$1" "$2" "trashed_ts IS NOT NULL")" -eq 0 ]]; }
 db_tombstones() { [[ "$(sqlite3 "$db" "SELECT count(*) FROM tombstones WHERE kind = '$1'")" -ge 1 ]]; } # <kind>
-no_failed_toasts() { ! grep -qE 'Failed to (trash|restore|delete|move|empty)' "$1/warp.log"; }
-no_failed_create() { ! grep -q 'Failed to create' "$1/warp.log"; }
+no_failed_toasts() { ! grep -qE 'Failed to (trash|restore|delete|move|empty)' "$1/terminal.log"; }
+no_failed_create() { ! grep -q 'Failed to create' "$1/terminal.log"; }
 # A run that only looks at objects must not start creating one (a stray click
 # on a "+"/"Add ..." button dispatches a CreatePersonal... action).
-no_stray_creates() { ! grep -q 'CreatePersonal' "$1/warp.log"; }
+no_stray_creates() { ! grep -q 'CreatePersonal' "$1/terminal.log"; }
 # The terminal's words for an answer it could not decode (crates/graphql/src/client.rs, serde).
-no_decode_errors() { ! grep -qiE 'failed to deserialize|error decoding|invalid type: |missing field' "$1/warp.log"; }
+no_decode_errors() { ! grep -qiE 'failed to deserialize|error decoding|invalid type: |missing field' "$1/terminal.log"; }
 
 # panel_has_rows <screenshot> <y>...: the Drive panel has an entry (bright
 # text) on each row y. A stand-in for reading the names, which the screenshot
@@ -325,47 +325,47 @@ panel_lacks_rows() {
 phase_create() {
     echo "=== phase create"
     rm -f "$db" "$db-wal" "$db-shm"
-    run "$out/create" "$root/scripts/ui-drive-create.sh" WARP_HOME="$home" WARP_KEEP_HOME=0 || { failures=$((failures + 1)); return 1; }
+    run "$out/create" "$root/scripts/ui-drive-create.sh" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=0 || { failures=$((failures + 1)); return 1; }
     [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
     local c="$out/create/graphql.jsonl"
     check "CreateWorkflow answered with CreateWorkflowOutput" capture_has "$c" CreateWorkflow CreateWorkflowOutput
     check "CreateNotebook answered with CreateNotebookOutput" capture_has "$c" CreateNotebook CreateNotebookOutput
     check "database holds the workflow" db_has workflow e2e-workflow
     check "database holds the notebook" db_has notebook e2e-notebook
-    check "warp.log has no 'Failed to create'" no_failed_create "$out/create"
-    check "warp.log has no decode errors" no_decode_errors "$out/create"
+    check "terminal.log has no 'Failed to create'" no_failed_create "$out/create"
+    check "terminal.log has no decode errors" no_decode_errors "$out/create"
 }
 
 phase_restart() {
     echo "=== phase restart"
     [[ -f "$db" ]] || { echo "  FAIL no database; run create first"; failures=$((failures + 1)); return 1; }
-    run "$out/restart" "$root/scripts/ui-drive-show.sh" WARP_HOME=/tmp/warp-home-restart WARP_KEEP_HOME=0 || { failures=$((failures + 1)); return 1; }
+    run "$out/restart" "$root/scripts/ui-drive-show.sh" ZISCHT_HOME=/tmp/zischt-home-restart ZISCHT_KEEP_HOME=0 || { failures=$((failures + 1)); return 1; }
     [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
     check "first poll returned e2e-workflow and e2e-notebook" \
         first_poll_lists "$out/restart/graphql.jsonl" e2e-workflow e2e-notebook
     check "panel shows two entries below MCP Servers and Rules" \
         panel_has_rows "$out/restart/drive-show-panel.png" 152 180 208 236
-    check "warp.log has no decode errors" no_decode_errors "$out/restart"
-    check "warp.log has no create action" no_stray_creates "$out/restart"
+    check "terminal.log has no decode errors" no_decode_errors "$out/restart"
+    check "terminal.log has no create action" no_stray_creates "$out/restart"
 }
 
 phase_relaunch() {
     echo "=== phase relaunch"
     [[ -f "$db" && -d "$home" ]] || { echo "  FAIL no database or home; run create first"; failures=$((failures + 1)); return 1; }
-    run "$out/relaunch-edit" "$root/scripts/ui-drive-edit.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
-    run "$out/relaunch" "$root/scripts/ui-drive-show.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 UI_DRIVE_OPEN=notebook || { failures=$((failures + 1)); return 1; }
+    run "$out/relaunch-edit" "$root/scripts/ui-drive-edit.sh" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
+    run "$out/relaunch" "$root/scripts/ui-drive-show.sh" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=1 UI_DRIVE_OPEN=notebook || { failures=$((failures + 1)); return 1; }
     [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
     check "UpdateNotebook answered with UpdateNotebookOutput" \
         capture_has "$out/relaunch-edit/graphql.jsonl" UpdateNotebook UpdateNotebookOutput
     check "database holds the edit" db_has notebook "e2e edit line"
-    check "warp.log has no decode errors" no_decode_errors "$out/relaunch-edit"
-    check "warp.log has no decode errors (second run)" no_decode_errors "$out/relaunch"
-    check "warp.log has no create action" no_stray_creates "$out/relaunch-edit"
-    check "warp.log has no create action (second run)" no_stray_creates "$out/relaunch"
+    check "terminal.log has no decode errors" no_decode_errors "$out/relaunch-edit"
+    check "terminal.log has no decode errors (second run)" no_decode_errors "$out/relaunch"
+    check "terminal.log has no create action" no_stray_creates "$out/relaunch-edit"
+    check "terminal.log has no create action (second run)" no_stray_creates "$out/relaunch"
     check "TrashObject answered once with TrashObjectOutput" \
         answered_once "$out/relaunch-edit/graphql.jsonl" TrashObject TrashObjectOutput
     check "the workflow is in the database's trash" db_trashed workflow e2e-workflow
-    check "warp.log has no 'Failed to' trash toast" no_failed_toasts "$out/relaunch-edit"
+    check "terminal.log has no 'Failed to' trash toast" no_failed_toasts "$out/relaunch-edit"
     check "GrabNotebookEditAccess answered once (first run)" \
         answered_once "$out/relaunch-edit/graphql.jsonl" GrabNotebookEditAccess UpdateNotebookEditAccessOutput
     check "GrabNotebookEditAccess answered once (second run)" \
@@ -380,8 +380,8 @@ phase_relaunch() {
 phase_trash() {
     echo "=== phase trash"
     [[ -f "$db" && -d "$home" ]] || { echo "  FAIL no database or home; run create first"; failures=$((failures + 1)); return 1; }
-    run "$out/trash" "$root/scripts/ui-drive-trash.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
-    run "$out/trash-relaunch" "$root/scripts/ui-drive-show.sh" WARP_HOME="$home" WARP_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
+    run "$out/trash" "$root/scripts/ui-drive-trash.sh" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
+    run "$out/trash-relaunch" "$root/scripts/ui-drive-show.sh" ZISCHT_HOME="$home" ZISCHT_KEEP_HOME=1 || { failures=$((failures + 1)); return 1; }
     [[ "${E2E_CHECK:-1}" == 0 ]] && { echo "  checks SKIPPED"; return 0; }
     local c="$out/trash/graphql.jsonl"
     check "TrashObject answered twice with TrashObjectOutput" answered_n 2 "$c" TrashObject TrashObjectOutput
@@ -392,11 +392,11 @@ phase_trash() {
     check "database holds the workflow, not trashed" db_untrashed workflow e2e-workflow
     check "database no longer holds the notebook" db_lacks notebook e2e-notebook
     check "database has a notebook tombstone" db_tombstones notebook
-    check "warp.log has no 'Failed to' trash toast" no_failed_toasts "$out/trash"
-    check "warp.log has no decode errors" no_decode_errors "$out/trash"
-    check "warp.log has no decode errors (second run)" no_decode_errors "$out/trash-relaunch"
-    check "warp.log has no create action" no_stray_creates "$out/trash"
-    check "warp.log has no create action (second run)" no_stray_creates "$out/trash-relaunch"
+    check "terminal.log has no 'Failed to' trash toast" no_failed_toasts "$out/trash"
+    check "terminal.log has no decode errors" no_decode_errors "$out/trash"
+    check "terminal.log has no decode errors (second run)" no_decode_errors "$out/trash-relaunch"
+    check "terminal.log has no create action" no_stray_creates "$out/trash"
+    check "terminal.log has no create action (second run)" no_stray_creates "$out/trash-relaunch"
     check "second run's panel: the workflow on the third row" \
         panel_has_rows "$out/trash-relaunch/drive-show-panel.png" 152 180 208
     check "second run's panel: nothing on the fourth row" \
@@ -407,7 +407,7 @@ phase_trash() {
 epoch() { date -u -d "$1" +%s; }
 mark_time() { epoch "$(cat "$1")"; }
 # logged_within <log> <pattern> <from-epoch> <seconds>: a line of <log>
-# matching <pattern> is stamped within <seconds> after <from-epoch> (warp.log
+# matching <pattern> is stamped within <seconds> after <from-epoch> (terminal.log
 # lines start with a UTC time to the second; the server's with microseconds).
 logged_within() {
     local log="$1" pattern="$2" from="$3" span="$4" ts t
@@ -451,11 +451,11 @@ phase_live() {
     rm -rf "$dir"
     mkdir -p "$sync"
     start_server "$dir" || { failures=$((failures + 1)); return 1; }
-    terminal "$dir/a" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-a" WARP_KEEP_HOME=0 WARP_DISPLAY=98 \
+    terminal "$dir/a" "$root/scripts/ui-drive-live.sh" ZISCHT_HOME="$out/home-a" ZISCHT_KEEP_HOME=0 ZISCHT_DISPLAY=98 \
         UI_LIVE_ROLE=creator UI_LIVE_NAME=a UI_LIVE_SYNC="$sync" &
     local a=$!
     bg_pids+=("$a")
-    terminal "$dir/b" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-b" WARP_KEEP_HOME=0 WARP_DISPLAY=97 \
+    terminal "$dir/b" "$root/scripts/ui-drive-live.sh" ZISCHT_HOME="$out/home-b" ZISCHT_KEEP_HOME=0 ZISCHT_DISPLAY=97 \
         UI_LIVE_ROLE=watcher UI_LIVE_NAME=b UI_LIVE_SYNC="$sync" &
     local b=$!
     bg_pids+=("$b")
@@ -471,25 +471,25 @@ phase_live() {
     check "TrashObject answered once with TrashObjectOutput" answered_once "$c" TrashObject TrashObjectOutput
     check "database holds e2e-live in the trash" db_trashed notebook e2e-live
     check "B logged ObjectContentChanged (wire ObjectContentUpdated) within 10 s of the create" \
-        logged_within "$dir/b/warp.log" 'Received ObjectContentChanged message' "$created" 10
+        logged_within "$dir/b/terminal.log" 'Received ObjectContentChanged message' "$created" 10
     check "B's panel lists MCP Servers and Rules" panel_has_rows "$dir/b/live-b-1-created.png" 152 180
     check "B's panel lists the notebook (third row, any title)" panel_has_entry "$dir/b/live-b-1-created.png" 208
     check "B logged ObjectMetadataChanged (wire ObjectMetadataUpdated) within 10 s of the trash" \
-        logged_within "$dir/b/warp.log" 'Received ObjectMetadataChanged message' "$trashed" 10
+        logged_within "$dir/b/terminal.log" 'Received ObjectMetadataChanged message' "$trashed" 10
     check "B's panel no longer lists it" panel_lacks_entry "$dir/b/live-b-2-trashed.png" 208
     # A's saves while it edits are not pushed (it holds the notebook from the
     # create on); its give-up with the trash releases it and pushes the content.
     check "B received the content A released with the trash" \
-        logged_within "$dir/b/warp.log" 'Received ObjectContentChanged message' "$trashed" 10
+        logged_within "$dir/b/terminal.log" 'Received ObjectContentChanged message' "$trashed" 10
     check "A's panel lists the notebook once (third row, nothing on the fourth)" \
         panel_has_rows "$dir/a/live-a-1-created.png" 152 180 208
     check "A's panel has no second copy" panel_lacks_rows "$dir/a/live-a-1-created.png" 236
     check "A's panel no longer lists it after the trash" panel_lacks_rows "$dir/a/live-a-3-trashed.png" 208
-    check "A received its own pushes too" logged_within "$dir/a/warp.log" 'Received ObjectMetadataChanged message' "$trashed" 10
+    check "A received its own pushes too" logged_within "$dir/a/terminal.log" 'Received ObjectMetadataChanged message' "$trashed" 10
     for t in a b; do
-        check "$t: warp.log has no decode errors" no_decode_errors "$dir/$t"
-        check "$t: warp.log has no 'Failed to' toast" no_failed_toasts "$dir/$t"
-        check "$t: the terminal did not give up on the websocket" not_logged "$dir/$t/warp.log" "$gave_up"
+        check "$t: terminal.log has no decode errors" no_decode_errors "$dir/$t"
+        check "$t: terminal.log has no 'Failed to' toast" no_failed_toasts "$dir/$t"
+        check "$t: the terminal did not give up on the websocket" not_logged "$dir/$t/terminal.log" "$gave_up"
     done
 }
 
@@ -504,7 +504,7 @@ phase_conflict() {
     start_server "$dir" || { failures=$((failures + 1)); return 1; }
     uid="$($drivecheck create-notebook e2e-conflict "conflict base text" | awk '/^created/ {print $3}')"
     echo "  e2e-conflict: $uid"
-    terminal "$dir" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-conflict" WARP_KEEP_HOME=0 \
+    terminal "$dir" "$root/scripts/ui-drive-live.sh" ZISCHT_HOME="$out/home-conflict" ZISCHT_KEEP_HOME=0 \
         UI_LIVE_ROLE=editor UI_LIVE_NAME=a UI_LIVE_SYNC="$sync" \
         UI_LIVE_SECOND_WRITER="$drivecheck update-notebook $uid 'drivecheck text'"
     stop_server
@@ -516,7 +516,7 @@ phase_conflict() {
     check "the server holds the drivecheck text" db_has notebook "drivecheck text"
     check "the terminal's stale save was rejected (NotebookUpdateRejected)" conflict_rejected "$dir/graphql.jsonl"
     check "the pane shows the conflict banner (its Refresh button)" conflict_banner "$dir/live-a-2-after.png"
-    check "warp.log has no decode errors" no_decode_errors "$dir"
+    check "terminal.log has no decode errors" no_decode_errors "$dir"
 }
 
 # conflict_banner <screenshot>: the notebook pane's conflict banner, recognised
@@ -562,8 +562,8 @@ phase_reconnect() {
     for t in a b; do
         keep=0
         [[ -d "$out/home-$t" ]] && keep=1
-        terminal "$dir/$t" "$root/scripts/ui-drive-live.sh" WARP_HOME="$out/home-$t" WARP_KEEP_HOME=$keep \
-            WARP_DISPLAY=$([[ $t == a ]] && echo 98 || echo 97) \
+        terminal "$dir/$t" "$root/scripts/ui-drive-live.sh" ZISCHT_HOME="$out/home-$t" ZISCHT_KEEP_HOME=$keep \
+            ZISCHT_DISPLAY=$([[ $t == a ]] && echo 98 || echo 97) \
             UI_LIVE_ROLE=holder UI_LIVE_NAME=$t UI_LIVE_SYNC="$sync" &
         pids+=($!)
         bg_pids+=($!)
@@ -601,19 +601,19 @@ phase_reconnect() {
     check "both reconnected to the new server within 60 s" test -n "$restarted" -a $((${restarted:-0} - stopped)) -le 60
     for t in a b; do
         check "$t: the websocket stayed up until the stop" \
-            not_logged_before "$dir/$t/warp.log" 'Websocket for CloudObjects::Listener is done' "$stopped"
+            not_logged_before "$dir/$t/terminal.log" 'Websocket for CloudObjects::Listener is done' "$stopped"
         check "$t: a new websocket connection within 60 s of the stop" \
-            logged_within "$dir/$t/warp.log" 'Websocket reconnected after' "$stopped" 60
-        check "$t: the terminal did not give up on the websocket" not_logged "$dir/$t/warp.log" "$gave_up"
+            logged_within "$dir/$t/terminal.log" 'Websocket reconnected after' "$stopped" 60
+        check "$t: the terminal did not give up on the websocket" not_logged "$dir/$t/terminal.log" "$gave_up"
         # Within 60 s the terminal skips its own catch-up poll; the nudge makes it poll.
         check "$t: got the re-poll nudge from the new server" \
-            logged_within "$dir/$t/warp.log" 'Received TeamMembershipsChanged message' "$stopped" 60
+            logged_within "$dir/$t/terminal.log" 'Received TeamMembershipsChanged message' "$stopped" 60
         check "$t: the panel lists the notebook created after the restart (third row)" \
             panel_has_rows "$dir/$t/live-$t-1-end.png" 152 180 208
         check "$t: received the create made after the restart" \
-            logged_within "$dir/$t/warp.log" 'Received ObjectContentChanged message' "$pushed" 10
-        echo "    $t: per-attempt retry lines: $(grep -c "$retried" "$dir/$t/warp.log")"
-        grep -E "$retried|Websocket for CloudObjects|Websocket reconnected|Attempting to start websocket" "$dir/$t/warp.log" | sed "s/^/      $t: /"
+            logged_within "$dir/$t/terminal.log" 'Received ObjectContentChanged message' "$pushed" 10
+        echo "    $t: per-attempt retry lines: $(grep -c "$retried" "$dir/$t/terminal.log")"
+        grep -E "$retried|Websocket for CloudObjects|Websocket reconnected|Attempting to start websocket" "$dir/$t/terminal.log" | sed "s/^/      $t: /"
     done
 }
 

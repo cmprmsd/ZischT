@@ -20,7 +20,7 @@
 #   UI_INPUT_RUNNING_ROW "x y" of that chevron after a reject (default "1233 680")
 #   UI_INPUT_BLOCK       "x y" in the expanded running block (default "600 785")
 #   UI_INPUT_FOLLOW_UP   the prompt sent after a reject (default "go on")
-# Run through WARP_UI_SCRIPT of run-headless.sh.
+# Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 shot() { "$here/ui-shot.sh" "$1"; }

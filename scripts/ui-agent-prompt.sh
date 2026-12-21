@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Send one agent prompt, then approve the proposed tool calls, taking a
-# screenshot after each step. Run through WARP_UI_SCRIPT of run-headless.sh.
+# screenshot after each step. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 #   UI_AGENT_ENTER_KEY    key that opens agent input (default ctrl+shift+Return)
 #   UI_AGENT_PROMPT       the prompt (default "say hello and run the proof command")
 #   UI_AGENT_APPROVE_KEY  key that runs the proposed command (default Return)
@@ -15,6 +15,7 @@
 #   UI_AGENT_STOP_MOCK=1  stop the mock provider (MOCKLLM_PID) before the prompt
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/names.sh"
 shot() { "$here/ui-shot.sh" "$1"; }
 key() { xdotool key "$1"; sleep 0.4; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
@@ -26,7 +27,7 @@ if [[ "${UI_AGENT_STOP_MOCK:-0}" == 1 ]]; then
 fi
 
 # Without a window manager nothing has keyboard focus until we give it.
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 click 800 500

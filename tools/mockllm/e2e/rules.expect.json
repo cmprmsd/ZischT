@@ -9,7 +9,7 @@
     {"n": 1, "last_role": "user",
      "contains": ["say hello"],
      "excludes": ["RULE-TOKEN-7"],
-     "system_contains": ["## Rules from Warp Drive", "### Rule: e2e-rule"],
+     "system_contains": ["## Rules from Drive", "### Rule: e2e-rule"],
      "system_matches": ["### Rule: e2e-rule\\n\\n```\\nAlways end answers with RULE-TOKEN-7\\n```"]}
   ],
   "show": [1]

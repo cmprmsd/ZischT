@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Open the Warp Drive panel and take a screenshot (drive-show-panel); with
+# Open the Drive panel and take a screenshot (drive-show-panel); with
 # UI_DRIVE_OPEN=notebook also open e2e-notebook from the panel
-# (drive-show-notebook). Run through WARP_UI_SCRIPT of run-headless.sh.
+# (drive-show-notebook). Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 #   UI_DRIVE_NOTEBOOK  x y of e2e-notebook in the panel (default 113 208, the
 #                      third entry after "MCP Servers" and "Rules")
 set -uo pipefail

@@ -12,17 +12,17 @@
 #             that attachments are data, "Exit code: 0", and the block's
 #             command and its output block-token-123 each fenced (only the
 #             output contains the token).
-#   rules     fresh Drive database; ui-rules.sh opens the Warp Drive panel,
+#   rules     fresh Drive database; ui-rules.sh opens the Drive panel,
 #             clicks "Rules", adds the rule e2e-rule "Always end answers with
 #             RULE-TOKEN-7" in the terminal's own rule editor, saves it, then
 #             starts an agent conversation ("say hello"). Pass: the database
 #             holds exactly one live JsonAIFact object with that text (printed);
 #             the server logged the request with rules=1 and no rule text (log
 #             level trace for the server's own modules); the mock's system
-#             message has the rule fenced under "## Rules from Warp Drive" and
+#             message has the rule fenced under "## Rules from Drive" and
 #             the user message does not.
 #   mcp       a fresh terminal home whose global MCP file
-#             (~/.warp-local/.mcp.json) starts tools/mockmcp/mockmcp.py, a stdio
+#             (~/$TERMINAL_HOME_DIR/.mcp.json) starts tools/mockmcp/mockmcp.py, a stdio
 #             MCP server with one tool, proof_token(), answering MCP-TOKEN-9;
 #             ui-agent-prompt.sh asks "get the mcp token" and approves the call
 #             (UI_AGENT_APPROVALS, default Return). Pass: the server logged the
@@ -72,7 +72,7 @@
 #             server.log has none of the input.
 #   cli       a prompt typed while a command runs (cli_agent_user_query):
 #             ui-extras-cli.sh runs `sh -c 'read x; echo got-$x; read y; echo
-#             got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'` in terminal mode,
+#             got-$y; echo "$x-$y" >/tmp/zischt-cli-e2e.out'` in terminal mode,
 #             switches to agent input (ctrl+shift+Return) while it waits and
 #             sends "answer the prompts of the command". The server opens a
 #             CLI sub-task; the terminal shows the answer and the write's card
@@ -101,7 +101,7 @@
 #             user message holds the sub-task's transcript (the prompt, both
 #             answers, the write, got-hello, and the second write's "no
 #             result came back"); the fourth ends with "next please"; the
-#             command wrote hello-world to /tmp/warp-cli-e2e.out; the
+#             command wrote hello-world to /tmp/zischt-cli-e2e.out; the
 #             terminal's settings.toml exists and holds write_to_pty =
 #             "always_ask" (and no "always_allow").
 #   cli-tick  a tick left on a write card that went away without Allow
@@ -198,13 +198,14 @@
 #             no ghost text or banner expected). Pass: the mock got no
 #             next-command or prompt-suggestion request and the server
 #             logged no helper line.
-# Screenshots and logs land in $WARP_OUT/<phase> (default /work/build/e2e-extras),
+# Screenshots and logs land in $ZISCHT_OUT/<phase> (default /work/build/e2e-extras),
 # which each phase clears first.
 # Exit 0 only if every phase passed.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$root/scripts/names.sh"
 fixtures="$root/tools/mockllm/e2e"
-base="${WARP_OUT:-/work/build/e2e-extras}"
+base="${ZISCHT_OUT:-/work/build/e2e-extras}"
 all=(context rules mcp input input-reject input-long cli cli-tick plan ask ask-skip ask-cancel compact helpers helpers-default)
 [[ $# -gt 0 ]] || { echo "usage: e2e-extras.sh <phase>... | all" >&2; exit 2; }
 [[ "$1" == all ]] && set -- "${all[@]}"
@@ -237,24 +238,24 @@ rules_stored() {
 }
 
 # mcp_home <out>: a fresh terminal home, outside the repository, whose global
-# Warp MCP file starts the mock MCP server; prints its path. The terminal
+# MCP file starts the mock MCP server; prints its path. The terminal
 # starts a command-line MCP server only with a PATH it stored from an earlier
 # shell session (MCPExecutionPath): a first launch on an empty home fails with
 # "PATH required to launch MCP server", so the home is seeded with one, as a
 # returning user's would be.
 mcp_home() {
-    local out="$1" home=/tmp/warp-home-mcp
+    local out="$1" home=/tmp/zischt-home-mcp
     rm -rf "$home"
-    mkdir -p "$home/.warp-local" "$home/.config/warp-terminal-local" "$out"
+    mkdir -p "$home/$TERMINAL_HOME_DIR" "$home/.config/$TERMINAL_XDG_NAME" "$out"
     rm -f "$out/mockmcp.log"
-    cat >"$home/.warp-local/.mcp.json" <<JSON
+    cat >"$home/$TERMINAL_HOME_DIR/.mcp.json" <<JSON
 {"mcpServers": {"mockmcp": {"command": "/usr/bin/python3",
   "args": ["-I", "$root/tools/mockmcp/mockmcp.py"],
   "env": {"MOCKMCP_LOG": "$out/mockmcp.log"}}}}
 JSON
     printf '{"prefs": {"MCPExecutionPath": "\\"/usr/local/bin:/usr/bin:/bin\\""}}\n' \
-        >"$home/.config/warp-terminal-local/user_preferences.json"
-    cp "$home/.warp-local/.mcp.json" "$out/mcp.json"
+        >"$home/.config/$TERMINAL_XDG_NAME/user_preferences.json"
+    cp "$home/$TERMINAL_HOME_DIR/.mcp.json" "$out/mcp.json"
     echo "$home"
 }
 
@@ -275,47 +276,47 @@ run() {
     # Nothing of an earlier run may pass for this one's output.
     [[ -n "$phase" ]] && rm -rf "${base:?}/$phase"
     case "$phase" in
-        context) ui=(WARP_UI_SCRIPT="$root/scripts/ui-attach-block.sh") ;;
+        context) ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-attach-block.sh") ;;
         rules)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-rules.sh"
-                WARP_LOCAL_SERVER_LOG="info,warp_local_server=trace")
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-rules.sh"
+                ZISCHT_SERVER_LOG="info,zischt_server=trace")
             config="$(drive_config "$base/$phase")"
             ;;
         mcp)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
                 UI_AGENT_PROMPT="get the mcp token"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
-                WARP_HOME="$(mcp_home "$base/$phase")" WARP_KEEP_HOME=1)
+                ZISCHT_HOME="$(mcp_home "$base/$phase")" ZISCHT_KEEP_HOME=1)
             ;;
         input|input-reject)
             local card=allow
             [[ "$phase" == input-reject ]] && card=reject
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
                 UI_AGENT_PROMPT="answer the prompt of a command"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 UI_AGENT_FINAL_WAIT=3 UI_INPUT_CARD="$card")
             ;;
         input-long)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-input.sh"
                 UI_AGENT_PROMPT="paste lines into a command"
                 UI_AGENT_APPROVALS="${UI_AGENT_APPROVALS:-Return}"
                 UI_AGENT_FINAL_WAIT=3 UI_INPUT_CARD=allow
                 UI_INPUT_ALLOW="${UI_INPUT_ALLOW:-1205 221}")
             ;;
         cli)
-            rm -f /tmp/warp-cli-e2e.out "$base/$phase/cli-approvals.txt"
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
-                UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/warp-cli-e2e.out'"'"
+            rm -f /tmp/zischt-cli-e2e.out "$base/$phase/cli-approvals.txt"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-cli.sh"
+                UI_CLI_COMMAND='sh -c '"'"'read x; echo got-$x; read y; echo got-$y; echo "$x-$y" >/tmp/zischt-cli-e2e.out'"'"
                 UI_AGENT_PROMPT="answer the prompts of the command"
                 UI_CLI_APPROVALS="${UI_CLI_APPROVALS:-Return Return}"
-                UI_CLI_OUT_FILE=/tmp/warp-cli-e2e.out
+                UI_CLI_OUT_FILE=/tmp/zischt-cli-e2e.out
                 UI_CLI_QUEUE="next please")
             ;;
         cli-tick)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-cli-tick.sh")
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-cli-tick.sh")
             ;;
         plan)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-agent-prompt.sh"
                 UI_AGENT_PROMPT="make a plan and track it"
                 UI_AGENT_APPROVALS=none UI_AGENT_SETTLE=8 UI_AGENT_FINAL_WAIT=3)
             config="$(drive_config "$base/$phase")"
@@ -324,23 +325,23 @@ run() {
             local keys=2 follow_up=""
             [[ "$phase" == ask-skip ]] && keys=click:1108,605
             [[ "$phase" == ask-cancel ]] && keys=ctrl+c follow_up="go on without me"
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-ask.sh"
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-ask.sh"
                 UI_AGENT_PROMPT="help me choose" UI_AGENT_SETTLE=6
                 UI_ASK_KEYS="${UI_ASK_KEYS:-$keys}" UI_ASK_FOLLOW_UP="$follow_up")
             ;;
-        compact) ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-compact.sh") ;;
+        compact) ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-compact.sh") ;;
         helpers)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers.sh")
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-helpers.sh")
             config="$(helpers_config "$base/$phase")"
             ;;
         helpers-default)
-            ui=(WARP_UI_SCRIPT="$root/scripts/ui-extras-helpers-default.sh")
+            ui=(ZISCHT_UI_SCRIPT="$root/scripts/ui-extras-helpers-default.sh")
             script=helpers
             ;;
         *) echo "e2e-extras: unknown phase $phase" >&2; return 2 ;;
     esac
     echo "=== phase $phase"
-    env "${ui[@]}" WARP_OUT="$base/$phase" MOCKLLM_SCRIPT="$fixtures/$script.script.json" \
+    env "${ui[@]}" ZISCHT_OUT="$base/$phase" MOCKLLM_SCRIPT="$fixtures/$script.script.json" \
         E2E_EXPECT="$fixtures/$phase.expect.json" \
         "$root/scripts/e2e-agent.sh" "$config" || return 1
     if [[ "$phase" == mcp ]]; then
@@ -355,7 +356,7 @@ run() {
         echo "== approvals"; cat "$base/$phase/cli-approvals.txt" 2>/dev/null
         grep -qx 'after approval 1: absent' "$base/$phase/cli-approvals.txt" 2>/dev/null \
             || { echo "e2e-extras: the second write ran without asking" >&2; return 1; }
-        local settings=/tmp/warp-home/.config/warp-terminal-local/settings.toml
+        local settings=/tmp/zischt-home/.config/$TERMINAL_XDG_NAME/settings.toml
         echo "== write_to_pty in the terminal's settings"
         [[ -f "$settings" ]] || { echo "e2e-extras: the terminal wrote no settings.toml" >&2; return 1; }
         grep -n 'write_to_pty' "$settings"

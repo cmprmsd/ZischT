@@ -1,9 +1,9 @@
 [
   {"text": "Creating exists.txt.", "tool_calls": [{"name": "edit_files", "arguments": {
     "summary": "Create exists.txt",
-    "new_files": [{"path": "/tmp/warp-home/exists.txt", "content": "first"}]}}]},
+    "new_files": [{"path": "/tmp/zischt-home/exists.txt", "content": "first"}]}}]},
   {"text": "Creating it again.", "tool_calls": [{"name": "edit_files", "arguments": {
     "summary": "Create exists.txt again",
-    "new_files": [{"path": "/tmp/warp-home/exists.txt", "content": "second"}]}}]},
+    "new_files": [{"path": "/tmp/zischt-home/exists.txt", "content": "second"}]}}]},
   {"text": "Done."}
 ]

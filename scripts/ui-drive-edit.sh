@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # For the relaunch phase of e2e-drive.sh, in the home the create phase used
 # (its session is restored: e2e-notebook, e2e-workflow and a terminal pane).
-# Open the Warp Drive panel, open e2e-notebook from it, add the line
+# Open the Drive panel, open e2e-notebook from it, add the line
 # "e2e edit line" at the end of its text, then trash e2e-workflow from its
 # context menu, taking a screenshot after each step and one more a few
 # seconds later (no "Failed to trash" toast may appear). Run through
-# WARP_UI_SCRIPT of run-headless.sh.
+# ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ui-drive-lib.sh"
 focus_window

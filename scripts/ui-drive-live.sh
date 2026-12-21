@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The terminals of the live, conflict and reconnect phases of e2e-drive.sh. Run
-# through WARP_UI_SCRIPT of run-headless.sh, one per terminal, each on its own
+# through ZISCHT_UI_SCRIPT of run-headless.sh, one per terminal, each on its own
 # display; they meet through marker files in $UI_LIVE_SYNC (each marker holds
-# the UTC time it was written, as in warp.log).
+# the UTC time it was written, as in terminal.log).
 #   UI_LIVE_ROLE=creator  (live, terminal A) opens the Drive panel, waits for
 #                         watcher-ready, creates the notebook e2e-live, writes
 #                         created just before typing its title, waits for

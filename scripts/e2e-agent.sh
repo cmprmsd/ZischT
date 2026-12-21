@@ -4,14 +4,14 @@
 # Run inside the container. Usage: e2e-agent.sh <server-config> [VAR=value...]
 # The VAR=value arguments go to netcheck.sh (and from there to the terminal).
 #   WARP_SERVER_ROOT_URL  address the terminal is given (default http://127.0.0.1:8787)
-#   WARP_UI_SCRIPT        UI steps (default scripts/ui-agent-prompt.sh)
+#   ZISCHT_UI_SCRIPT        UI steps (default scripts/ui-agent-prompt.sh)
 # Environment of this script:
-#   WARP_SERVER_ADDR      host:port polled for /healthz before the terminal starts
+#   ZISCHT_SERVER_ADDR      host:port polled for /healthz before the terminal starts
 #                         (default 127.0.0.1:8787; must match the config's listen)
-#   WARP_SERVER_BIN       server binary or wrapper (default the release build)
+#   ZISCHT_SERVER_BIN       server binary or wrapper (default the release build)
 #   MOCKLLM_SCRIPT        when set, start tools/mockllm on 127.0.0.1:8899 with this
 #                         script before the server; its request log is
-#                         $WARP_OUT/mockllm.jsonl and its pid is exported to the UI
+#                         $ZISCHT_OUT/mockllm.jsonl and its pid is exported to the UI
 #                         steps as MOCKLLM_PID
 #   E2E_EXPECT            expectations file for tools/mockllm/check_e2e.py, which
 #                         then replaces the built-in server log check
@@ -22,9 +22,9 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 config="${1:?usage: e2e-agent.sh <server-config> [VAR=value...]}"
 shift
-out="${WARP_OUT:-/work/build}"
-server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
-server_addr="${WARP_SERVER_ADDR:-127.0.0.1:8787}"
+out="${ZISCHT_OUT:-/work/build}"
+server_bin="${ZISCHT_SERVER_BIN:-/target/server/release/zischt-server}"
+server_addr="${ZISCHT_SERVER_ADDR:-127.0.0.1:8787}"
 server_log="$out/server.log"
 mock_log="$out/mockllm.jsonl"
 url="${WARP_SERVER_ROOT_URL:-http://127.0.0.1:8787}"
@@ -90,7 +90,7 @@ if ! await "http://$server_addr/healthz" "$server_pid" \
     exit 2
 fi
 
-WARP_UI_SCRIPT="${WARP_UI_SCRIPT:-$root/scripts/ui-agent-prompt.sh}" \
+ZISCHT_UI_SCRIPT="${ZISCHT_UI_SCRIPT:-$root/scripts/ui-agent-prompt.sh}" \
     "$root/scripts/netcheck.sh" "WARP_SERVER_ROOT_URL=$url" NETCHECK_SECONDS=20 "$@"
 netcheck=$?
 

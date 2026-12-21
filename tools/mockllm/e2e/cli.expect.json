@@ -117,7 +117,7 @@
   ],
   "files": [
     {
-      "path": "/tmp/warp-cli-e2e.out",
+      "path": "/tmp/zischt-cli-e2e.out",
       "content": "hello-world\n"
     }
   ],

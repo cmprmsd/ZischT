@@ -3,12 +3,13 @@
 # Run inside the container. Usage: netcheck.sh [VAR=value...]
 #   NETCHECK_ALLOW   space-separated allowed hostnames or ip:port pairs
 #   NETCHECK_SECONDS how long to observe (default 90)
-#   WARP_BIN         binary to run (default /target/release/warp-oss)
+#   ZISCHT_BIN         binary to run (default /target/release/$TERMINAL_BIN_NAME, see names.sh)
 # Exit 0 only if no hostname was looked up and no off-machine address was
 # contacted, apart from the allowlist.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="${WARP_OUT:-/work/build}"
+source "$root/scripts/names.sh"
+out="${ZISCHT_OUT:-/work/build}"
 seconds="${NETCHECK_SECONDS:-90}"
 mkdir -p "$out"
 allow=" ${NETCHECK_ALLOW:-} "
@@ -35,7 +36,7 @@ echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf >/dev/null
 # --seccomp-bpf: only the traced calls stop the process; without it every
 # syscall of every thread stops in ptrace, which made the shell's start take
 # 30 s and more instead of a few seconds.
-WARP_WRAP="strace -f --seccomp-bpf -qq -e trace=connect,sendto,sendmsg -o $connect_log" \
+ZISCHT_WRAP="strace -f --seccomp-bpf -qq -e trace=connect,sendto,sendmsg -o $connect_log" \
     "$root/scripts/run-headless.sh" "$seconds" "$@"
 alive=$?
 

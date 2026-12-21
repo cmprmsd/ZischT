@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Open the places where account, sharing, team and billing entries would show,
-# taking a screenshot of each. Run through WARP_UI_SCRIPT of run-headless.sh.
+# taking a screenshot of each. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/names.sh"
 shot() { sleep 1.5; "$here/ui-shot.sh" "$1"; }
 key() { xdotool key "$1"; sleep 0.4; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 
 # Without a window manager nothing has keyboard focus until we give it.
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 shot tour-0-start
@@ -48,6 +49,6 @@ for _ in 1 2 3 4 5 6 7 8; do xdotool click 5; done
 shot tour-3-settings-ai-scrolled
 key Escape
 
-# Warp Drive panel (left panel button, top left).
+# Drive panel (left panel button, top left).
 click 32 17
 shot tour-4-left-panel

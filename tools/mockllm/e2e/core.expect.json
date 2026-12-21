@@ -8,7 +8,7 @@
   "requests": 2,
   "request": [
     {"n": 1, "last_role": "user", "contains": ["say hello and run the proof command"]},
-    {"n": 2, "last_role": "tool", "contains": ["exit code 0", "warp-local-proof"]}
+    {"n": 2, "last_role": "tool", "contains": ["exit code 0", "zischt-proof"]}
   ],
   "show": [2]
 }

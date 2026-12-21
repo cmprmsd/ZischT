@@ -3,7 +3,7 @@
 # session is restored: e2e-notebook, e2e-workflow and a terminal pane).
 # Trash e2e-workflow and restore it from the Trash view, then trash
 # e2e-notebook and delete it forever from the Trash view, taking a screenshot
-# after each step. Run through WARP_UI_SCRIPT of run-headless.sh.
+# after each step. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 # The restored e2e-notebook pane is in editing mode; it is switched to viewing
 # before the notebook is trashed (see below).
 # Positions are for the 1280x800 window; the Drive list starts with
@@ -33,7 +33,7 @@ shot drive-trash-4-trash-menu
 click 289 199 # Restore
 sleep 2
 shot drive-trash-5-restored
-click 27 81 # back to Warp Drive
+click 27 81 # back to Drive
 sleep 1.5
 shot drive-trash-6-back
 
@@ -63,6 +63,6 @@ shot drive-trash-10-trash-menu
 click 305 223 # Delete forever
 sleep 2
 shot drive-trash-11-deleted
-click 27 81 # back to Warp Drive
+click 27 81 # back to Drive
 sleep 1.5
 shot drive-trash-12-final

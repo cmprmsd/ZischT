@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Create a Warp Drive rule through the terminal's own Rules pane, then start an
-# agent conversation. Run through WARP_UI_SCRIPT of run-headless.sh.
+# Create a Drive rule through the terminal's own Rules pane, then start an
+# agent conversation. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 #   UI_RULE_NAME     the rule's name (default e2e-rule)
 #   UI_RULE_TEXT     the rule's text (default "Always end answers with RULE-TOKEN-7")
 #   UI_RULE_PROMPT   the agent prompt (default "say hello")

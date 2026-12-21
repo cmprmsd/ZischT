@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The `helpers` phase of e2e-extras.sh: the one-shot helpers as the
-# terminal uses them. Run through WARP_UI_SCRIPT of run-headless.sh.
+# terminal uses them. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 #  1. runs `echo helper-token-1`: the next-command helper's answer shows as
 #     ghost text (helpers-1-ghost); Right accepts it into the input without
 #     running it (helpers-2-accepted), then it is erased;
@@ -14,10 +14,11 @@
 #  5. leaves the terminal idle for UI_HELPERS_IDLE seconds (default 60) and
 #     then runs UI_HELPERS_RATE_COMMANDS commands (default 6) spread over a
 #     minute; the helper requests the mock received before and after each
-#     stage are written to $WARP_OUT/helpers-rate.txt.
+#     stage are written to $ZISCHT_OUT/helpers-rate.txt.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out="${WARP_OUT:-/work/build}"
+source "$here/names.sh"
+out="${ZISCHT_OUT:-/work/build}"
 shot() { "$here/ui-shot.sh" "$1"; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 helper_log="$out/mockllm-helpers.jsonl"
@@ -27,7 +28,7 @@ record() { echo "$1: helper requests so far $(count) $(by_kind)" >>"$out/helpers
 erase() { for _ in $(seq 40); do xdotool key BackSpace; done; }
 rm -f "$out/helpers-rate.txt"
 
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 click 800 500

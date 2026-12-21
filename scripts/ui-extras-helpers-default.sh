@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # The `helpers-default` phase of e2e-extras.sh: with the default helper
 # settings (`[helpers] automatic = false`) running commands sends nothing to
-# the provider. Run through WARP_UI_SCRIPT of run-headless.sh: runs `echo
+# the provider. Run through ZISCHT_UI_SCRIPT of run-headless.sh: runs `echo
 # helper-default-1` (helpers-default-1: no ghost text) and a failing `ls`
 # (helpers-default-2: no prompt suggestion banner).
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/names.sh"
 shot() { "$here/ui-shot.sh" "$1"; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 click 800 500

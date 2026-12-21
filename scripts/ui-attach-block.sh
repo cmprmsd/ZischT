@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a command in the terminal, attach its block to an agent prompt with the
-# terminal's own keys and send a prompt. Run through WARP_UI_SCRIPT of run-headless.sh.
+# terminal's own keys and send a prompt. Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 #   UI_BLOCK_COMMAND   the command to run (default prints block-token-123, a
 #                      token only its output contains)
 #   UI_ATTACH_PROMPT   the prompt (default "what did that command print?")
@@ -11,10 +11,11 @@
 #                      reads "new /agent conversation with `<command>` attached")
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/names.sh"
 shot() { "$here/ui-shot.sh" "$1"; }
 key() { xdotool key "$1"; sleep 0.6; }
 
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 xdotool mousemove 640 740 click 1

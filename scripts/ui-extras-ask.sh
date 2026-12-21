@@ -3,7 +3,7 @@
 # ui-agent-prompt.sh sends the prompt (nothing asks for approval) and the
 # question card appears; then UI_ASK_KEYS are pressed in turn, with a
 # screenshot after each, and UI_ASK_FOLLOW_UP is sent when set. Run through
-# WARP_UI_SCRIPT of run-headless.sh.
+# ZISCHT_UI_SCRIPT of run-headless.sh.
 #   UI_ASK_KEYS       space-separated steps (default "2": the card's number
 #                     shortcut for the second option; a single-select question
 #                     submits itself once chosen). An xdotool key name, or

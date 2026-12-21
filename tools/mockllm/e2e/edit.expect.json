@@ -14,15 +14,15 @@
       "last_role": "tool",
       "contains": [
         "Updated files:",
-        "- /tmp/warp-home/proof.txt",
-        "- /tmp/warp-home/lines.txt"
+        "- /tmp/zischt-home/proof.txt",
+        "- /tmp/zischt-home/lines.txt"
       ]
     },
     {
       "n": 3,
       "last_role": "tool",
       "contains": [
-        "/tmp/warp-home/lines.txt (lines 2-3)\n2|two\n3|three"
+        "/tmp/zischt-home/lines.txt (lines 2-3)\n2|two\n3|three"
       ],
       "excludes": [
         "1|one",
@@ -32,7 +32,7 @@
   ],
   "files": [
     {
-      "path": "/tmp/warp-home/proof.txt",
+      "path": "/tmp/zischt-home/proof.txt",
       "content": "proof"
     }
   ],

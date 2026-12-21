@@ -20,10 +20,11 @@
 #   UI_CLI_QUEUE_WAIT     seconds to wait for the queued prompt (default 20)
 #   UI_CLI_OUT_FILE       a file the command writes when it ends; after each
 #                         approval "after approval N: present|absent" is
-#                         appended to $WARP_OUT/cli-approvals.txt
-# Run through WARP_UI_SCRIPT of run-headless.sh.
+#                         appended to $ZISCHT_OUT/cli-approvals.txt
+# Run through ZISCHT_UI_SCRIPT of run-headless.sh.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$here/names.sh"
 shot() { "$here/ui-shot.sh" "$1"; }
 click() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool mousedown 1; sleep 0.1; xdotool mouseup 1; }
 press() {
@@ -34,9 +35,9 @@ press() {
 }
 
 # Only this run's approvals may be read back.
-[[ -n "${UI_CLI_OUT_FILE:-}" ]] && rm -f "${WARP_OUT:-/work/build}/cli-approvals.txt"
+[[ -n "${UI_CLI_OUT_FILE:-}" ]] && rm -f "${ZISCHT_OUT:-/work/build}/cli-approvals.txt"
 
-wid="$(xdotool search --onlyvisible --class warp | head -1)"
+wid="$(xdotool search --onlyvisible --class "$TERMINAL_WM_CLASS" | head -1)"
 xdotool windowfocus "$wid"
 sleep 0.5
 click 800 500
@@ -60,7 +61,7 @@ for k in ${UI_CLI_APPROVALS:-Return}; do
     shot "cli-3-after-approval-$n"
     if [[ -n "${UI_CLI_OUT_FILE:-}" ]]; then
         state=absent; [[ -e "$UI_CLI_OUT_FILE" ]] && state=present
-        echo "after approval $n: $state" >>"${WARP_OUT:-/work/build}/cli-approvals.txt"
+        echo "after approval $n: $state" >>"${ZISCHT_OUT:-/work/build}/cli-approvals.txt"
     fi
 done
 sleep 2
