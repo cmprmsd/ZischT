@@ -377,19 +377,20 @@ In these runs more than the prepared files reached the provider: the model's wor
 
 A provider of kind `claude-code` runs the agent's model calls through the official `claude` command-line client installed on the server machine. The terminal still executes every command, edit and other tool, with its approval cards; `claude` only does the reasoning, with its own tools (shell, file editing, web access) switched off.
 
-How it works: for every model call the server starts `claude -p` in headless mode with streaming JSON in and out, gives it the conversation on its standard input, and offers the terminal's tools through a small MCP server inside `zischt-server`. That MCP server listens on its own loopback address (`127.0.0.1`, a random port, never the main `listen` address) and accepts only the call it was opened for, by a random path and secret. When the model asks for tools, the server passes the calls to the terminal and stops `claude`; the next request, with the results, starts a fresh `claude` that gets the whole conversation again. Each `claude` runs in a fresh private directory (mode 0700, removed afterwards) in its own process group, and the whole group is killed when the call ends for any reason, including when you stop the reply in the terminal.
+How it works: for every model call the server starts `claude -p` in headless mode with streaming JSON in and out, gives it the conversation on its standard input, and offers the terminal's tools through a small MCP server inside `zischt-server`. That MCP server listens on its own loopback address (`127.0.0.1`, a random port, never the main `listen` address), answers only requests addressed to that address (`Host` header), and accepts only the call it was opened for, by a random path and secret. Tool names the client does not take as they are (longer than 51 characters, or with characters other than letters, digits, `_` and `-`) are listed to it under a short alias and mapped back before the terminal sees the call. When the model asks for tools, the server passes the calls to the terminal and ends `claude`; the next request, with the results, starts a fresh `claude` that gets the whole conversation again.
+
+Each `claude` runs in its own process group with one fixed, empty working directory per provider (mode 0700, reused, so the client's per-directory cache does not grow with every call); the two files of a call (the system text and the MCP address with its secret) go into a private per-call directory (mode 0700) that is removed when the call's process is gone, and per-call directories a crashed server left behind are removed at the next start. Ending a process: after a final answer it gets a second to exit by itself; otherwise (tool calls, an error, a timeout, or you stopping the reply in the terminal) the group gets SIGTERM, and SIGKILL a second later if `claude` is still there. The reply in the terminal does not wait for this.
 
 ### Install and log in
 
 Install the client as the user the server runs as (Anthropic's installer or `npm install -g @anthropic-ai/claude-code`; it is not in the Arch repositories) and log it in once as that user:
 
 ```sh
-claude auth login          # or: claude setup-token, for a long-lived token
-claude auth status         # must report "loggedIn": true
+claude setup-token         # prints a long-lived token (or: claude auth login)
 command -v claude          # the absolute path for `command` below
 ```
 
-A token from `claude setup-token` can instead go into the env file, for example `CLAUDE_CODE_OAUTH_TOKEN=...`, with its name in the provider's `env` list. An API key works the same way (`ANTHROPIC_API_KEY`).
+Recommended: put the token from `claude setup-token` into the server's env file (`CLAUDE_CODE_OAUTH_TOKEN=...`), name it in the provider's `env` list, and give the provider its own `config_dir` under the server's state directory, for example `~/.local/state/zischt-server/claude`. Then `claude` keeps its state there, never touches the Claude Code state you use interactively (`~/.claude`, `~/.claude.json`), and the packaged unit needs no drop-in. An API key works the same way as the token (`ANTHROPIC_API_KEY`). The alternative is the stored login of `claude auth login` (check it with `claude auth status`, which must report `"loggedIn": true`); that uses `~/.claude` and needs the drop-in below.
 
 ### The config block
 
@@ -399,6 +400,7 @@ name = "claude"
 kind = "claude-code"
 command = "/home/me/.local/bin/claude"    # absolute: the service's PATH is short
 env = ["CLAUDE_CODE_OAUTH_TOKEN"]          # names only; optional
+config_dir = "/home/me/.local/state/zischt-server/claude"  # optional; absolute
 # max_processes = 4                         # claude processes at once, 1 to 32
 # idle_timeout_secs = 120                   # no output for that long ends the call
 
@@ -409,22 +411,25 @@ context_window = 150000
 vision = true
 ```
 
-- `command` (default `claude`) is looked up in `PATH` at every start. A systemd user service has a short `PATH`, so give the absolute path; `--check-config` says whether it finds the command from your shell (a warning only, since the service's `PATH` can differ).
-- `env` (default none) names environment variables of the server that `claude` gets. `claude` gets no other variable of the server's environment apart from `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, the `XDG_*` directories and `TMPDIR`; in particular no other provider's key and not the server's token. The server always sets `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1`, and `MCP_TOOL_TIMEOUT` (so a tool call is never given up while the terminal waits for your approval).
-- `max_processes` (default 4): a model call over the limit waits up to `idle_timeout_secs` for a free slot, then fails as unreachable.
+- `command` (default `claude`) is a program name, looked up in `PATH` at every start, or an absolute path; a relative path is a configuration error. A systemd user service has a short `PATH`, so give the absolute path; `--check-config` says whether it finds the command from your shell (a warning only, since the service's `PATH` can differ).
+- `env` (default none) names environment variables of the server that `claude` gets. `claude` gets no other variable of the server's environment apart from `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, the `XDG_*` directories and `TMPDIR`; in particular no other provider's key and not the server's token, unless you name it in `env`. The server always sets `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1` (they work as far as the client honours them), `ENABLE_TOOL_SEARCH=false` (the model sees the terminal's tool definitions directly) and `MCP_TOOL_TIMEOUT` (so a tool call is never given up while the terminal waits for your approval).
+- `config_dir` (default none: the client uses `~/.claude` of the server's user) is the client's own state directory, an absolute path. The server creates it with mode 0700 if it is missing and passes it as `CLAUDE_CONFIG_DIR`. With `config_dir` set, `env` must not also name `CLAUDE_CONFIG_DIR`.
+- `max_processes` (default 4): `claude` processes of this provider at once, counted until each has ended. A model call over the limit waits up to `idle_timeout_secs` for a free slot, then fails as unreachable.
 - `base_url`, `api_key`, `api_key_env` and `max_tokens_field` are configuration errors for this kind. A model id must not start with `-` or contain spaces.
 - Claude Code's own settings, plugins, hooks, skills and slash commands of the server's user are not loaded (`--setting-sources ""`), and no session is saved.
 
 ### The systemd unit
 
-The packaged unit makes the home directory read-only (`ProtectSystem=strict`), but `claude` writes its own state there: `~/.claude/` and `~/.claude.json` (login refresh, settings). Allow that with a drop-in, created with `systemctl --user edit zischt-server`:
+With a token in `env` and `config_dir` under `~/.local/state/zischt-server` (recommended above) the packaged unit works as it is: that directory is writable for the service.
+
+Without `config_dir`, `claude` writes its own state into the home directory, `~/.claude/` and `~/.claude.json` (login refresh, settings), which the packaged unit makes read-only (`ProtectSystem=strict`). Allow that with a drop-in, created with `systemctl --user edit zischt-server`:
 
 ```ini
 [Service]
-ReadWritePaths=%h/.claude %h/.claude.json
+ReadWritePaths=-%h/.claude -%h/.claude.json
 ```
 
-Both paths must exist first (they do once `claude` has run as that user). The unit already has `RuntimeDirectory=zischt-server`, where the per-call private directories go. If the journal shows `claude` failing with a read-only file system error for another path under your home, add that path to the drop-in. Then `systemctl --user daemon-reload` and `systemctl --user restart zischt-server`. The other providers do not need the drop-in.
+(The `-` keeps the service starting when a path does not exist yet; `claude` creates them the first time it runs as that user.) The unit already has `RuntimeDirectory=zischt-server`, where the per-call private directories go. If the journal shows `claude` failing with a read-only file system error for another path under your home, add that path to the drop-in. Then `systemctl --user daemon-reload` and `systemctl --user restart zischt-server`. The other providers do not need the drop-in.
 
 ### What is sent where
 
@@ -436,17 +441,25 @@ Which login is used is the client's: a subscription login, a token from `claude 
 
 - Every round starts a fresh `claude` and sends the whole conversation again as new input. A long chain of tool calls therefore uses much more of a plan's allowance (or of an API budget) than the same work done in Claude Code itself, which keeps its process and its prompt cache between tool calls. There is no prompt caching across rounds in this version.
 - Claude Code's own system prompt goes in front of the server's (the server's goes in with `--append-system-prompt-file`). With two small tools it took about 4 000 tokens in the recorded runs, and every tool description adds to it. Set `context_window` below the model's real window by at least that much: the server counts only its own part.
-- Starting `claude` takes a moment for every call. The one-shot helpers give up after 10 seconds; pick a faster provider for them with `[helpers] model` if they come back empty.
+- Starting `claude` takes a moment for every call, and the client's own system prompt costs about 4 000 tokens every time. The one-shot helpers (next command, prompt suggestion and the others) give up after 10 seconds, which a `claude-code` model usually does not make: no suggestion appears, and each attempt still costs those tokens of your allowance. Set `[helpers] model` to a model of another provider, or `[helpers] enabled = false`. `--check-config` prints a warning when the helpers' model (set, or the default model) is a `claude-code` one.
 - The one-shot helpers' answer-length limit (`max_tokens`) is not passed on; `claude` has no option for it.
 - Images attached to your newest prompt go to models with `vision = true` as image blocks; earlier images are named in the conversation text, not sent again.
 
 ### Errors and what they mean
 
 - `provider "<name>": cannot start <command>: No such file or directory (os error 2)`: the command was not found or is not executable. Give the absolute path.
+- `provider "<name>": cannot prepare the working directory for claude: …`, `cannot create a private directory for claude: …`, `cannot create config_dir: …`, `cannot write …`: the runtime directory (or `config_dir`) is not writable, or a directory there is not one of the server's user.
 - `provider "<name>": Claude Code is not logged in for the server's user; run `claude auth login` (or set a token variable and name it in `env`)`: log in as the server's user, or put a token into the env file and its name into `env`, then restart the service.
 - `Could not reach <name>: claude exited with status <n>`: `claude` ended without an answer. Its error output is never logged (it can quote the conversation); run `claude -p` by hand as that user to see why.
 - `Could not reach <name>: no output from claude for <n> s`: it stayed silent for `idle_timeout_secs`.
-- `Could not reach <name>: all <n> claude processes of <name> stayed busy for <n> s`: `max_processes` calls were already running.
+- `Could not reach <name>: all <n> claude processes of <name> stayed busy for <n> s`: `max_processes` calls were already running (or their processes were still ending).
+- `Could not reach <name>: claude closed its output but did not exit for <n> s`, `claude exited on signal <n>`, `cannot read claude's output: …`: as the exit above.
+- An invalid API key or token (the client's message names an invalid API key or authentication): shown as the terminal's invalid-key error for this provider. Replace the token in the env file.
+- `Prompt is too long` from the client: shown as the terminal's context-window error. Lower `context_window` so the server summarises earlier.
+- `provider "<name>": claude could not connect to the server's tool bridge (status <s>)` or `claude did not load the server's tool bridge`: the client did not reach the MCP server inside zischt-server; the journal at `debug` shows the bridge's requests.
+- `provider "<name>": claude started a tool call it never completed; no tool was run`, `the model stopped (<reason>) in the middle of a tool call; the cut-off call was not run`, `claude sent tool call arguments that are not JSON`, `claude called a tool that was not offered`, `claude stopped for a tool call but named none`: the model's tool call was incomplete or wrong; nothing was run. Ask again; for `max_tokens` ask for smaller steps.
+- `provider "<name>": claude sent more than 50 output lines that are not JSON`, `claude sent more than 64 tool calls`, `claude sent tool call arguments longer than … bytes`: the output was not what the server reads; the call was cut off.
+- `provider "<name>": claude ended with an error (<subtype>)`: an error without a message from the client.
 - Any other error is the client's or Anthropic's own message, shown as it is, cut to 300 characters; a usage or rate limit says when it resets. It is logged by its length only.
 
 The log has one `claude_call` line per model call at `info`: provider, model, number of tools offered, outcome (`answer`, `tool_calls`, `cancelled` or the kind of failure), duration, number of tool calls and the token counts. Never a line of `claude`'s output or error output, the conversation, the system text, tool arguments, the MCP address or secret, or the value of a variable in `env`.
@@ -605,7 +618,7 @@ ZISCHT_SERVER_CAPTURE_DIR="$HOME/drive-capture" zischt-server
 
 ## Privacy
 
-The server makes no outbound connection except to the `base_url` of the providers you configure. A `claude-code` provider is the exception in kind, not in principle: the server itself connects nowhere for it, but the `claude` process it starts connects to Anthropic's services (see "Claude Code as a provider"). The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on). It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
+The server makes no outbound connection except to the `base_url` of the providers you configure. A `claude-code` provider is the exception in kind, not in principle: the server itself connects nowhere for it, but the `claude` process it starts connects to Anthropic's services (see "Claude Code as a provider"). For such a provider the server also opens a second listener, on `127.0.0.1` at a random port, for that process's tool calls. The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on); with a `claude-code` provider also, in its runtime directory, the provider's empty working directory and each call's private directory with the system text and the MCP address and secret (removed after the call), and `config_dir` if set, which the client then fills. It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
 
 Web pages cannot use the server: a web page in your browser can send requests to `127.0.0.1`, so the server refuses every request a browser marks as coming from a page (one with an `Origin` or `Sec-Fetch-Site` header) and accepts agent requests only with the terminal's protobuf body type. Without a `token`, it also accepts only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, which stops a web page that points its own domain name at your machine (DNS rebinding).
 

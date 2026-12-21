@@ -27,8 +27,9 @@
 # terminal as a second user, connection and key checks). The host's claude
 # install (the @anthropic-ai/claude-code npm package; its bin/claude.exe is a
 # native binary needing only glibc) is mounted read-only into that
-# container; E2E_CLAUDE_DIR names the package directory if `claude` is not
-# in PATH. The token goes by NAME: CLAUDE_CODE_OAUTH_TOKEN (from
+# container (or a native claude binary). It is looked for as `claude` in
+# PATH, ~/.npm-global/bin, ~/.local/bin and /usr/bin; E2E_CLAUDE_DIR names
+# the package directory or the binary otherwise. The token goes by NAME: CLAUDE_CODE_OAUTH_TOKEN (from
 # `claude setup-token`) must be set in the environment, or E2E_CLAUDE_KEY_ENV
 # names another variable (ANTHROPIC_API_KEY); docker run -e passes it, it is
 # never on a command line or in a file. The run refuses to start when
@@ -65,6 +66,7 @@ name = "claude"
 kind = "claude-code"
 command = "$fake"
 env = ["FAKECLAUDE_SCRIPT", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_RUNS"]
+config_dir = "$out/claude-config"
 
 [[providers.models]]
 id = "sonnet"
@@ -122,6 +124,9 @@ ZISCHT_OUT="$out/idle" "$root/scripts/netcheck.sh" WARP_SERVER_ROOT_URL=http://1
     >"$out/idle-netcheck.out" 2>&1 || failed+=(idle-netcheck)
 kill "$server_pid" 2>/dev/null
 wait "$server_pid" 2>/dev/null
+# The provider's config_dir was created private and handed over.
+[[ "$(stat -c %a "$out/claude-config" 2>/dev/null)" == 700 ]] || failed+=(config-dir)
+grep -q "\"config_dir\": \"$out/claude-config\"" "$FAKECLAUDE_CAPTURE" || failed+=(config-dir-passed)
 # No claude may outlive the calls.
 if pgrep -f fakeclaude.py >/dev/null; then
     failed+=(claude-left-running)

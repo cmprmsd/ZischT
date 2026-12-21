@@ -326,15 +326,39 @@ if [[ "${E2E_REAL_IN_CONTAINER:-0}" != 1 ]]; then
     # needs only glibc) is mounted read-only; nothing is installed.
     extra=()
     if [[ $provider == claude ]]; then
-        claude_dir="${E2E_CLAUDE_DIR:-}"
-        if [[ -z "$claude_dir" ]]; then
-            found="$(command -v claude)" || { echo "e2e-real: claude is not in PATH; set E2E_CLAUDE_DIR" >&2; exit 2; }
-            found="$(readlink -f "$found")"
-            claude_dir="$(dirname "$(dirname "$found")")"
+        # E2E_CLAUDE_DIR: the npm package's directory (holding bin/claude.exe)
+        # or a single native claude binary. Else the first of these that
+        # resolves (through links) to either.
+        mount_claude() {  # $1: a path; sets extra, or fails
+            local real pkg
+            real="$(readlink -f "$1")" || return 1
+            pkg="$(dirname "$(dirname "$real")")"
+            if [[ -d "$real" && -x "$real/bin/claude.exe" ]]; then
+                extra=(-v "$real:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=bin/claude.exe)
+            elif [[ -f "$real" && -x "$pkg/bin/claude.exe" ]]; then
+                extra=(-v "$pkg:/opt/claude-code:ro" -e E2E_CLAUDE_EXE=bin/claude.exe)
+            elif [[ -f "$real" && -x "$real" ]] && head -c 4 "$real" | cmp -s - <(printf '\177ELF'); then
+                extra=(-v "$real:/opt/claude-code/claude:ro" -e E2E_CLAUDE_EXE=claude)
+            else
+                return 1
+            fi
+            echo "e2e-real: claude from $real"
+        }
+        if [[ -n "${E2E_CLAUDE_DIR:-}" ]]; then
+            mount_claude "$E2E_CLAUDE_DIR" \
+                || { echo "e2e-real: E2E_CLAUDE_DIR=$E2E_CLAUDE_DIR is neither a package directory with bin/claude.exe nor a native claude binary" >&2; exit 2; }
+        else
+            tried=()
+            for candidate in "$(command -v claude 2>/dev/null)" "$HOME/.npm-global/bin/claude" "$HOME/.local/bin/claude" /usr/bin/claude; do
+                [[ -n "$candidate" ]] || continue
+                tried+=("$candidate")
+                [[ -e "$candidate" ]] && mount_claude "$candidate" && break
+            done
+            [[ ${#extra[@]} -gt 0 ]] || {
+                echo "e2e-real: no claude found; tried ${tried[*]:-nothing} (each resolved through links: <package>/bin/claude.exe of the npm package, or a native binary); set E2E_CLAUDE_DIR" >&2
+                exit 2
+            }
         fi
-        [[ -x "$claude_dir/bin/claude.exe" ]] \
-            || { echo "e2e-real: no bin/claude.exe in $claude_dir (the @anthropic-ai/claude-code package)" >&2; exit 2; }
-        extra=(-v "$claude_dir:/opt/claude-code:ro")
     fi
     exec docker run --rm --init \
         --cap-add SYS_PTRACE \
@@ -419,11 +443,30 @@ fi
 
 config="$base/config.toml"
 if [[ $provider == claude ]]; then
-    claude_bin=/opt/claude-code/bin/claude.exe
+    claude_bin="/opt/claude-code/${E2E_CLAUDE_EXE:-bin/claude.exe}"
+    # The client's own state, as the guide recommends: a config_dir of the
+    # provider, private, beside the run's files.
+    claude_config_dir="$base/claude-config"
+    mkdir -p -m 700 "$claude_config_dir"
     # Refuse to start without a login: `claude auth status` (no model call)
-    # with this script's environment, which holds the token variable; the
-    # token never goes on a command line. Its output is only grepped.
-    status="$("$claude_bin" auth status 2>/dev/null)"
+    # in the environment the provider gives claude (the allowlist, the token
+    # variable, the fixed variables, CLAUDE_CONFIG_DIR; nothing else), under
+    # the same connect trace as the server. The token never goes on a
+    # command line; the output is only grepped.
+    claude_like_env() (
+        local keep=" HOME PATH USER LOGNAME LANG LC_ALL XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR TMPDIR $key_env "
+        local name
+        while read -r name; do
+            [[ "$keep" == *" $name "* ]] || unset "$name" 2>/dev/null
+        done < <(compgen -e)
+        export MCP_TOOL_TIMEOUT=86400000 ENABLE_TOOL_SEARCH=false DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 \
+            DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 CLAUDE_CONFIG_DIR="$claude_config_dir"
+        cd "$claude_config_dir" && exec "$@"
+    )
+    status="$(claude_like_env strace -f --seccomp-bpf -qq -e trace=connect -o "$base/claude-auth-connect.log" \
+        "$claude_bin" auth status 2>/dev/null)"
+    connects="$(grep -c 'connect(' "$base/claude-auth-connect.log" 2>/dev/null)"
+    echo "e2e-real: claude auth status made ${connects:-0} connect calls (see claude-auth-connect.log)"
     if ! grep -qE '"loggedIn": *true' <<<"$status"; then
         echo "e2e-real: claude auth status does not report a login with $key_env; not starting" >&2
         exit 2
@@ -437,6 +480,7 @@ name = "$provider"
 kind = "claude-code"
 command = "$claude_bin"
 env = ["$key_env"]
+config_dir = "$claude_config_dir"
 idle_timeout_secs = 300
 
 [[providers.models]]
