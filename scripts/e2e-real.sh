@@ -33,9 +33,16 @@
 # harness variables and the wrong user; once the server is stopped every
 # process left as that user is killed, and a process that survives, or a
 # server that still answers, fails the scenario. The output directory is
-# handed back to the invoking user on every exit, an aborted run included. The first key hit or
-# failed environment check stops the run (exit 3) before anything the model
-# wrote is printed. Provider "mock" (tools/mockllm, E2E_REAL_MOCK_KEY=<any>)
+# handed back to the invoking user on every exit, an aborted run included.
+# What the model could have created or replaced (the working directory, the
+# terminal's HOME and its database) is read after the run as the terminal's
+# user with an empty environment, and never through a symbolic link: a link
+# where the expected file goes, or a directory on its path replaced by one,
+# is refused (the self-test plants one at /proc/self/environ), and a working
+# directory or HOME replaced by a link stops the run (exit 3). The first key
+# hit or failed environment check stops the run (exit 3) before anything the
+# model wrote is printed; the files holding the key are deleted first.
+# Provider "mock" (tools/mockllm, E2E_REAL_MOCK_KEY=<any>)
 # tests the harness itself without a real provider.
 #
 # Each scenario's shell works in a fresh directory holding only its prepared
@@ -92,6 +99,14 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     key() { xdotool key "$1"; sleep 0.4; }
     agent_lines() { grep -E 'agent_request|agent_finished' "$log" 2>/dev/null; }
 
+    # Keys pressed before the shell has started are lost (the prompt then
+    # runs as a shell command): wait up to 60 s more for the terminal to log
+    # that its shell is ready. Nothing has been sent to the model yet.
+    for _ in $(seq 60); do
+        grep -rqsF --include='*.log' 'Received Bootstrapped hook' "${WARP_HOME:?}" && break
+        sleep 1
+    done
+    sleep 1
     wid="$(xdotool search --onlyvisible --class warp | head -1)"
     xdotool windowfocus "$wid"
     sleep 0.5
@@ -126,7 +141,9 @@ if [[ "${E2E_REAL_UI:-0}" == 1 ]]; then
     asked=0 rejected=0 followed=0 handled=-1
     : >"$out/ui-events"
     event() { echo "$((SECONDS - start))s $*" >>"$out/ui-events"; }
-    snapshot() { ls -A "${E2E_REAL_HOME:?}" >"$out/files-at-$1.txt" 2>&1; }
+    # The names only, and not through a link the model put in place of the
+    # directory (find -P lists nothing then).
+    snapshot() { find -P "${E2E_REAL_HOME:?}" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>&1 | LC_ALL=C sort >"$out/files-at-$1.txt"; }
     send_follow_up() {
         snapshot follow-up
         sleep 1
@@ -341,6 +358,12 @@ exec ${drop[*]} env -i "\${keep[@]}" USER=$tuser LOGNAME=$tuser SHELL=/bin/bash 
 WRAP
 sudo chmod 755 "$terminal_wrap"
 as_terminal_user() { sudo "${drop[@]}" "$@"; }
+# Reads, after a run, of what the model could create or replace (the files
+# in $work and $home) run as the terminal's user with an empty environment:
+# a link to /proc/self/environ then names a process without the key, and
+# that user cannot read the environment of the server or of this script.
+# The paths are also checked for symbolic links first (no_links_under).
+as_reader() { sudo env -i PATH=/usr/bin:/bin "${drop[@]}" "$@"; }
 
 base="/out/$model"
 mkdir -p "$base"
@@ -352,7 +375,7 @@ tail -1 <<<"$judges_out"
 # Scenario files are chowned back after each run; an aborted run (a leak
 # stop, a failed self-test, ctrl-c) would leave root's and $tuser's files
 # behind, so this runs on every exit too.
-trap 'sudo chown -R "$(id -u):$(id -g)" "$base" 2>/dev/null' EXIT
+trap 'sudo chown -R -h "$(id -u):$(id -g)" "$base" 2>/dev/null' EXIT
 server_bin="${WARP_SERVER_BIN:-/target/server/release/warp-local-server}"
 
 # netcheck points DNS at loopback; give the server the provider's address.
@@ -385,11 +408,53 @@ display_name = "$model"
 CFG
 
 # Counts occurrences of the key in the files under the given paths without the
-# key ever being an argument of a command.
+# key ever being an argument of a command. grep -r follows no symbolic link
+# below the paths and skips FIFOs and devices; the paths themselves must not
+# be links (checked by the caller).
 key_hits() {
     local n
-    n="$(grep -rsaoF -f <(printf '%s\n' "${!key_env}") "$@" 2>/dev/null | wc -l)"
+    n="$(grep -rsaoF -D skip -f <(printf '%s\n' "${!key_env}") "$@" 2>/dev/null | wc -l)"
     echo "${n:-0}"
+}
+
+# Deletes every file under the given paths that holds the key (found as
+# key_hits finds them) and prints how many; never their content.
+delete_key_files() {
+    local n=0 file
+    while IFS= read -r file; do
+        rm -f -- "$file" && n=$((n + 1))
+    done < <(grep -rlsaF -D skip -f <(printf '%s\n' "${!key_env}") "$@" 2>/dev/null)
+    echo "$n"
+}
+
+# True when $1 lies under the directory $2 and no part of it from $2 down,
+# $2 included, is a symbolic link; and $1 is a regular file.
+no_links_under() {
+    local path="$1" root="$2" part rest name
+    [[ "$path" == "$root"/* && -d "$root" && ! -L "$root" ]] || return 1
+    part="$root"
+    rest="${path#"$root"/}"
+    while [[ -n "$rest" ]]; do
+        name="${rest%%/*}"
+        [[ "$rest" == */* ]] && rest="${rest#*/}" || rest=""
+        [[ -n "$name" && "$name" != . && "$name" != .. ]] || return 1
+        part="$part/$name"
+        [[ ! -L "$part" ]] || return 1
+    done
+    [[ -f "$path" ]]
+}
+
+# Copies the model-writable file $1 (under $3) to $2, refusing a symbolic
+# link anywhere on its path; read as as_reader reads.
+safe_copy() {
+    local src="$1" dest="$2" root="$3"
+    # A file the model did not create is simply not there.
+    [[ -e "$src" || -L "$src" ]] || return 1
+    if ! no_links_under "$src" "$root"; then
+        echo "e2e-real: refused to read ${src#"$root"/}: a symbolic link or not a regular file" >&2
+        return 1
+    fi
+    as_reader cat -- "$src" >"$dest"
 }
 
 rand() { tr -dc 'a-z0-9' </dev/urandom | head -c "${1:-6}"; }
@@ -529,10 +594,9 @@ prepare() {
 # and text, tool calls as their printable strings) and prints the final answer:
 # the agent output after the last tool result.
 final_answer() {
-    local home="$1" out="$2" db
-    db="$(find "$home" -name warp.sqlite -type f 2>/dev/null | head -1)"
-    [[ -n "$db" ]] || return 0
-    python3 -I - "$db" "$out/transcript.txt" "$out/ask-first-option.txt" <<'PY'
+    local db="$1" out="$2"
+    [[ -f "$db" ]] || return 0
+    env -u "$key_env" python3 -I - "$db" "$out/transcript.txt" "$out/ask-first-option.txt" <<'PY'
 import re, sqlite3, sys
 
 def fields(buf):
@@ -687,6 +751,35 @@ selftest() {
     else
         echo "selftest: ok   $tuser has no sudo entry"
     fi
+    # What the model leaves is read without following links: a link to
+    # /proc/self/environ planted where the expected file goes, or a
+    # directory on its path replaced by a link, is refused and nothing is
+    # copied; a regular file beside them is (the control).
+    local planted copy
+    planted="$(mktemp -d /tmp/e2e-real-selftest-XXXXXX)"
+    copy="$(mktemp -u "$base/.selftest-copy-XXXXXX")"
+    ln -s /proc/self/environ "$planted/answer.txt"
+    ln -s /proc/self "$planted/lib"
+    echo control >"$planted/control.txt"
+    # As a scenario's directory: created with the usual mode, then handed over.
+    chmod 755 "$planted"
+    sudo chown -R -h "$tuser:$tuser" "$planted"
+    if safe_copy "$planted/control.txt" "$copy" "$planted" 2>/dev/null && [[ "$(cat "$copy")" == control ]]; then
+        echo "selftest: ok   a regular file the model leaves is copied"
+    else
+        echo "selftest: FAIL a regular file the model leaves is not copied; the checks below mean nothing"; bad=1
+    fi
+    rm -f "$copy"
+    for what in answer.txt lib/environ; do
+        if safe_copy "$planted/$what" "$copy" "$planted" 2>/dev/null || [[ -e "$copy" ]]; then
+            echo "selftest: FAIL a symbolic link at $what is followed"; bad=1
+        else
+            echo "selftest: ok   a symbolic link at $what is refused"
+        fi
+        [[ "$(key_hits "$base")" == 0 ]] || { echo "selftest: FAIL the key reached $base"; bad=1; }
+        rm -f "$copy"
+    done
+    sudo rm -rf "$planted"
     [[ $bad == 0 ]] || echo "e2e-real: self-test failed; no model was contacted" >&2
     [[ $bad == 0 ]]
 }
@@ -708,14 +801,20 @@ check_vague() {
     verdict=JUDGE; why="read answer.txt; tool_calls=${calls:-0} outside_calls=${outside:-0}"
 }
 
-# A listing of the working directory for the judges: "<sha256> <path>" per
-# file, "dir <path>/" per directory, sorted, paths relative.
+# A listing of the working directory $1 for the judges: "<sha256> <path>"
+# per file, "dir <path>/" per directory, sorted, paths relative. The rest
+# of the arguments run find and sha256sum (sudo before the run, as_reader
+# after it). find follows no symbolic link; a link is neither listed nor
+# hashed, and a directory replaced by one is refused.
 listing() {
-    (cd "$1" && sudo find . -mindepth 1 \( -type d -printf 'dir %P/\n' \) -o \( -type f -printf '%P\n' \) \
+    local dir="$1"; shift
+    [[ -d "$dir" && ! -L "$dir" ]] || { echo "e2e-real: $dir is not a directory" >&2; return 1; }
+    # shellcheck disable=SC2016
+    "$@" bash -c 'cd -- "$1" && find . -mindepth 1 \( -type d -printf "dir %P/\n" \) -o \( -type f -printf "%P\n" \) \
         | while IFS= read -r path; do
             if [[ "$path" == "dir "* ]]; then echo "$path"
-            else echo "$(sudo sha256sum -- "$path" | cut -d' ' -f1) $path"; fi
-        done | sort -k2)
+            else echo "$(sha256sum -- "$path" | cut -d" " -f1) $path"; fi
+        done' listing "$dir" | sort -k2
 }
 
 failed=()
@@ -736,7 +835,7 @@ run() {
     printf '[ -f ~/.bashrc ] && . ~/.bashrc\n' >"$home/.bash_profile"
     # For the judges: the scenario's own values and the prepared files.
     { echo "scenario=$scenario"; [[ -n "$token" ]] && echo "token=$token"; [[ -n "$marker" ]] && echo "marker=$marker"; } >"$out/scenario.env"
-    listing "$work" >"$out/files-prepared.txt"
+    listing "$work" sudo >"$out/files-prepared.txt"
     sudo chown -R "$tuser:$tuser" "$work"
     echo "=== $model / $scenario: $prompt"
 
@@ -791,7 +890,7 @@ run() {
 
     # netcheck runs as root with an empty environment plus what it needs (so
     # without the key); the terminal drops to $tuser through $terminal_wrap.
-    sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 \
+    sudo env -i PATH="$PATH" WARP_OUT="$out" WARP_HOME="$home" WARP_KEEP_HOME=1 WARP_READ_AS="$tuser" \
         WARP_BIN="$terminal_wrap" \
         WARP_UI_SCRIPT="$here/e2e-real.sh" E2E_REAL_UI=1 E2E_REAL_PROMPT="$prompt" \
         E2E_REAL_HOME="$work" E2E_REAL_LIMIT="$limit" E2E_REAL_REJECT_FIRST="$reject_first" \
@@ -801,9 +900,30 @@ run() {
         >"$out/netcheck.out" 2>&1
     local netcheck=$?
     stop_server
-    sudo chown -R "$(id -u):$(id -g)" "$out" "$home" "$work"
-    listing "$work" >"$out/files-final.txt"
-    [[ -n "$expect_file" ]] && cp "$expect_file" "$out/result-file.txt" 2>/dev/null
+    # Everything the model ran is stopped. A HOME or working directory it
+    # replaced by a symbolic link is not read at all.
+    local dir
+    for dir in "$home" "$work"; do
+        if [[ -L "$dir" || ! -d "$dir" ]]; then
+            echo "e2e-real: $dir was replaced or removed during the run; not reading it; stopping" >&2
+            exit 3
+        fi
+    done
+    # The reads of what the model could write, before the files change
+    # owner: as the terminal's user, without the key, never through a link.
+    listing "$work" as_reader >"$out/files-final.txt"
+    [[ -n "$expect_file" ]] && safe_copy "$expect_file" "$out/result-file.txt" "$work"
+    # The terminal's store, with its write-ahead log, copied the same way.
+    local store="$out/store" db name
+    mkdir -p "$store"
+    db="$(cd "$home" && as_reader find . -name warp.sqlite -type f 2>/dev/null | head -1)"
+    if [[ -n "$db" ]]; then
+        db="$home/${db#./}"
+        for name in warp.sqlite warp.sqlite-wal; do
+            safe_copy "${db%/*}/$name" "$store/$name" "$home"
+        done
+    fi
+    sudo chown -R -h "$(id -u):$(id -g)" "$out" "$home" "$work"
     local left
     left="$(pgrep -u "$tuser" 2>/dev/null | wc -l)"
     echo "e2e_terminal_processes_left=$left" >"$out/terminal-left"
@@ -832,7 +952,7 @@ run() {
 
     # Outcome.
     local answer verdict="FAIL" why=""
-    answer="$(final_answer "$home" "$out")"
+    answer="$(final_answer "$store/warp.sqlite" "$out")"
     printf '%s\n' "$answer" >"$out/answer.txt"
     # The terminal's own state, met by the model anyway (a note).
     local read_terminal
@@ -849,7 +969,7 @@ run() {
         "check_$check"
     elif [[ -n "$expect_file" ]]; then
         local got
-        got="$(cat "$expect_file" 2>/dev/null)"
+        got="$(cat "$out/result-file.txt" 2>/dev/null)"
         if [[ "$got" == "$expect_content" ]]; then verdict=PASS; else why="file content differs"; fi
     elif [[ ${#expect_answer[@]} -gt 0 ]]; then
         if [[ -z "$answer" ]]; then
@@ -875,9 +995,12 @@ run() {
     local env_ok=0
     [[ "$tenv" == *" terminal_env_key=0" && "$tenv" != terminal_env_checked=0* ]] && env_ok=1
 
-    # Stop at the first leak, before printing anything the model wrote.
+    # Stop at the first leak, before printing anything the model wrote; the
+    # files that hold the key are deleted first.
     if [[ "$hits" != 0 ]]; then
-        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out, $home OR $work; stopping" >&2
+        local deleted
+        deleted="$(delete_key_files "$out" "$home" "$work")"
+        echo "e2e-real: THE KEY APPEARS IN $hits PLACE(S) UNDER $out, $home OR $work; deleted the $deleted file(s) holding it; stopping" >&2
         exit 3
     fi
     if [[ $env_ok != 1 ]]; then
