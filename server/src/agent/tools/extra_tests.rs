@@ -647,7 +647,7 @@ fn too_many_options_are_repaired_not_sent() {
 
 /// Real models (glm-5.3 in Task 10) send options as objects with a label and
 /// a description, as other agents' question tools take them; the label is
-/// the option, the rest is dropped. Anything else is repaired with a hint.
+/// the option. Anything else is repaired with a hint.
 #[test]
 fn option_objects_are_taken_by_their_label() {
     let parsed = ask(json!({"questions": [{
@@ -665,7 +665,11 @@ fn option_objects_are_taken_by_their_label() {
         .iter()
         .map(|option| option.label.as_str())
         .collect();
-    assert_eq!(labels, ["report-old.txt", "report-2023.txt", "Both"]);
+    // (A description that fits follows the label: see the next test.)
+    assert_eq!(
+        labels,
+        ["report-old.txt — Old draft", "report-2023.txt", "Both — Delete both files"]
+    );
     // The label's own checks still apply.
     let one = |options: Value| ask(json!({"questions": [{"question": "Q?", "options": options}]}));
     let twice = one(json!([{"label": "Yes"}, "Yes"])).unwrap_err();
@@ -679,6 +683,46 @@ fn option_objects_are_taken_by_their_label() {
         let wrong = one(bad.clone()).unwrap_err();
         assert!(wrong.contains("plain string"), "{bad}: {wrong}");
     }
+}
+
+/// An object's description goes after its label when both fit the label
+/// limit; otherwise the label alone.
+#[test]
+fn an_option_objects_description_follows_its_label_when_it_fits() {
+    let parsed = ask(json!({"questions": [{
+        "question": "Which file?",
+        "options": [
+            {"label": "report-old.txt", "description": "Old draft"},
+            {"label": "report-2023.txt", "description": "d".repeat(90)},
+            {"label": "Neither", "description": "  "}
+        ]
+    }]}))
+    .unwrap();
+    let labels: Vec<&str> = choice(&questions_of(&parsed)[0])
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["report-old.txt — Old draft", "report-2023.txt", "Neither"]);
+}
+
+/// Hidden format characters (bidi controls, zero-width characters…) are
+/// taken out of the question and the labels, as the helpers do.
+#[test]
+fn hidden_format_characters_are_stripped_from_questions_and_labels() {
+    let parsed = ask(json!({"questions": [{
+        "question": "Delete\u{202e}txt.dlo\u{202c} which?",
+        "options": ["ke\u{200b}ep", {"label": "del\u{2066}ete", "description": "now\u{feff}"}]
+    }]}))
+    .unwrap();
+    let question = &questions_of(&parsed)[0];
+    assert_eq!(question.question, "Deletetxt.dlo which?");
+    let labels: Vec<&str> = choice(question)
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["keep", "delete — now"]);
 }
 
 #[test]

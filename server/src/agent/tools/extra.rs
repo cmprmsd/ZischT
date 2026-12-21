@@ -817,17 +817,46 @@ struct QuestionArgument {
 }
 
 /// An option's label: the option itself when it is a string, else the
-/// string `label` of an object (its other fields, such as a description,
-/// are dropped: the card shows labels only).
-fn option_label(option: &Value) -> Result<&str, String> {
+/// string `label` of an object, followed by " — <description>" when the
+/// object has a description and both fit the label limit (the card shows
+/// labels only; other fields are dropped). Hidden format characters are
+/// taken out (`clean`).
+fn option_label(option: &Value) -> Result<String, String> {
     match option {
-        Value::String(label) => Ok(label),
+        Value::String(label) => Ok(clean(label)),
         Value::Object(fields) => match fields.get("label") {
-            Some(Value::String(label)) => Ok(label),
+            Some(Value::String(label)) => {
+                let label = clean(label).trim().to_owned();
+                let description = match fields.get("description") {
+                    Some(Value::String(description)) => clean(description).trim().to_owned(),
+                    _ => String::new(),
+                };
+                let joined = format!("{label} — {description}");
+                Ok(
+                    if !label.is_empty()
+                        && !description.is_empty()
+                        && !description.contains(['\n', '\r'])
+                        && joined.chars().count() <= LABEL_CHARS
+                    {
+                        joined
+                    } else {
+                        label
+                    },
+                )
+            }
             _ => Err(OPTION_SHAPE.to_owned()),
         },
         _ => Err(OPTION_SHAPE.to_owned()),
     }
+}
+
+/// The text without hidden format characters (bidi controls, zero-width
+/// characters and the like), which could make the card read differently
+/// from what the answer names; the helpers refuse or strip them too.
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !crate::helpers::is_hidden_format(*c))
+        .collect()
 }
 
 const OPTION_SHAPE: &str = "each option must be a plain string label, as in \
@@ -858,7 +887,8 @@ fn question(
     index: usize,
     argument: QuestionArgument,
 ) -> Result<ask_user_question::Question, String> {
-    let text = argument.question.trim();
+    let text = clean(&argument.question);
+    let text = text.trim();
     require(!text.is_empty(), "question is empty: write the question.")?;
     within(text, QUESTION_CHARS, "question")?;
     let count = argument.options.len();
@@ -866,9 +896,13 @@ fn question(
         (MIN_OPTIONS..=MAX_OPTIONS).contains(&count),
         &format!("options has {count} entries; give {MIN_OPTIONS} to {MAX_OPTIONS} options."),
     )?;
-    let mut labels: Vec<&str> = Vec::with_capacity(count);
+    let mut owned: Vec<String> = Vec::with_capacity(count);
     for option in &argument.options {
-        let label = option_label(option)?.trim();
+        owned.push(option_label(option)?.trim().to_owned());
+    }
+    let mut labels: Vec<&str> = Vec::with_capacity(count);
+    for label in &owned {
+        let label = label.as_str();
         require(!label.is_empty(), "an option label is empty.")?;
         require(
             !label.contains(['\n', '\r']),
