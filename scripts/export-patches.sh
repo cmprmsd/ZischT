@@ -17,16 +17,19 @@
 #      entry when it asserts nothing shown) and the new entries of
 #      build/rebrand/rewritten.txt, then commit as ZischT <zischt@localhost>
 #      with the same message;
-#   3. the regeneration check must then pass:
+#   3. the regeneration check must then pass, with 0017 the last commit:
 #        scripts/rebrand.py --check --from <font commit (0016)> --strict
 #      (it rebuilds the text from the commit below 0017 and fails on any
 #      difference, unclassified literal, dead [[string]] or [[file]] rule or stale test
 #      literal; plain --check on the finished tree only confirms that nothing
-#      is left to rewrite), and this script exports;
-#   4. 0018 and later are hand-written and come after 0017: apply them after
-#      step 3. They change files 0017 touched, so the --from check only passes
-#      on a checkout of the 0017 commit (use --root); on the finished tree run
-#      plain --check. Their new texts must say ZischT already.
+#      is left to rewrite);
+#   4. apply 0018 and later, which are hand-written and come after 0017 (git
+#      am --3way, from patches/). They change files 0017 touched, so the
+#      --from check no longer passes on the finished tree (repeat it on a
+#      checkout of the 0017 commit, with --root); run plain --check there.
+#      Their new texts must say ZischT already;
+#   5. run this script last: it deletes patches/*.patch and exports the whole
+#      series anew, so every patch must be a commit on `local` by then.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/upstream.lock")"

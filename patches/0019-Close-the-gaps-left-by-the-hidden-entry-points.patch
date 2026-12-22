@@ -1,0 +1,342 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 09:42:18 +0100
+Subject: [PATCH] Close the gaps left by the hidden entry points
+
+- Repositories recorded on a visit are dropped at the next start when their
+  directory is gone, unless they have saved language server settings, and
+  /open-repo lists only directories that exist.
+- Links of the form action/create_environment, new_cloud_agent_conversation,
+  focus_cloud_mode and auto_handoff_to_cloud do nothing without Warp
+  accounts; the cloud environment setup returns early as well.
+- The feature intro depends on Warp accounts instead of the custom router
+  flag, so it behaves as before in a build that has them.
+- A typed /orchestrate is ordinary text.
+- Texts: the placeholder of /open-repo, the search terms of the Projects
+  page, "Run orchestrated agents" in the profile editor, and the "Let us
+  know" links, which open the ZischT issues page.
+---
+ app/src/ai/agent/mod.rs                       |  4 +-
+ .../execution_profiles/editor/ui_helpers.rs   | 24 ++++++-----
+ app/src/ai/persisted_workspace.rs             | 40 ++++++++++++++++++-
+ app/src/settings_view/code_indexing_page.rs   |  6 ++-
+ app/src/settings_view/warp_agent_page.rs      |  9 ++---
+ app/src/terminal/input.rs                     |  6 ++-
+ app/src/terminal/input/repos/data_source.rs   |  1 +
+ app/src/terminal/view.rs                      |  6 +++
+ .../onboarding_prompt_block.rs                |  6 ++-
+ app/src/uri/mod.rs                            | 23 +++++++++++
+ app/src/util/links.rs                         |  7 ++++
+ app/src/workspace/one_time_modal_model.rs     |  3 +-
+ 12 files changed, 111 insertions(+), 24 deletions(-)
+
+diff --git a/app/src/ai/agent/mod.rs b/app/src/ai/agent/mod.rs
+index caada55..7378b0a 100644
+--- a/app/src/ai/agent/mod.rs
++++ b/app/src/ai/agent/mod.rs
+@@ -2952,7 +2952,9 @@ pub enum UserQueryMode {
+ pub fn extract_user_query_mode(query: String) -> (String, UserQueryMode) {
+     if let Some(query) = commands::strip_command_prefix(&query, commands::PLAN_NAME) {
+         (query, UserQueryMode::Plan)
+-    } else if let Some(query) = commands::strip_command_prefix(&query, commands::ORCHESTRATE_NAME) {
++    } else if crate::features::has_warp_accounts()
++        && let Some(query) = commands::strip_command_prefix(&query, commands::ORCHESTRATE_NAME)
++    {
+         (query, UserQueryMode::Orchestrate)
+     } else {
+         (query, UserQueryMode::Normal)
+diff --git a/app/src/ai/execution_profiles/editor/ui_helpers.rs b/app/src/ai/execution_profiles/editor/ui_helpers.rs
+index 3a2d51c..739f1ab 100644
+--- a/app/src/ai/execution_profiles/editor/ui_helpers.rs
++++ b/app/src/ai/execution_profiles/editor/ui_helpers.rs
+@@ -561,17 +561,19 @@ pub fn render_permissions_section(
+             .ask_user_question_tooltip_mouse_state
+             .clone(),
+     ));
+-    column.add_child(render_permission_row(
+-        appearance,
+-        Icon::Atom,
+-        "Run orchestrated agents",
+-        &view.run_agents_dropdown,
+-        profile_data.run_agents.description(),
+-        !ai_settings.is_run_agents_permissions_editable(app),
+-        view.tooltip_mouse_state_handles
+-            .run_agents_tooltip_mouse_state
+-            .clone(),
+-    ));
++    if crate::features::has_warp_accounts() {
++        column.add_child(render_permission_row(
++            appearance,
++            Icon::Atom,
++            "Run orchestrated agents",
++            &view.run_agents_dropdown,
++            profile_data.run_agents.description(),
++            !ai_settings.is_run_agents_permissions_editable(app),
++            view.tooltip_mouse_state_handles
++                .run_agents_tooltip_mouse_state
++                .clone(),
++        ));
++    }
+ 
+     column.add_child(render_permission_row(
+         appearance,
+diff --git a/app/src/ai/persisted_workspace.rs b/app/src/ai/persisted_workspace.rs
+index 8c87505..db891c5 100644
+--- a/app/src/ai/persisted_workspace.rs
++++ b/app/src/ai/persisted_workspace.rs
+@@ -198,6 +198,27 @@ pub enum PersistedWorkspaceEvent {
+     WorkspaceAdded { path: PathBuf },
+ }
+ 
++/// Drops the workspaces whose directory is gone, except those with saved
++/// language server settings, and returns their paths.
++#[cfg(feature = "local_fs")]
++fn remove_deleted_workspaces(workspaces: &mut HashMap<PathBuf, Workspace>) -> Vec<PathBuf> {
++    let deleted: Vec<PathBuf> = workspaces
++        .iter()
++        .filter(|(path, workspace)| {
++            !workspace
++                .language_servers
++                .values()
++                .any(|state| *state != EnablementState::Suggested)
++                && !path.is_dir()
++        })
++        .map(|(path, _)| path.clone())
++        .collect();
++    for path in &deleted {
++        workspaces.remove(path);
++    }
++    deleted
++}
++
+ impl Entity for PersistedWorkspace {
+     type Event = PersistedWorkspaceEvent;
+ }
+@@ -221,7 +242,8 @@ impl PersistedWorkspace {
+         model_event_sender: Option<SyncSender<ModelEvent>>,
+         ctx: &mut ModelContext<Self>,
+     ) -> Self {
+-        let metadata: HashMap<PathBuf, Workspace> = metadata
++        #[allow(unused_mut)]
++        let mut metadata: HashMap<PathBuf, Workspace> = metadata
+             .into_iter()
+             .map(|metadata| {
+                 let path = metadata.path.clone();
+@@ -240,6 +262,15 @@ impl PersistedWorkspace {
+             })
+             .collect();
+ 
++        // Every visited repository is recorded here (below), and no index
++        // expires to remove it again.
++        #[cfg(feature = "local_fs")]
++        let deleted_paths = if crate::features::has_warp_accounts() {
++            Vec::new()
++        } else {
++            remove_deleted_workspaces(&mut metadata)
++        };
++
+         if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
+             ctx.subscribe_to_model(&CodebaseIndexManager::handle(ctx), |me, _, event, ctx| {
+                 match event {
+@@ -350,6 +381,13 @@ impl PersistedWorkspace {
+             lsp_installation_status: HashMap::new(),
+         };
+ 
++        #[cfg(feature = "local_fs")]
++        result.save_to_db(
++            deleted_paths
++                .into_iter()
++                .map(|repo_path| ModelEvent::DeleteCodebaseIndexMetadata { repo_path }),
++        );
++
+         // Kick off LSP suggestion scanning for all existing workspaces so that
+         // the available-server state is fresh by the time any footer is created.
+         // We pass skip_cached=true so workspaces with persisted entries are still
+diff --git a/app/src/settings_view/code_indexing_page.rs b/app/src/settings_view/code_indexing_page.rs
+index 2ff30a7..1b0bfbc 100644
+--- a/app/src/settings_view/code_indexing_page.rs
++++ b/app/src/settings_view/code_indexing_page.rs
+@@ -2194,7 +2194,11 @@ impl SettingsWidget for CodeIndexingPageWidget {
+     type View = CodeIndexingPageView;
+ 
+     fn search_terms(&self) -> &str {
+-        "codebase index indexing repository code context embedding auto-index lsp language server"
++        if crate::features::has_warp_accounts() {
++            "codebase index indexing repository code context embedding auto-index lsp language server"
++        } else {
++            "projects repository code lsp language server"
++        }
+     }
+ 
+     fn render(
+diff --git a/app/src/settings_view/warp_agent_page.rs b/app/src/settings_view/warp_agent_page.rs
+index 339ceb0..5e90ba0 100644
+--- a/app/src/settings_view/warp_agent_page.rs
++++ b/app/src/settings_view/warp_agent_page.rs
+@@ -108,7 +108,7 @@ use crate::settings::{
+     ShowConversationHistory, ShowHintText, ThinkingDisplayMode, VOICE_INPUT_LANGUAGES,
+     VoiceInputEnabled, VoiceInputLanguage, VoiceInputToggleKey,
+ };
+-use crate::util::bindings;
++use crate::util::{bindings, links};
+ use crate::view_components::action_button::{
+     ActionButton, ButtonSize, DangerSecondaryTheme, SecondaryTheme,
+ };
+@@ -3995,7 +3995,7 @@ impl NaturalLanguageDetectionWidget {
+                         FormattedTextFragment::plain_text("Encountered an incorrect detection? "),
+                         FormattedTextFragment::hyperlink(
+                             "Let us know",
+-                            "https://warpdotdev.typeform.com/to/offrTIpq",
++                            links::DETECTION_FEEDBACK_URL,
+                         ),
+                     ]
+                 });
+@@ -4052,10 +4052,7 @@ impl NaturalLanguageDetectionWidget {
+                     FormattedTextFragment::plain_text(
+                         " Encountered an incorrect input detection? ",
+                     ),
+-                    FormattedTextFragment::hyperlink(
+-                        "Let us know",
+-                        "https://warpdotdev.typeform.com/to/offrTIpq",
+-                    ),
++                    FormattedTextFragment::hyperlink("Let us know", links::DETECTION_FEEDBACK_URL),
+                 ]
+             });
+ 
+diff --git a/app/src/terminal/input.rs b/app/src/terminal/input.rs
+index b1b004e..a69712f 100644
+--- a/app/src/terminal/input.rs
++++ b/app/src/terminal/input.rs
+@@ -830,7 +830,11 @@ impl InputSuggestionsMode {
+                 Some("Search commands")
+             }
+             InputSuggestionsMode::PromptsMenu => Some("Search prompts"),
+-            InputSuggestionsMode::IndexedReposMenu => Some("Search indexed repos"),
++            InputSuggestionsMode::IndexedReposMenu => Some(if cfg!(feature = "skip_login") {
++                "Search repositories"
++            } else {
++                "Search indexed repos"
++            }),
+             InputSuggestionsMode::PlanMenu { .. } => Some("Search plans"),
+             _ => None,
+         }
+diff --git a/app/src/terminal/input/repos/data_source.rs b/app/src/terminal/input/repos/data_source.rs
+index d2572f6..8a6a161 100644
+--- a/app/src/terminal/input/repos/data_source.rs
++++ b/app/src/terminal/input/repos/data_source.rs
+@@ -75,6 +75,7 @@ impl AsyncDataSource for RepoMenuDataSource {
+ 
+                 let mut items: Vec<RepoSearchItem> = workspace_paths
+                     .into_iter()
++                    .filter(|path| path.is_dir())
+                     .map(|path| {
+                         let summary = git_summaries.get(&path).cloned();
+                         RepoSearchItem::new(path, summary)
+diff --git a/app/src/terminal/view.rs b/app/src/terminal/view.rs
+index f6fbf41..5ea4073 100644
+--- a/app/src/terminal/view.rs
++++ b/app/src/terminal/view.rs
+@@ -15213,6 +15213,9 @@ impl TerminalView {
+     }
+ 
+     fn setup_cloud_environment(&mut self, args: Vec<String>, ctx: &mut ViewContext<Self>) {
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
+         if FeatureFlag::AgentView.is_enabled()
+             && !self.agent_view_controller.as_ref(ctx).is_active()
+         {
+@@ -15330,6 +15333,9 @@ impl TerminalView {
+         args: Vec<String>,
+         ctx: &mut ViewContext<Self>,
+     ) {
++        if !crate::features::has_warp_accounts() {
++            return;
++        }
+         if FeatureFlag::AgentView.is_enabled()
+             && !self.agent_view_controller.as_ref(ctx).is_active()
+         {
+diff --git a/app/src/terminal/view/block_onboarding/onboarding_prompt_block.rs b/app/src/terminal/view/block_onboarding/onboarding_prompt_block.rs
+index 78e2d34..c8ed6f5 100644
+--- a/app/src/terminal/view/block_onboarding/onboarding_prompt_block.rs
++++ b/app/src/terminal/view/block_onboarding/onboarding_prompt_block.rs
+@@ -240,7 +240,11 @@ impl OnboardingPromptBlock {
+         const NO_PS1_TEXT: &str = "No existing prompt.";
+         const CORRECTION_TEXT: &str = "Look incorrect? ";
+         const LINK_TEXT: &str = "Let us know.";
+-        const LINK_DESTINATION: &str = "https://github.com/warpdotdev/Warp/issues/new?assignees=&labels=Bug&projects=&template=01_bug_report.yml";
++        const LINK_DESTINATION: &str = if cfg!(feature = "skip_login") {
++            crate::util::links::ZISCHT_NEW_ISSUE_URL
++        } else {
++            "https://github.com/warpdotdev/Warp/issues/new?assignees=&labels=Bug&projects=&template=01_bug_report.yml"
++        };
+ 
+         const HEADER_MARGIN_LEFT: f32 = 4.;
+         const PS1_PADDING_VERTICAL: f32 = 12.;
+diff --git a/app/src/uri/mod.rs b/app/src/uri/mod.rs
+index b48c8ca..4ca45ae 100644
+--- a/app/src/uri/mod.rs
++++ b/app/src/uri/mod.rs
+@@ -997,7 +997,30 @@ impl Action {
+         }
+     }
+ 
++    /// Whether the action leads to cloud agents or their environments, which
++    /// only exist with a Warp account.
++    fn needs_warp_account(&self) -> bool {
++        match self {
++            Self::NewCloudAgentConversation
++            | Self::CreateEnvironment { .. }
++            | Self::FocusCloudMode
++            | Self::AutoHandoffToCloud { .. } => true,
++            // The setup link opens the plain list of runs.
++            Self::CloudAgentSetup
++            | Self::NewTab
++            | Self::NewWindow
++            | Self::OpenFileEditor { .. }
++            | Self::Docker
++            | Self::OpenRepo
++            | Self::NewAgentConversation => false,
++        }
++    }
++
+     fn handle(&self, primary_window_id: Option<WindowId>, url: &Url, ctx: &mut AppContext) {
++        if self.needs_warp_account() && !crate::features::has_warp_accounts() {
++            log::info!("Ignoring an action link that needs a Warp account");
++            return;
++        }
+         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+         let primary_window_id = self.window_behavior_hint().resolve(primary_window_id, ctx);
+         match self {
+diff --git a/app/src/util/links.rs b/app/src/util/links.rs
+index c25b910..b2db4f6 100644
+--- a/app/src/util/links.rs
++++ b/app/src/util/links.rs
+@@ -9,6 +9,13 @@ pub const PRIVACY_POLICY_URL: &str = "https://www.warp.dev/privacy";
+ /// Where a build without Warp accounts sends feedback: this project's own issues.
+ pub const ZISCHT_NEW_ISSUE_URL: &str = "https://github.com/cmprmsd/ZischT/issues/new";
+ 
++/// Where to report a wrong agent or terminal input detection.
++pub const DETECTION_FEEDBACK_URL: &str = if cfg!(feature = "skip_login") {
++    ZISCHT_NEW_ISSUE_URL
++} else {
++    "https://warpdotdev.typeform.com/to/offrTIpq"
++};
++
+ pub fn feedback_form_url() -> String {
+     if !crate::features::has_warp_accounts() {
+         return ZISCHT_NEW_ISSUE_URL.to_string();
+diff --git a/app/src/workspace/one_time_modal_model.rs b/app/src/workspace/one_time_modal_model.rs
+index 8841774..9e69894 100644
+--- a/app/src/workspace/one_time_modal_model.rs
++++ b/app/src/workspace/one_time_modal_model.rs
+@@ -940,8 +940,7 @@ impl OneTimeModalModel {
+ 
+     fn check_and_trigger_feature_intro_modal(&mut self, ctx: &mut ModelContext<Self>) -> bool {
+         // The only registered intro announces custom routers.
+-        if !AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
+-            || !FeatureFlag::CustomModelRouters.is_enabled()
++        if !AISettings::as_ref(ctx).is_any_ai_enabled(ctx) || !crate::features::has_warp_accounts()
+         {
+             return false;
+         }
