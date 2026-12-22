@@ -5,15 +5,22 @@
 //! The server keeps no state, so the conversation's running total rides in
 //! the root task's `server_data`, which the terminal keeps and sends back.
 //! A fork at an earlier point comes without it; its total is added up from
-//! the `RequestMetadata` messages of the turns it kept.
+//! the `RequestMetadata` messages of the turns it kept. The terminal does not
+//! send a closed CLI sub-task, so what that used rides in the
+//! `server_message_data` of the message that closed it.
 //! It counts the calls that answer the user and the summaries; the one-shot
 //! helpers (titles, suggestions) are not part of it.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
+use warp_multi_agent_api::message::tool_call::{subagent, Tool};
+use warp_multi_agent_api::message::tool_call_result::Result as ToolResult;
 use warp_multi_agent_api::message::Message as Payload;
-use warp_multi_agent_api::{inference_usage, InferenceUsage, Request, Task};
+use warp_multi_agent_api::{inference_usage, InferenceUsage, Message, Request, Task};
 
 use super::budget::{self, CHARS_PER_TOKEN};
+use super::history::SERVER_NOTICE;
 use crate::cost::{Cost, ModelPrices, TokenSplit};
 pub use crate::provider::CallUsage;
 use crate::provider::{specs_chars, ChatMessage, ChatRequest, ToolCallRequest};
@@ -22,6 +29,9 @@ use crate::provider::{specs_chars, ChatMessage, ChatRequest, ToolCallRequest};
 pub const USAGE_DATA: &str = "zischt-server:usage2=";
 /// The prefix up to version 0.6: the token total alone follows.
 pub const TOKENS_DATA: &str = "zischt-server:tokens=";
+/// Prefix of the `server_message_data` of the message that closes a CLI
+/// sub-task, holding what the sub-task used; a [`StoredTotals`] in JSON follows.
+pub const CLOSED_USAGE_DATA: &str = "zischt-server:closed_usage=";
 /// The most models counted separately in a conversation; the tokens of
 /// further ones go to the row [`OTHER_MODELS`].
 pub const MAX_MODEL_ROWS: usize = 16;
@@ -107,8 +117,20 @@ impl Totals {
         self.tokens.saturating_sub(known)
     }
 
+    /// Adds what a part of the conversation used, its unsplit tokens included.
+    fn add_totals(&mut self, part: &Totals) {
+        self.tokens = self.tokens.saturating_add(part.tokens);
+        for row in &part.models {
+            self.add_row(row);
+        }
+    }
+
     /// The root task's `server_data` for these totals.
     pub fn server_data(&self) -> String {
+        format!("{USAGE_DATA}{}", self.json())
+    }
+
+    fn json(&self) -> String {
         let stored = StoredTotals {
             t: self.tokens,
             m: self
@@ -124,8 +146,7 @@ impl Totals {
                 })
                 .collect(),
         };
-        let json = serde_json::to_string(&stored).expect("numbers and strings");
-        format!("{USAGE_DATA}{json}")
+        serde_json::to_string(&stored).expect("numbers and strings")
     }
 
     fn from_server_data(data: &str) -> Option<Totals> {
@@ -135,7 +156,11 @@ impl Totals {
                 models: Vec::new(),
             });
         }
-        let stored: StoredTotals = serde_json::from_str(data.strip_prefix(USAGE_DATA)?).ok()?;
+        Totals::from_json(data.strip_prefix(USAGE_DATA)?)
+    }
+
+    fn from_json(json: &str) -> Option<Totals> {
+        let stored: StoredTotals = serde_json::from_str(json).ok()?;
         let mut totals = Totals {
             tokens: stored.t,
             models: Vec::new(),
@@ -232,8 +257,8 @@ pub fn saturate(tokens: u64) -> u32 {
 
 /// The conversation's totals before this request, from the root task's
 /// `server_data`; without any, what the kept requests add up to
-/// ([`recorded_totals`]); empty when they cannot be read. The data comes back from the terminal, so the log says only what kind it was and
-/// how long.
+/// ([`recorded_totals`]); empty when they cannot be read. The data comes back
+/// from the terminal, so the log says only what kind it was and how long.
 pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
     let Some(context) = &request.task_context else {
         return Totals::default();
@@ -261,21 +286,95 @@ pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
 }
 
 /// What the requests of these tasks used, by their `RequestMetadata`
-/// messages (`events::request_metadata`).
+/// messages (`events::request_metadata`), and by the closing messages of the
+/// CLI sub-tasks that are no longer sent ([`closed_usage_data`]).
+///
+/// An answer without a record (from a server of version 0.6 or older, or
+/// stopped by the user) used an unknown amount. So that the total does not
+/// pass for complete, the tokens of its text are counted as
+/// [`Totals::earlier_tokens`], at least one: tokens without a price.
 fn recorded_totals(tasks: &[Task]) -> Totals {
     let mut totals = Totals::default();
-    for message in tasks.iter().flat_map(|task| &task.messages) {
-        let Some(Payload::RequestMetadata(metadata)) = &message.message else {
+    let mut recorded: HashSet<&str> = HashSet::new();
+    let mut answered: BTreeMap<&str, u64> = BTreeMap::new();
+    let sent: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    // The CLI sub-task each subagent call opened.
+    let mut opened: HashMap<&str, &str> = HashMap::new();
+    let messages = || tasks.iter().flat_map(|task| &task.messages);
+    for message in messages() {
+        match &message.message {
+            Some(Payload::RequestMetadata(metadata)) => {
+                recorded.insert(&message.request_id);
+                let categories = metadata
+                    .charges
+                    .iter()
+                    .flat_map(|charges| charges.usage_by_category.values());
+                for (model_id, usage) in categories.flat_map(|usage| &usage.byok_inference_usage) {
+                    if let Some(used) = recorded_usage(model_id, usage) {
+                        totals.add(&used);
+                    }
+                }
+            }
+            Some(Payload::AgentOutput(output)) if message.server_message_data != SERVER_NOTICE => {
+                *answered.entry(&message.request_id).or_default() +=
+                    estimate_tokens(output.text.chars().count());
+            }
+            Some(Payload::ToolCall(call)) => match &call.tool {
+                Some(Tool::Subagent(subagent)) => {
+                    if matches!(subagent.metadata, Some(subagent::Metadata::Cli(_))) {
+                        opened.insert(&call.tool_call_id, &subagent.task_id);
+                    }
+                }
+                _ => {
+                    answered.entry(&message.request_id).or_default();
+                }
+            },
+            _ => {}
+        }
+    }
+    for (request_id, tokens) in answered {
+        if !recorded.contains(request_id) {
+            totals.tokens = totals.tokens.saturating_add(tokens.max(1));
+        }
+    }
+    for message in messages() {
+        // A sub-task that is still sent was counted by its own messages.
+        let Some(task_id) = closed_call(message).and_then(|call_id| opened.get(call_id)) else {
             continue;
         };
-        let categories = metadata.charges.iter().flat_map(|charges| charges.usage_by_category.values());
-        for (model_id, usage) in categories.flat_map(|usage| &usage.byok_inference_usage) {
-            if let Some(used) = recorded_usage(model_id, usage) {
-                totals.add(&used);
-            }
+        if sent.contains(task_id) {
+            continue;
+        }
+        let used = message
+            .server_message_data
+            .strip_prefix(CLOSED_USAGE_DATA)
+            .and_then(Totals::from_json);
+        match used {
+            Some(used) => totals.add_totals(&used),
+            // Closed by a server that did not say.
+            None => totals.tokens = totals.tokens.saturating_add(1),
         }
     }
     totals
+}
+
+/// The subagent call a message closes, if it closes one.
+fn closed_call(message: &Message) -> Option<&str> {
+    match &message.message {
+        Some(Payload::ToolCallResult(result))
+            if matches!(result.result, Some(ToolResult::Subagent(_))) =>
+        {
+            Some(&result.tool_call_id)
+        }
+        _ => None,
+    }
+}
+
+/// The `server_message_data` of the message that closes the CLI sub-task
+/// `task`: what its requests used. Models and numbers only, no content.
+pub fn closed_usage_data(task: &Task) -> String {
+    let totals = recorded_totals(std::slice::from_ref(task));
+    format!("{CLOSED_USAGE_DATA}{}", totals.json())
 }
 
 fn recorded_usage(model_id: &str, usage: &InferenceUsage) -> Option<ModelUsage> {

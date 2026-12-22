@@ -20,7 +20,7 @@ use warp_multi_agent_api::{
 use super::mcp::{self, McpCatalogue};
 use super::tools::todos::{self, TodoLists};
 use super::tools::{self, input_result_name, rewrap_result, CANCELLED, INPUT_UNANSWERED};
-use super::{attachments, events};
+use super::{attachments, events, usage};
 use crate::provider::{ChatMessage, Role, ToolCallRequest};
 
 /// `server_message_data` of a text message written by the server rather than
@@ -201,6 +201,8 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .filter(|(_, task)| task.id != task_id)
         .map(|(call_id, task)| {
             let mut message = events::message_with_id(ids.next(), &root_task_id, &request_id);
+            // The terminal stops sending the sub-task, its usage records too.
+            message.server_message_data = usage::closed_usage_data(task);
             message.message = Some(message::Message::ToolCallResult(message::ToolCallResult {
                 tool_call_id: call_id.to_owned(),
                 context: None,

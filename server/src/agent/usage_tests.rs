@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::provider::Role;
+use warp_multi_agent_api::message;
 use warp_multi_agent_api::request::TaskContext;
 use warp_multi_agent_api::Task;
 
@@ -228,7 +229,11 @@ fn the_running_total_comes_from_the_root_tasks_server_data() {
 }
 
 /// The message a request that used this leaves in its task.
-fn record(task_id: &str, used: &ModelUsage) -> warp_multi_agent_api::Message {
+fn record(task_id: &str, used: &ModelUsage) -> Message {
+    record_of("request", task_id, used)
+}
+
+fn record_of(request_id: &str, task_id: &str, used: &ModelUsage) -> Message {
     let usage = ConversationUsage {
         context_window: 1000,
         context_tokens: 0,
@@ -237,7 +242,7 @@ fn record(task_id: &str, used: &ModelUsage) -> warp_multi_agent_api::Message {
         totals: Totals::default(),
         summarized: false,
     };
-    crate::agent::events::request_metadata(task_id, "request", &usage)
+    crate::agent::events::request_metadata(task_id, request_id, &usage)
 }
 
 /// A fork at an earlier point: the terminal drops the stored total and keeps
@@ -275,6 +280,129 @@ fn without_a_stored_total_the_kept_requests_are_added_up() {
     // A stored total stands: after a rewind it is more than what is left.
     request.task_context.as_mut().unwrap().tasks[0].server_data = "zischt-server:tokens=9999999".into();
     assert_eq!(previous_totals(&request, "R").tokens, 9_999_999);
+}
+
+fn answer(request_id: &str, task_id: &str, text: &str) -> Message {
+    Message {
+        request_id: request_id.into(),
+        task_id: task_id.into(),
+        message: Some(Payload::AgentOutput(message::AgentOutput { text: text.into() })),
+        ..Default::default()
+    }
+}
+
+/// The root's call that opened the CLI sub-task "S" on a command.
+fn subagent_call() -> Message {
+    Message {
+        request_id: "opened".into(),
+        task_id: "R".into(),
+        message: Some(Payload::ToolCall(message::ToolCall {
+            tool_call_id: "SUB".into(),
+            tool: Some(Tool::Subagent(message::tool_call::Subagent {
+                task_id: "S".into(),
+                payload: String::new(),
+                metadata: Some(subagent::Metadata::Cli(subagent::CliSubagent {
+                    command_id: "blk".into(),
+                })),
+            })),
+        })),
+        ..Default::default()
+    }
+}
+
+fn task(id: &str, messages: Vec<Message>) -> Task {
+    Task {
+        id: id.into(),
+        messages,
+        ..Default::default()
+    }
+}
+
+fn with_tasks(tasks: Vec<Task>) -> Request {
+    Request {
+        task_context: Some(TaskContext { tasks }),
+        ..Default::default()
+    }
+}
+
+/// The terminal sends a sub-task only until the server has closed it. From
+/// then on its usage comes with the message that closed it.
+#[test]
+fn a_closed_subtask_stays_in_the_rebuilt_total() {
+    use crate::agent::history::{read_request, UuidIds};
+    let priced = used("p/a", Some(prices()), 100, 0);
+    let (typed, unpriced) = (used("p/a", Some(prices()), 1000, 40), used("p/b", None, 50, 0));
+    let root = vec![record_of("first", "R", &priced), answer("first", "R", "one"), subagent_call()];
+    let subtask = task(
+        "S",
+        vec![
+            answer("opened", "S", "SECRET"),
+            record_of("opened", "S", &typed),
+            record_of("next", "S", &unpriced),
+        ],
+    );
+    let mut expected = Totals::default();
+    for used in [&priced, &typed, &unpriced] {
+        expected.add(used);
+    }
+    let open = with_tasks(vec![task("R", root.clone()), subtask.clone()]);
+    assert_eq!(previous_totals(&open, "R"), expected);
+
+    // This request closes the sub-task, as one without a query for it does.
+    let turn = read_request(&open, &mut UuidIds, false);
+    let [closing] = &turn.closing[..] else {
+        panic!("one closed sub-task expected");
+    };
+    assert_eq!(
+        closing.server_message_data,
+        r#"zischt-server:closed_usage={"t":1070,"m":[["p/a",[960,10,40,0,0],[960,20,20,0]],["p/b",[50,10,0,0,0],null]]}"#
+    );
+
+    let mut closed_root = root;
+    closed_root.push(closing.clone());
+    let closed = with_tasks(vec![task("R", closed_root.clone())]);
+    assert_eq!(previous_totals(&closed, "R"), expected);
+    // Were the sub-task sent all the same, it would not count twice.
+    let both = with_tasks(vec![task("R", closed_root.clone()), subtask]);
+    assert_eq!(previous_totals(&both, "R"), expected);
+
+    // Closed by an older server: something is missing, and it shows.
+    closed_root.last_mut().unwrap().server_message_data.clear();
+    let totals = previous_totals(&with_tasks(vec![task("R", closed_root)]), "R");
+    assert_eq!((totals.tokens, totals.earlier_tokens()), (priced.tokens.total() + 1, 1));
+}
+
+/// An answer without a record cannot be priced; the total says so with
+/// tokens that have no model, which the terminal shows as "~$x+".
+#[test]
+fn an_answer_without_a_record_makes_the_rebuilt_total_incomplete() {
+    let priced = used("p/a", Some(prices()), 100, 0);
+    let mut notice = answer("failed", "R", "The provider failed.");
+    notice.server_message_data = SERVER_NOTICE.into();
+    let mut messages = vec![record_of("new", "R", &priced), answer("new", "R", "text"), notice];
+    let complete = previous_totals(&with_tasks(vec![task("R", messages.clone())]), "R");
+    assert_eq!((complete.tokens, complete.earlier_tokens()), (110, 0));
+
+    messages.push(answer("old", "R", "123456789"));
+    messages.push(answer("old", "R", "123"));
+    let totals = previous_totals(&with_tasks(vec![task("R", messages.clone())]), "R");
+    assert_eq!((totals.tokens, totals.earlier_tokens()), (114, 4));
+    assert_eq!(totals.models, complete.models);
+
+    // It is still incomplete when a sub-task with such an answer is closed.
+    let data = closed_usage_data(&task("S", messages));
+    assert_eq!(Totals::from_json(data.strip_prefix(CLOSED_USAGE_DATA).unwrap()), Some(totals.clone()));
+
+    let usage = ConversationUsage {
+        context_window: 1000,
+        context_tokens: 0,
+        input_tokens: 0,
+        request: ModelUsage::default(),
+        totals,
+        summarized: false,
+    };
+    let event = format!("{:?}", crate::agent::events::finished_done_with_usage(&usage));
+    assert!(event.contains(EARLIER_USAGE), "{event}");
 }
 
 #[test]
