@@ -1,0 +1,8 @@
+# The terminal lives in /opt/zischt in the packages of every distribution
+# (binary and resources side by side); this is no package for Debian's archive.
+zischt: dir-or-file-in-opt *
+# libyaml is compiled in from the source of a Rust crate (unsafe-libyaml).
+zischt: embedded-library libyaml *
+# Helper scripts of a bundled agent skill, run only when that skill is used:
+# python3 is suggested, not required.
+zischt: python3-script-but-no-python3-dep *

@@ -21,3 +21,7 @@ TERMINAL_WM_CLASS='^org\.zischt\.ZischT$'  # xdotool --class pattern (regex, cas
 BUILD_IMAGE=zischt-build
 BUILD_CARGO_VOLUME=warp-local-cargo
 BUILD_TARGET_VOLUME=warp-local-target
+# The Debian container that builds the .deb and .rpm packages, and its own
+# build output (the crates' sources are shared through the cargo volume).
+BUILD_IMAGE_DEB=zischt-build-deb
+BUILD_TARGET_VOLUME_DEB=zischt-build-deb-target

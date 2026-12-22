@@ -1,0 +1,41 @@
+# Debian 12 image for building the .deb and .rpm packages of ZischT (terminal
+# and server): the oldest glibc the packages support, so that one build runs on
+# Debian 12 and 13, Ubuntu 24.04 and Fedora. Used by scripts/in-container.sh
+# with ZISCHT_BUILD_DISTRO=debian. The Arch image is Dockerfile.build.
+FROM debian:12
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git jq mold pkg-config \
+        protobuf-compiler libprotobuf-dev python3 brotli \
+        libssl-dev libfreetype-dev libexpat1-dev libgit2-dev \
+        libasound2-dev libfontconfig1-dev libegl-dev libx11-dev libxcb1-dev \
+        libxcursor-dev libxi-dev libxkbcommon-x11-dev libwayland-dev \
+        dpkg-dev fakeroot lintian rpm \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG UID=1000
+RUN useradd -m -u "${UID}" builder \
+    && mkdir -p /cargo /target /work \
+    && chown builder:builder /cargo /target /work
+
+# Debian 12 has no rustup package.
+ARG RUSTUP_VERSION=1.28.2
+ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
+RUN curl -fsSL -o /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod 755 /tmp/rustup-init
+
+USER builder
+ENV RUSTUP_HOME=/home/builder/.rustup \
+    PATH=/home/builder/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# cargo-about writes the third-party licence lists. It is installed into the
+# image's own cargo directory; builds use the volume at /cargo.
+RUN /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.100.1 \
+    && cargo install --locked --version 0.8.4 cargo-about \
+    && rm -rf /home/builder/.cargo/registry \
+    && git config --global --add safe.directory '*'
+ENV CARGO_HOME=/cargo \
+    CARGO_TARGET_DIR=/target
+WORKDIR /work
