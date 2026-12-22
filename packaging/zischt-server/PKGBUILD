@@ -7,7 +7,7 @@
 # the tests' claude stand-in ($srcdir/tools/fakeclaude).
 
 pkgname=zischt-server
-pkgver=0.7.0
+pkgver=0.7.1
 pkgrel=1
 pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers or Claude Code"
 arch=('x86_64')

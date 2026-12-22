@@ -8,7 +8,7 @@
 pkgname=zischt
 _commit=4fe8cfccd23c038caa7a86d1d92356b099cd391f
 pkgver=0.2026.12.13.g4fe8cfc
-pkgrel=2
+pkgrel=3
 pkgdesc="Terminal with a built-in agent that talks only to your own server (based on Warp)"
 arch=('x86_64')
 # This package's home. Warp's repository, below, is the source of the code it
