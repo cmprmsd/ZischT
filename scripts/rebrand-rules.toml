@@ -1610,6 +1610,18 @@ file = "app/assets/bundled/bootstrap/pwsh_init_shell.ps1"
 old = "        Write-Error 'ExecutionPolicy is Restricted. Unable to Warpify this PowerShell session.'"
 new = "        Write-Error 'ExecutionPolicy is Restricted. Unable to add shell integration to this PowerShell session.'"
 
+# The User-Agent sent to remote MCP servers, and the test that asserts it.
+[[string]]
+file = "crates/mcp/src/runtime.rs"
+old = "Warp-MCP-Client/1.0 (+https://www.warp.dev)"
+new = "ZischT-MCP-Client/1.0 (+https://github.com/cmprmsd/ZischT)"
+reason = "identity of this build towards MCP servers"
+[[string]]
+file = "crates/mcp/src/runtime_tests.rs"
+old = "Warp-MCP-Client/1.0 (+https://www.warp.dev)"
+new = "ZischT-MCP-Client/1.0 (+https://github.com/cmprmsd/ZischT)"
+reason = "test asserts the User-Agent"
+
 # Descriptions in attributes: `zischt dump-settings-schema` prints them.
 [[string]]
 file = "app/src/drive/mod.rs"

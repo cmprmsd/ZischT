@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 19:56:16 +0100
+Subject: [PATCH] Name this build to MCP servers, hide Warp's privacy policy,
+ picker width
+
+- The User-Agent sent to remote MCP servers is ZischT-MCP-Client/1.0 with the
+  address of this project, instead of the identity of Warp's own client.
+- The Privacy settings page has no "Privacy policy" section without Warp
+  accounts: it linked to the policy of Warp's service, which such a build does
+  not use.
+- The model menu is wide only when a listed model has prices to show.
+- Merging a conversation's cloud metadata keeps the local cost estimate.
+---
+ .../history_model/conversation_loader.rs      |  3 ++
+ app/src/ai/blocklist/history_model_tests.rs   | 33 +++++++++++++++++++
+ app/src/settings_view/privacy_page.rs         |  4 ++-
+ app/src/terminal/input/models/data_source.rs  | 26 +++++++++++----
+ crates/mcp/src/runtime.rs                     |  6 ++--
+ crates/mcp/src/runtime_tests.rs               |  6 ++--
+ 6 files changed, 65 insertions(+), 13 deletions(-)
+
+diff --git a/app/src/ai/blocklist/history_model/conversation_loader.rs b/app/src/ai/blocklist/history_model/conversation_loader.rs
+index 6c3c325..19045d4 100644
+--- a/app/src/ai/blocklist/history_model/conversation_loader.rs
++++ b/app/src/ai/blocklist/history_model/conversation_loader.rs
+@@ -242,6 +242,9 @@ impl AIConversationMetadata {
+         if self.artifacts.is_empty() {
+             self.artifacts = other.artifacts;
+         }
++        if self.estimate.is_none() {
++            self.estimate = other.estimate;
++        }
+         // Preserve parent linkage so a merged record (e.g. cloud metadata merged
+         // with the in-memory child's metadata) keeps its child-agent status.
+         if self.parent_conversation_id.is_none() {
+diff --git a/app/src/ai/blocklist/history_model_tests.rs b/app/src/ai/blocklist/history_model_tests.rs
+index 7886a2e..bd1b59d 100644
+--- a/app/src/ai/blocklist/history_model_tests.rs
++++ b/app/src/ai/blocklist/history_model_tests.rs
+@@ -1797,6 +1797,39 @@ fn test_reserved_canonical_conversation_id_reused_by_later_metadata_merge() {
+     });
+ }
+ 
++/// The cloud's metadata knows no estimate of the user's own server.
++#[test]
++fn test_cloud_metadata_merge_keeps_the_local_estimate() {
++    use persistence::model::ChargedUsageTotals;
++
++    use crate::ai::blocklist::view_util::UsageEstimate;
++
++    App::test((), |mut app| async move {
++        let history_model =
++            app.add_singleton_model(|_| BlocklistAIHistoryModel::new(vec![], vec![], &[]));
++        let token = ServerConversationToken::new("estimate-token".to_string());
++        let estimate = UsageEstimate::from_totals(&ChargedUsageTotals {
++            input_tokens: 1_000,
++            input_cost_in_cents: 36.0,
++            ..Default::default()
++        });
++        assert!(estimate.is_some());
++
++        history_model.update(&mut app, |model, _| {
++            let id = model.get_or_set_canonical_conversation_id_for_server_token(&token);
++            let metadata = || create_server_metadata("Conversation", token.as_str(), 9.0, None);
++            model.merge_cloud_conversation_metadata(vec![metadata()]);
++            model
++                .all_conversations_metadata
++                .get_mut(&id)
++                .expect("metadata should be inserted")
++                .estimate = estimate;
++            model.merge_cloud_conversation_metadata(vec![metadata()]);
++            assert_eq!(model.all_conversations_metadata[&id].estimate, estimate);
++        });
++    });
++}
++
+ #[test]
+ fn test_transcript_viewer_terminal_view_is_not_marked_historical() {
+     App::test((), |mut app| async move {
+diff --git a/app/src/settings_view/privacy_page.rs b/app/src/settings_view/privacy_page.rs
+index 2c3e2ad..88099be 100644
+--- a/app/src/settings_view/privacy_page.rs
++++ b/app/src/settings_view/privacy_page.rs
+@@ -231,8 +231,10 @@ impl PrivacyPageView {
+         }
+         if crate::features::has_warp_accounts() {
+             widgets.push(Box::new(DataManagementWidget::default()));
++            // Warp's policy covers Warp's service, which a build without
++            // Warp accounts does not use.
++            widgets.push(Box::new(PrivacyPolicyWidget::default()));
+         }
+-        widgets.push(Box::new(PrivacyPolicyWidget::default()));
+         PageType::new_uncategorized(widgets, Some(PageTitle::new("Privacy")))
+     }
+ 
+diff --git a/app/src/terminal/input/models/data_source.rs b/app/src/terminal/input/models/data_source.rs
+index cd3744a..5c98f68 100644
+--- a/app/src/terminal/input/models/data_source.rs
++++ b/app/src/terminal/input/models/data_source.rs
+@@ -122,13 +122,14 @@ impl InlineMenuAction for AcceptModel {
+ 
+     fn details_render_config(app: &AppContext) -> Option<DetailsRenderConfig> {
+         let appearance = Appearance::as_ref(app);
+-        // Without Warp accounts the row also holds the model's prices, long-prompt prices
+-        // included. A pane too narrow for this and the details shows the list alone.
+-        let max_item_ems = if crate::features::has_warp_accounts() {
+-            40.
+-        } else {
+-            80.
+-        };
++        // Without Warp accounts the row also holds the model's prices, if it has any, long-prompt
++        // prices included. A pane too narrow for this and the details shows the list alone.
++        let has_prices = !crate::features::has_warp_accounts()
++            && any_model_has_prices(
++                LLMPreferences::as_ref(app)
++                    .get_base_llm_choices_for_agent_mode_for_team_uid(None, app),
++            );
++        let max_item_ems = if has_prices { 80. } else { 40. };
+         let max_item_width = app.font_cache().em_width(
+             appearance.ui_font_family(),
+             inline_styles::font_size(appearance),
+@@ -140,6 +141,17 @@ impl InlineMenuAction for AcceptModel {
+     }
+ }
+ 
++/// Whether a model's row shows prices: the text the user's server sends as its description.
++fn any_model_has_prices<'a>(models: impl IntoIterator<Item = &'a LLMInfo>) -> bool {
++    models.into_iter().any(|llm| {
++        !is_custom_router_id(llm.id.as_str())
++            && llm
++                .description
++                .as_ref()
++                .is_some_and(|text| !text.is_empty())
++    })
++}
++
+ fn model_specs_width(app: &AppContext) -> f32 {
+     let appearance = Appearance::as_ref(app);
+     app.font_cache().em_width(
+diff --git a/crates/mcp/src/runtime.rs b/crates/mcp/src/runtime.rs
+index 790900d..e454408 100644
+--- a/crates/mcp/src/runtime.rs
++++ b/crates/mcp/src/runtime.rs
+@@ -177,12 +177,12 @@ fn challenge_parameter_names(www_authenticate: &str) -> Vec<&str> {
+     names
+ }
+ 
+-/// The `User-Agent` sent to remote MCP servers. Matches the one warp-server sends on managed MCP
+-/// requests, so servers and WAF allowlists see one Warp MCP client identity.
++/// The `User-Agent` sent to remote MCP servers: this build's own name, not the identity Warp's
++/// server and terminal share.
+ ///
+ /// reqwest sends no `User-Agent` by default, and some servers (e.g. Snowflake's managed MCP
+ /// servers) reject such requests with a `400`.
+-const MCP_USER_AGENT: &str = "Warp-MCP-Client/1.0 (+https://www.warp.dev)";
++const MCP_USER_AGENT: &str = "ZischT-MCP-Client/1.0 (+https://github.com/cmprmsd/ZischT)";
+ 
+ /// Builds a reqwest client with custom headers for MCP HTTP/SSE connections.
+ #[allow(clippy::result_large_err)]
+diff --git a/crates/mcp/src/runtime_tests.rs b/crates/mcp/src/runtime_tests.rs
+index eafe3d6..e568918 100644
+--- a/crates/mcp/src/runtime_tests.rs
++++ b/crates/mcp/src/runtime_tests.rs
+@@ -1516,7 +1516,9 @@ async fn http_client_sends_default_user_agent_unless_configured() {
+     let [Some(default), Some(configured)] = user_agents.as_slice() else {
+         panic!("expected a User-Agent on every request, got {user_agents:?}");
+     };
+-    // Must stay identical to warp-server's `managedMCPOutboundUserAgent`.
+-    assert_eq!(default, "Warp-MCP-Client/1.0 (+https://www.warp.dev)");
++    assert_eq!(
++        default,
++        "ZischT-MCP-Client/1.0 (+https://github.com/cmprmsd/ZischT)"
++    );
+     assert_eq!(configured, "custom-agent/1.0");
+ }
