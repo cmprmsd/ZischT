@@ -263,8 +263,9 @@ The terminal shows what a conversation costs, estimated from the tokens and the 
 
 Where they appear:
 
-- Under an answer: the conversation's estimate so far, for example "~$0.36". Click it for the details per model. The icon next to it shows the last turn.
-- In the usage pop-up of the input footer: the conversation, with tokens and estimate per model.
+- Under an answer: the conversation's estimate so far, for example "~$0.36". Click it for the last answer, the total and the models used. The icon next to it shows the last turn, with tokens and estimate per model.
+- In the usage pop-up of the input footer: the conversation, with tokens and estimate per model; click a model for its input, output and cache tokens.
+- In the Runs panel and the details of a conversation.
 - In the model picker: the price per million tokens beside each model, and a "Cost" bar relative to the most expensive model in your config (three parts input, one part output).
 
 A model without prices shows tokens ("12.3k tokens"), never $0.00. When a conversation used models with and without prices, the estimate covers the priced part only and ends in "+". Tokens counted by a server of version 0.6 or older have no price either.
@@ -580,12 +581,12 @@ Features of the terminal around these that do nothing either:
 
 These parts of the stock terminal are hidden, because nothing on your server answers them:
 
-- Codebase indexing (settings, `/index`, the indexing step of `/init`): the index is built and stored by Warp's service. The settings page is now called "Projects" and keeps the language servers.
+- Codebase indexing (settings, `/index`, the indexing step of `/init`): the index is built and stored by Warp's service. The settings page is now called "Projects" and keeps the language servers. Repositories you visit are remembered on your machine for `/open-repo` and the project list, in the terminal's own database (`~/.local/state/zischt/warp.sqlite`); ones that no longer exist are dropped at the next start.
 - Voice input (settings, microphone buttons): Warp transcribes it.
 - Sharing (blocks, links to a conversation or run, titles for shared blocks): the links open Warp's web app.
 - Cloud agents and orchestration (the Cloud agent choice, `/create-environment`, `/orchestrate`, the setup guide and the Source and Environment filters of the Runs panel), web tools and computer use in agent profiles: nothing on your server runs them.
 - Custom inference in the settings (own keys, custom endpoints, custom routers): providers and models are set in the server's `config.toml`. Entries stored earlier are kept in the settings but not sent.
-- Warp's credits (the Usage block, `/usage`), changelog and account deletion: they belong to a Warp account. "Send feedback" (`/feedback` and the button under a failed answer) opens the issues page of ZischT.
+- Warp's credits (the account's usage and billing pages, `/usage`; the terminal shows cost estimates instead, see "Cost estimates"), changelog and account deletion: they belong to a Warp account. "Send feedback" (`/feedback` and the button under a failed answer) opens the issues page of ZischT.
 
 ## Drive
 

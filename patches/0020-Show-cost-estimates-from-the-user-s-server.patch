@@ -1,0 +1,1665 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 10:05:28 +0100
+Subject: [PATCH] Show cost estimates from the user's server
+
+A build without Warp accounts has no credits and no bills. Where the stock
+terminal shows what was charged, this one shows an estimate at the prices in
+the config of the user's server: "~$0.36", "~$0.36+" when some of the models
+have no prices, and the tokens alone ("12.3k tokens") when none has. Unknown
+cost is never shown as zero.
+
+Estimated token costs now count in the usage totals, and usage without a cost
+is kept apart. The figure under an answer stands beside the turn's icon; the
+usage pop-ups, the Runs panel and the conversation details follow it. The
+link to the account's usage page is gone, and tool-call counts the server does
+not send are left out. The model menu shows prices, and only the cost bar when
+quality and speed are not rated.
+---
+ app/src/ai/agent/conversation.rs              |   1 +
+ app/src/ai/agent/request_metadata.rs          |  28 ++-
+ app/src/ai/agent/request_metadata_tests.rs    |   4 +-
+ app/src/ai/agent_conversations_model/entry.rs |   7 +
+ app/src/ai/agent_management/view.rs           |   6 +-
+ .../ai/blocklist/block/view_impl/output.rs    |  18 +-
+ .../usage/conversation_usage_view.rs          | 163 ++++++++++--------
+ .../usage/conversation_usage_view_tests.rs    |   2 +
+ .../usage/request_metadata_turn_view.rs       |  84 ++++++++-
+ .../usage/request_metadata_turn_view_tests.rs |   1 +
+ .../ai/blocklist/usage/usage_popover_view.rs  | 128 +++++++-------
+ .../usage/usage_popover_view_tests.rs         |   4 +-
+ app/src/ai/blocklist/view_util.rs             | 124 ++++++++++++-
+ app/src/ai/blocklist/view_util_tests.rs       |  33 ++++
+ app/src/ai/conversation_details_panel.rs      |  24 ++-
+ app/src/ai/llms.rs                            |  18 ++
+ .../static_commands/commands.rs               |   6 +-
+ app/src/settings/ai.rs                        |   4 +-
+ app/src/terminal/input/models/data_source.rs  |  11 ++
+ .../input/models/model_spec_scores.rs         |  37 ++--
+ app/src/terminal/profile_model_selector.rs    |  22 ++-
+ app/src/terminal/universal_developer_input.rs |   2 +-
+ app/src/terminal/view.rs                      |   5 +
+ app/src/ui_components/agent_icon_tests.rs     |   1 +
+ app/src/workspaces/gql_convert.rs             |   2 +
+ crates/persistence/src/model.rs               |  24 ++-
+ crates/persistence/src/model_tests.rs         |  45 ++++-
+ 27 files changed, 618 insertions(+), 186 deletions(-)
+
+diff --git a/app/src/ai/agent/conversation.rs b/app/src/ai/agent/conversation.rs
+index c8a94cf..428666b 100644
+--- a/app/src/ai/agent/conversation.rs
++++ b/app/src/ai/agent/conversation.rs
+@@ -3786,6 +3786,7 @@ impl AIConversation {
+                     web_search_count: totals.web_search_count,
+                     web_search_cost_in_cents: totals.web_search_cost_in_cents,
+                     web_search_cost_in_credits: totals.web_search_cost_in_credits,
++                    unpriced_tokens: u64::from(totals.unpriced_tokens),
+                 };
+                 let platform_charges = [(
+                     totals.platform_cost_in_cents,
+diff --git a/app/src/ai/agent/request_metadata.rs b/app/src/ai/agent/request_metadata.rs
+index 04b0fb4..fb40c47 100644
+--- a/app/src/ai/agent/request_metadata.rs
++++ b/app/src/ai/agent/request_metadata.rs
+@@ -40,9 +40,18 @@ pub struct RequestModelCharge {
+     pub web_search_count: u32,
+     pub web_search_cost_in_cents: f32,
+     pub web_search_cost_in_credits: f32,
++    /// The tokens among the counts above that came without any cost: unknown, not zero.
++    pub unpriced_tokens: u64,
+ }
+ 
+ impl RequestModelCharge {
++    /// Whether the cost of any of this usage is known.
++    pub fn has_known_cost(&self) -> bool {
++        self.unpriced_tokens == 0
++            || self.unpriced_tokens < self.tokens()
++            || self.cost_in_cents() > 0.0
++    }
++
+     pub fn tokens(&self) -> u64 {
+         u64::from(self.input_tokens)
+             + u64::from(self.output_tokens)
+@@ -181,12 +190,13 @@ impl RequestMetadataRecord {
+                     for (model_id, inference) in models {
+                         let tokens = inference.token_count.unwrap_or_default();
+                         let cost = match inference.cost {
+-                            Some(api::inference_usage::Cost::TokenCost(cost)) => cost,
+-                            Some(api::inference_usage::Cost::EstimatedTokenCost(_)) | None => {
+-                                api::TokenCost::default()
+-                            }
++                            Some(
++                                api::inference_usage::Cost::TokenCost(cost)
++                                | api::inference_usage::Cost::EstimatedTokenCost(cost),
++                            ) => cost,
++                            None => api::TokenCost::default(),
+                         };
+-                        model_charges.push(RequestModelCharge {
++                        let mut charge = RequestModelCharge {
+                             category: category.clone(),
+                             usage_type,
+                             model_id: model_id.clone(),
+@@ -210,7 +220,12 @@ impl RequestMetadataRecord {
+                             web_search_count: inference.web_search_count,
+                             web_search_cost_in_cents: inference.web_search_cost_in_cents,
+                             web_search_cost_in_credits: inference.web_search_cost_in_credits,
+-                        });
++                            unpriced_tokens: 0,
++                        };
++                        if inference.cost.is_none() {
++                            charge.unpriced_tokens = charge.tokens();
++                        }
++                        model_charges.push(charge);
+                     }
+                 }
+                 if charged.platform_usage_in_cents != 0.0
+@@ -478,6 +493,7 @@ pub fn summarize_turn(records: &[RequestMetadataRecord]) -> TurnSummary {
+                 existing.web_search_count += charge.web_search_count;
+                 existing.web_search_cost_in_cents += charge.web_search_cost_in_cents;
+                 existing.web_search_cost_in_credits += charge.web_search_cost_in_credits;
++                existing.unpriced_tokens += charge.unpriced_tokens;
+             } else {
+                 model_charges.push(charge.clone());
+             }
+diff --git a/app/src/ai/agent/request_metadata_tests.rs b/app/src/ai/agent/request_metadata_tests.rs
+index e59b709..d2df91c 100644
+--- a/app/src/ai/agent/request_metadata_tests.rs
++++ b/app/src/ai/agent/request_metadata_tests.rs
+@@ -161,8 +161,8 @@ fn estimated_token_cost_is_not_a_request_charge() {
+     let record = RequestMetadataRecord::from_message(&message).unwrap();
+ 
+     assert_eq!(record.total_tokens(), 1250);
+-    assert_eq!(record.inference_cost_in_cents(), 0.5);
+-    assert_eq!(record.inference_cost_in_credits(), 0.5);
++    assert_eq!(record.inference_cost_in_cents(), 10.5);
++    assert_eq!(record.inference_cost_in_credits(), 5.5);
+ }
+ 
+ #[test]
+diff --git a/app/src/ai/agent_conversations_model/entry.rs b/app/src/ai/agent_conversations_model/entry.rs
+index 0a09c89..34fda75 100644
+--- a/app/src/ai/agent_conversations_model/entry.rs
++++ b/app/src/ai/agent_conversations_model/entry.rs
+@@ -21,6 +21,7 @@ use crate::ai::ambient_agents::{
+ use crate::ai::artifacts::Artifact;
+ use crate::ai::blocklist::history_model::{AIConversationMetadata, BlocklistAIHistoryModel};
+ use crate::ai::blocklist::orchestration_topology::orchestration_aware_conversation_status;
++use crate::ai::blocklist::view_util::UsageEstimate;
+ use crate::ai::conversation_navigation::ConversationNavigationData;
+ use crate::util::time_format::human_readable_precise_duration;
+ use crate::workspace::RestoreConversationLayout;
+@@ -103,6 +104,8 @@ pub struct AgentConversationDisplayData {
+     pub executor: Option<AgentConversationPrincipal>,
+     pub request_usage: Option<f32>,
+     pub cost_in_cents: Option<f32>,
++    /// Shown in place of the two figures above in a build without Warp accounts.
++    pub estimate: Option<UsageEstimate>,
+     pub run_time: Option<String>,
+     pub session_status: Option<SessionStatus>,
+     pub source: Option<AgentSource>,
+@@ -552,6 +555,7 @@ pub(super) fn entry_for_task(
+                 }),
+             request_usage: task.credits_used(),
+             cost_in_cents: task.cost_in_cents(),
++            estimate: None,
+             run_time: task_run_time(task),
+             session_status: Some(task_session_status(task)),
+             source: task.source.clone(),
+@@ -661,6 +665,9 @@ fn entry_for_conversation_parts(
+             executor: None,
+             request_usage: conversation_request_usage(&metadata, history_model),
+             cost_in_cents: conversation_cost_in_cents(&metadata, history_model),
++            estimate: history_model
++                .conversation(&metadata.nav_data.id)
++                .and_then(UsageEstimate::of_conversation),
+             run_time: None,
+             session_status: None,
+             source: Some(AgentSource::Interactive),
+diff --git a/app/src/ai/agent_management/view.rs b/app/src/ai/agent_management/view.rs
+index 88527ef..99c86b9 100644
+--- a/app/src/ai/agent_management/view.rs
++++ b/app/src/ai/agent_management/view.rs
+@@ -1888,7 +1888,11 @@ impl AgentManagementView {
+             metadata_parts.push(format!("Run time: {run_time}"));
+         }
+ 
+-        if let Some(credits) = entry.display.request_usage {
++        if !crate::features::has_warp_accounts() {
++            if let Some(estimate) = entry.display.estimate {
++                metadata_parts.push(format!("{}: {}", estimate.label(), estimate.text()));
++            }
++        } else if let Some(credits) = entry.display.request_usage {
+             metadata_parts.push(format_request_usage(
+                 credits,
+                 entry.display.cost_in_cents,
+diff --git a/app/src/ai/blocklist/block/view_impl/output.rs b/app/src/ai/blocklist/block/view_impl/output.rs
+index fa8d4d7..37f67f6 100644
+--- a/app/src/ai/blocklist/block/view_impl/output.rs
++++ b/app/src/ai/blocklist/block/view_impl/output.rs
+@@ -117,7 +117,7 @@ use crate::ai::blocklist::usage::request_metadata_turn_view::{
+ };
+ use crate::ai::blocklist::usage::rollup::compute_orchestration_rollup;
+ use crate::ai::blocklist::view_util::{
+-    FAILED_OUTPUT_USAGE_NOTICE_TEXT, effective_usage_unit, format_usage,
++    FAILED_OUTPUT_USAGE_NOTICE_TEXT, UsageEstimate, effective_usage_unit, format_usage,
+     should_show_failed_output_usage_notice,
+ };
+ use crate::ai::blocklist::{AIBlockResponseRating, BlocklistAIActionModel, SuggestionChipView};
+@@ -3763,6 +3763,8 @@ fn render_response_footer(props: Props, app: &AppContext) -> Option<Box<dyn Elem
+         ChargeUnit::Cents => turn_panel_data_for_block(props, app),
+         ChargeUnit::Credits => None,
+     };
++    // Without Warp accounts the conversation's estimate stands beside the turn's icon.
++    let shows_usage_button = turn_panel_data.is_none() || !crate::features::has_warp_accounts();
+     if let Some(data) = turn_panel_data {
+         flex.add_child(
+             Container::new(render_turn_panel_button(
+@@ -3775,7 +3777,8 @@ fn render_response_footer(props: Props, app: &AppContext) -> Option<Box<dyn Elem
+             .with_margin_left(4.)
+             .finish(),
+         );
+-    } else {
++    }
++    if shows_usage_button {
+         flex.add_child(render_usage_button(props, app));
+     }
+ 
+@@ -3892,7 +3895,14 @@ fn render_usage_button(props: Props, app: &AppContext) -> Box<dyn Element> {
+ 
+     let total_credits_spent = headline_credits;
+     let mut usage_text = usage_pill_text(total_credits_spent, headline_cost_in_cents, app);
+-    if let Some(credits_spent_for_last_block) = conversation.credits_spent_for_last_block() {
++    let mut tooltip_text = "Show credit usage details";
++    if !crate::features::has_warp_accounts() {
++        let Some(estimate) = UsageEstimate::of_conversation(conversation) else {
++            return Empty::new().finish();
++        };
++        usage_text = estimate.text();
++        tooltip_text = estimate.conversation_tooltip();
++    } else if let Some(credits_spent_for_last_block) = conversation.credits_spent_for_last_block() {
+         // Only show the credits spent for the last block if it is different from the total credits spent
+         // and we spent a non-zero amount of credits for the last block.
+         // Avoid showing the credits spent for the last block if the request failed, as we refund user
+@@ -3978,7 +3988,7 @@ fn render_usage_button(props: Props, app: &AppContext) -> Box<dyn Element> {
+                 // Show tooltip on hover or while clicked
+                 let mut stack = Stack::new().with_child(content.finish());
+                 let tooltip = ui_builder
+-                    .tool_tip("Show credit usage details".to_string())
++                    .tool_tip(tooltip_text.to_string())
+                     .build()
+                     .finish();
+                 stack.add_positioned_overlay_child(
+diff --git a/app/src/ai/blocklist/usage/conversation_usage_view.rs b/app/src/ai/blocklist/usage/conversation_usage_view.rs
+index ef25422..884ed2f 100644
+--- a/app/src/ai/blocklist/usage/conversation_usage_view.rs
++++ b/app/src/ai/blocklist/usage/conversation_usage_view.rs
+@@ -31,7 +31,7 @@ use crate::ai::blocklist::usage::rollup::{
+     AgentAvatar, OrchestrationCreditRollup, PerAgentCreditEntry, compute_orchestration_rollup,
+ };
+ use crate::ai::blocklist::view_util::{
+-    UsageLabelKind, effective_usage_unit, format_credits, format_usage, usage_label,
++    UsageEstimate, UsageLabelKind, effective_usage_unit, format_credits, format_usage, usage_label,
+ };
+ use crate::ai::blocklist::{BlocklistAIHistoryEvent, BlocklistAIHistoryModel};
+ use crate::settings::{AISettings, AISettingsChangedEvent, UsageDisplayUnit};
+@@ -64,6 +64,11 @@ pub struct ConversationUsageInfo {
+     /// Total cost billed to the customer over the last block, in US cents.
+     /// `None` when the server streamed no charges for it.
+     pub cost_in_cents_for_last_block: Option<f32>,
++    /// The whole conversation as shown in a build without Warp accounts, in place of the
++    /// charges above.
++    pub estimate: Option<UsageEstimate>,
++    /// Like [`Self::estimate`], for the last block.
++    pub estimate_for_last_block: Option<UsageEstimate>,
+ }
+ 
+ /// Timing information for the last set of agent responses
+@@ -348,7 +353,24 @@ impl ConversationUsageView {
+             .unwrap_or(self.usage_info.total_cost_in_cents);
+         let total_usage_display_unit = effective_usage_unit(total_cost_in_cents_value, app);
+ 
+-        if self.display_mode == DisplayMode::Footer
++        let has_accounts = crate::features::has_warp_accounts();
++        // The user's server does not count tool calls; zeros would be invented.
++        let shows_tool_calls = has_accounts || self.usage_info.tool_calls > 0;
++
++        if !has_accounts {
++            for (estimate, scope) in [
++                (self.usage_info.estimate_for_last_block, " (last response)"),
++                (self.usage_info.estimate, " (total)"),
++            ] {
++                if let Some(estimate) = estimate {
++                    labels.push(render_label_text(
++                        &format!("{}{scope}", estimate.label()),
++                        appearance,
++                    ));
++                    values.push(render_value_text(estimate.text(), appearance));
++                }
++            }
++        } else if self.display_mode == DisplayMode::Footer
+             && let Some(last_block_credits) = self.usage_info.credits_spent_for_last_block
+         {
+             let last_block_usage_display_unit =
+@@ -405,11 +427,13 @@ impl ConversationUsageView {
+ 
+         self.append_per_agent_rows(&mut labels, &mut values, rollup.as_ref(), appearance);
+ 
+-        labels.push(render_label_text("Tool calls", appearance));
+-        values.push(render_value_text(
+-            format_value_text(self.usage_info.tool_calls, "call"),
+-            appearance,
+-        ));
++        if shows_tool_calls {
++            labels.push(render_label_text("Tool calls", appearance));
++            values.push(render_value_text(
++                format_value_text(self.usage_info.tool_calls, "call"),
++                appearance,
++            ));
++        }
+ 
+         let entries_by_category = self.collect_models_by_category();
+         let mut categories: Vec<_> = entries_by_category.keys().cloned().collect();
+@@ -470,7 +494,8 @@ impl ConversationUsageView {
+                     );
+                 }
+ 
+-                if *is_byok {
++                // Every model of a build without Warp accounts is the user's own.
++                if *is_byok && has_accounts {
+                     model_elements.push(
+                         ConstrainedBox::new(Icon::Key.to_warpui_icon(text_color.into()).finish())
+                             .with_width(font_size)
+@@ -552,73 +577,75 @@ impl ConversationUsageView {
+             appearance,
+         );
+ 
+-        // Space between sections
+-        labels.push(
+-            Container::new(Empty::new().finish())
+-                .with_margin_top(12.)
+-                .finish(),
+-        );
+-        values.push(
+-            Container::new(Empty::new().finish())
+-                .with_margin_top(12.)
+-                .finish(),
+-        );
++        if shows_tool_calls {
++            // Space between sections
++            labels.push(
++                Container::new(Empty::new().finish())
++                    .with_margin_top(12.)
++                    .finish(),
++            );
++            values.push(
++                Container::new(Empty::new().finish())
++                    .with_margin_top(12.)
++                    .finish(),
++            );
+ 
+-        // Tool call summary
+-        labels.push(render_section_header(
+-            "TOOL CALL SUMMARY".to_string(),
+-            appearance,
+-        ));
+-        values.push(render_section_header("".to_string(), appearance));
++            // Tool call summary
++            labels.push(render_section_header(
++                "TOOL CALL SUMMARY".to_string(),
++                appearance,
++            ));
++            values.push(render_section_header("".to_string(), appearance));
+ 
+-        labels.push(render_label_text("Files changed", appearance));
+-        values.push(render_value_text(
+-            format_value_text(self.usage_info.files_changed, "file"),
+-            appearance,
+-        ));
++            labels.push(render_label_text("Files changed", appearance));
++            values.push(render_value_text(
++                format_value_text(self.usage_info.files_changed, "file"),
++                appearance,
++            ));
+ 
+-        labels.push(render_label_text("Diffs applied", appearance));
+-        let diffs_element = Flex::row()
+-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+-            .with_child(
+-                Text::new(
+-                    format!("+ {}", self.usage_info.lines_added),
+-                    appearance.ui_font_family(),
+-                    font_size,
++            labels.push(render_label_text("Diffs applied", appearance));
++            let diffs_element = Flex::row()
++                .with_cross_axis_alignment(CrossAxisAlignment::Center)
++                .with_child(
++                    Text::new(
++                        format!("+ {}", self.usage_info.lines_added),
++                        appearance.ui_font_family(),
++                        font_size,
++                    )
++                    .with_color(theme.ansi_fg_green())
++                    .finish(),
+                 )
+-                .with_color(theme.ansi_fg_green())
+-                .finish(),
+-            )
+-            .with_child(
+-                Container::new(
+-                    ConstrainedBox::new(Empty::new().finish())
+-                        .with_width(4.)
+-                        .with_height(4.)
+-                        .finish(),
++                .with_child(
++                    Container::new(
++                        ConstrainedBox::new(Empty::new().finish())
++                            .with_width(4.)
++                            .with_height(4.)
++                            .finish(),
++                    )
++                    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
++                    .with_background(internal_colors::neutral_6(theme))
++                    .with_margin_left(8.)
++                    .with_margin_right(8.)
++                    .finish(),
+                 )
+-                .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+-                .with_background(internal_colors::neutral_6(theme))
+-                .with_margin_left(8.)
+-                .with_margin_right(8.)
+-                .finish(),
+-            )
+-            .with_child(
+-                Text::new(
+-                    format!("- {}", self.usage_info.lines_removed),
+-                    appearance.ui_font_family(),
+-                    font_size,
++                .with_child(
++                    Text::new(
++                        format!("- {}", self.usage_info.lines_removed),
++                        appearance.ui_font_family(),
++                        font_size,
++                    )
++                    .with_color(theme.ansi_fg_red())
++                    .finish(),
+                 )
+-                .with_color(theme.ansi_fg_red())
+-                .finish(),
+-            )
+-            .finish();
+-        values.push(diffs_element);
++                .finish();
++            values.push(diffs_element);
+ 
+-        labels.push(render_label_text("Commands executed", appearance));
+-        values.push(render_value_text(
+-            format_value_text(self.usage_info.commands_executed, "command"),
+-            appearance,
+-        ));
++            labels.push(render_label_text("Commands executed", appearance));
++            values.push(render_value_text(
++                format_value_text(self.usage_info.commands_executed, "command"),
++                appearance,
++            ));
++        }
+ 
+         // Last response time
+         if self.display_mode == DisplayMode::Footer
+diff --git a/app/src/ai/blocklist/usage/conversation_usage_view_tests.rs b/app/src/ai/blocklist/usage/conversation_usage_view_tests.rs
+index 01a357f..815ba58 100644
+--- a/app/src/ai/blocklist/usage/conversation_usage_view_tests.rs
++++ b/app/src/ai/blocklist/usage/conversation_usage_view_tests.rs
+@@ -51,6 +51,8 @@ fn placeholder_usage_info() -> ConversationUsageInfo {
+         commands_executed: 0,
+         total_cost_in_cents: None,
+         cost_in_cents_for_last_block: None,
++        estimate: None,
++        estimate_for_last_block: None,
+     }
+ }
+ 
+diff --git a/app/src/ai/blocklist/usage/request_metadata_turn_view.rs b/app/src/ai/blocklist/usage/request_metadata_turn_view.rs
+index c2337af..cff02f0 100644
+--- a/app/src/ai/blocklist/usage/request_metadata_turn_view.rs
++++ b/app/src/ai/blocklist/usage/request_metadata_turn_view.rs
+@@ -15,9 +15,12 @@ use warpui::{AppContext, Element, Entity, SingletonEntity, TypedActionView, View
+ 
+ use super::render_context_window_usage_icon;
+ use crate::ai::agent::request_metadata::{
+-    LegacyCharges, RequestMetadataRecord, TurnPanelData, TurnSummary, summarize_turn,
++    LegacyCharges, RequestMetadataRecord, RequestModelCharge, TurnPanelData, TurnSummary,
++    summarize_turn,
++};
++use crate::ai::blocklist::view_util::{
++    effective_usage_unit, format_credits, format_token_count, format_usage_cost,
+ };
+-use crate::ai::blocklist::view_util::{effective_usage_unit, format_credits, format_dollars};
+ use crate::settings::UsageDisplayUnit;
+ use crate::settings::ai::{AISettings, AISettingsChangedEvent};
+ use crate::workspaces::user_workspaces::UserWorkspaces;
+@@ -187,10 +190,11 @@ impl RequestMetadataTurnView {
+         let expanded = row_state.expanded;
+ 
+         let value = Text::new(
+-            format_tokens_with_cost(
++            format_tokens_with_known_cost(
+                 charge.tokens(),
+                 charge.cost_in_cents(),
+                 charge.cost_in_credits(),
++                KnownCost::of([charge]),
+                 usage_display_unit,
+             ),
+             appearance.ui_font_family(),
+@@ -236,14 +240,16 @@ impl RequestMetadataTurnView {
+         let mut rows = vec![(label, value)];
+         if expanded {
+             let breakdown_font_size = appearance.ui_font_size() - 1.;
++            let known_cost = KnownCost::of([charge]);
+             let mut push = |label: &str, tokens: u32, cents: f32, credits: f32| {
+                 rows.push((
+                     render_indented_label_text(label, breakdown_font_size, appearance),
+                     render_value_text(
+-                        format_tokens_with_cost(
++                        format_tokens_with_known_cost(
+                             u64::from(tokens),
+                             cents,
+                             credits,
++                            known_cost,
+                             usage_display_unit,
+                         ),
+                         breakdown_font_size,
+@@ -319,10 +325,11 @@ impl RequestMetadataTurnView {
+         let header_font_size = appearance.overline_font_size() + 3.;
+         let theme = appearance.theme();
+         let value = Text::new(
+-            format_tokens_with_cost(
++            format_tokens_with_known_cost(
+                 self.summary.total_tokens(),
+                 self.summary.inference_cost_in_cents(),
+                 self.summary.inference_cost_in_credits(),
++                KnownCost::of(&self.summary.model_charges),
+                 usage_display_unit,
+             ),
+             appearance.ui_font_family(),
+@@ -655,6 +662,47 @@ impl TypedActionView for RequestMetadataTurnView {
+     }
+ }
+ 
++/// How much of a set of model charges has a known cost.
++#[derive(Clone, Copy, PartialEq)]
++enum KnownCost {
++    None,
++    Part,
++    All,
++}
++
++impl KnownCost {
++    fn of<'a>(charges: impl IntoIterator<Item = &'a RequestModelCharge>) -> Self {
++        let mut any_known = false;
++        let mut any_unknown = false;
++        for charge in charges {
++            any_known |= charge.has_known_cost();
++            any_unknown |= charge.unpriced_tokens > 0;
++        }
++        match (any_known, any_unknown) {
++            (_, false) => Self::All,
++            (true, true) => Self::Part,
++            (false, true) => Self::None,
++        }
++    }
++}
++
++/// [`format_tokens_with_cost`], with the tokens alone when their cost is unknown.
++fn format_tokens_with_known_cost(
++    tokens: u64,
++    cost_in_cents: f32,
++    cost_in_credits: f32,
++    known_cost: KnownCost,
++    usage_display_unit: UsageDisplayUnit,
++) -> String {
++    let more = match known_cost {
++        KnownCost::None => return format_tokens(tokens),
++        KnownCost::Part if !crate::features::has_warp_accounts() => "+",
++        KnownCost::Part | KnownCost::All => "",
++    };
++    let text = format_tokens_with_cost(tokens, cost_in_cents, cost_in_credits, usage_display_unit);
++    format!("{text}{more}")
++}
++
+ /// The turn's total charge in US cents, when its records carry one.
+ fn turn_cost_in_cents(records: &[RequestMetadataRecord]) -> Option<f32> {
+     let total_cost_in_cents: f32 = records
+@@ -691,6 +739,9 @@ pub(crate) fn turn_panel_tooltip_text(
+     records: &[RequestMetadataRecord],
+     usage_display_unit: UsageDisplayUnit,
+ ) -> String {
++    if !crate::features::has_warp_accounts() {
++        return turn_estimate_tooltip_text(records);
++    }
+     let total_credits: f32 = records
+         .iter()
+         .map(|record| record.total_cost_in_credits())
+@@ -698,7 +749,7 @@ pub(crate) fn turn_panel_tooltip_text(
+     let turn_cost = turn_cost_in_cents(records);
+     let credits = Some(total_credits).filter(|&credits| credits > 0.0);
+     let value = match (usage_display_unit, turn_cost, credits) {
+-        (UsageDisplayUnit::Dollars, Some(cost), _) => format_dollars(cost),
++        (UsageDisplayUnit::Dollars, Some(cost), _) => format_usage_cost(cost, false),
+         (UsageDisplayUnit::Dollars | UsageDisplayUnit::Credits, _, Some(credits)) => {
+             format_credits_amount(credits)
+         }
+@@ -708,6 +759,25 @@ pub(crate) fn turn_panel_tooltip_text(
+     };
+     format!("Turn: {value}")
+ }
++
++/// The trigger icon's tooltip without Warp accounts: what the turn cost at the prices in the
++/// config of the user's server, or its tokens when its model has none.
++fn turn_estimate_tooltip_text(records: &[RequestMetadataRecord]) -> String {
++    let tokens: u64 = records.iter().map(|record| record.total_tokens()).sum();
++    if tokens == 0 {
++        return "Turn".to_string();
++    }
++    let cost_in_cents: f32 = records
++        .iter()
++        .map(|record| record.total_cost_in_cents())
++        .sum();
++    match KnownCost::of(records.iter().flat_map(|record| &record.model_charges)) {
++        KnownCost::None => format!("Turn: {} tokens", format_token_count(tokens)),
++        KnownCost::Part => format!("Turn: {}", format_usage_cost(cost_in_cents, true)),
++        KnownCost::All => format!("Turn: {}", format_usage_cost(cost_in_cents, false)),
++    }
++}
++
+ fn render_label_text(text: &str, appearance: &Appearance) -> Box<dyn Element> {
+     render_label_text_sized(text, appearance.ui_font_size() + 2., appearance)
+ }
+@@ -768,7 +838,7 @@ fn format_cost(
+     usage_display_unit: UsageDisplayUnit,
+ ) -> String {
+     match usage_display_unit {
+-        UsageDisplayUnit::Dollars => format_dollars(cost_in_cents),
++        UsageDisplayUnit::Dollars => format_usage_cost(cost_in_cents, false),
+         UsageDisplayUnit::Credits => format_credits_amount(cost_in_credits),
+     }
+ }
+diff --git a/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs b/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
+index e4ab827..8ba9b8e 100644
+--- a/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
++++ b/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
+@@ -38,6 +38,7 @@ fn record(inference_cents: f32, platform_cents: f32) -> RequestMetadataRecord {
+                 web_search_count: 0,
+                 web_search_cost_in_cents: 0.0,
+                 web_search_cost_in_credits: 0.0,
++                unpriced_tokens: 0,
+             })
+             .into_iter()
+             .collect(),
+diff --git a/app/src/ai/blocklist/usage/usage_popover_view.rs b/app/src/ai/blocklist/usage/usage_popover_view.rs
+index 1f1efbd..c995cac 100644
+--- a/app/src/ai/blocklist/usage/usage_popover_view.rs
++++ b/app/src/ai/blocklist/usage/usage_popover_view.rs
+@@ -34,12 +34,13 @@ use crate::ai::agent::conversation::AIConversation;
+ use crate::ai::blocklist::BlocklistAIHistoryModel;
+ use crate::ai::blocklist::history_model::BlocklistAIHistoryEvent;
+ use crate::ai::blocklist::usage::colors::chart_color;
+-use crate::ai::blocklist::view_util::{effective_usage_unit, format_credits, format_dollars};
++use crate::ai::blocklist::view_util::{
++    UsageEstimate, effective_usage_unit, format_credits, format_dollars, format_token_count,
++    format_usage_cost,
++};
+ use crate::ai::llms::LLMPreferences;
+ use crate::settings::UsageDisplayUnit;
+ use crate::settings::ai::{AISettings, AISettingsChangedEvent};
+-use crate::settings_view::SettingsSection;
+-use crate::workspace::WorkspaceAction;
+ 
+ /// Fixed popover width: the Figma reference (`336px`) widened by 15% so long
+ /// model names and their values fit on one row.
+@@ -134,7 +135,6 @@ pub struct UsagePopoverView {
+     view_id: EntityId,
+     model_usage_toggle_mouse_state: MouseStateHandle,
+     tool_call_summary_toggle_mouse_state: MouseStateHandle,
+-    view_account_usage_mouse_state: MouseStateHandle,
+     /// Number of times this view rendered. Notification has no observable
+     /// state, so tests observe the render pass it should trigger instead.
+     #[cfg(test)]
+@@ -185,7 +185,6 @@ impl UsagePopoverView {
+             view_id: ctx.view_id(),
+             model_usage_toggle_mouse_state: MouseStateHandle::default(),
+             tool_call_summary_toggle_mouse_state: MouseStateHandle::default(),
+-            view_account_usage_mouse_state: MouseStateHandle::default(),
+             #[cfg(test)]
+             render_count_for_test: Cell::new(0),
+         }
+@@ -250,27 +249,7 @@ impl UsagePopoverView {
+             .with_child(total)
+             .finish();
+ 
+-        let link_color = internal_colors::text_sub(theme, background);
+-        let font_family = appearance.ui_font_family();
+-        let font_size = appearance.ui_font_size();
+-        let link = Hoverable::new(self.view_account_usage_mouse_state.clone(), move |_state| {
+-            Text::new("View account usage".to_string(), font_family, font_size)
+-                .with_color(link_color)
+-                .with_selectable(false)
+-                .finish()
+-        })
+-        .with_cursor(Cursor::PointingHand)
+-        .on_click(|ctx, _, _| {
+-            ctx.dispatch_typed_action(WorkspaceAction::ShowSettingsPage(
+-                SettingsSection::BillingAndUsage,
+-            ));
+-        })
+-        .finish();
+-
+-        space_between_row()
+-            .with_child(title)
+-            .with_child(link)
+-            .finish()
++        space_between_row().with_child(title).finish()
+     }
+ 
+     /// Renders a collapsible section header: an overline `label` on the
+@@ -701,7 +680,7 @@ impl UsagePopoverView {
+                 "Input tokens",
+                 format_tokens_and_cost(
+                     Some(u64::from(charged_usage.input_tokens)),
+-                    Some(charged_usage.input_cost()),
++                    charged_usage.known(charged_usage.input_cost()),
+                     usage_display_unit,
+                 ),
+                 exact_token_count_tooltip(u64::from(charged_usage.input_tokens)),
+@@ -714,7 +693,7 @@ impl UsagePopoverView {
+                 "Output tokens",
+                 format_tokens_and_cost(
+                     Some(u64::from(charged_usage.output_tokens)),
+-                    Some(charged_usage.output_cost()),
++                    charged_usage.known(charged_usage.output_cost()),
+                     usage_display_unit,
+                 ),
+                 exact_token_count_tooltip(u64::from(charged_usage.output_tokens)),
+@@ -727,7 +706,7 @@ impl UsagePopoverView {
+                 "Cache read tokens",
+                 format_tokens_and_cost(
+                     Some(u64::from(charged_usage.input_cache_read_tokens)),
+-                    Some(charged_usage.input_cache_read_cost()),
++                    charged_usage.known(charged_usage.input_cache_read_cost()),
+                     usage_display_unit,
+                 ),
+                 exact_token_count_tooltip(u64::from(charged_usage.input_cache_read_tokens)),
+@@ -740,7 +719,7 @@ impl UsagePopoverView {
+                 "Cache write tokens",
+                 format_tokens_and_cost(
+                     Some(u64::from(charged_usage.input_cache_write_tokens)),
+-                    Some(charged_usage.input_cache_write_cost()),
++                    charged_usage.known(charged_usage.input_cache_write_cost()),
+                     usage_display_unit,
+                 ),
+                 exact_token_count_tooltip(u64::from(charged_usage.input_cache_write_tokens)),
+@@ -1086,6 +1065,8 @@ struct ModelUsageRow {
+ struct CostValue {
+     credits: f32,
+     cost_in_cents: f32,
++    /// Leaves out usage whose cost is unknown.
++    is_partial: bool,
+ }
+ 
+ impl CostValue {
+@@ -1093,12 +1074,21 @@ impl CostValue {
+         Self {
+             credits,
+             cost_in_cents,
++            is_partial: false,
++        }
++    }
++
++    fn format(self, usage_display_unit: UsageDisplayUnit) -> String {
++        match usage_display_unit {
++            UsageDisplayUnit::Credits => format_credits(self.credits),
++            UsageDisplayUnit::Dollars => format_usage_cost(self.cost_in_cents, self.is_partial),
+         }
+     }
+ 
+     fn add_assign(&mut self, rhs: Self) {
+         self.credits += rhs.credits;
+         self.cost_in_cents += rhs.cost_in_cents;
++        self.is_partial |= rhs.is_partial;
+     }
+ }
+ 
+@@ -1122,6 +1112,8 @@ struct ModelChargedUsage {
+     web_search_count: u32,
+     web_search_cost_in_cents: f32,
+     web_search_cost_in_credits: f32,
++    /// The tokens among the counts above that came without any cost: unknown, not zero.
++    unpriced_tokens: u64,
+ }
+ 
+ impl ModelChargedUsage {
+@@ -1133,6 +1125,22 @@ impl ModelChargedUsage {
+             + u64::from(self.input_cache_write_tokens)
+     }
+ 
++    /// [`Self::cost`], or `None` when none of this usage has a known cost.
++    fn known_cost(&self) -> Option<CostValue> {
++        self.known(self.cost())
++    }
++
++    /// `cost`, one of the figures below, unless it is unknown.
++    fn known(&self, cost: CostValue) -> Option<CostValue> {
++        let is_known = self.unpriced_tokens == 0
++            || self.unpriced_tokens < self.tokens()
++            || self.cost().cost_in_cents > 0.0;
++        is_known.then_some(CostValue {
++            is_partial: self.unpriced_tokens > 0,
++            ..cost
++        })
++    }
++
+     fn input_cost(&self) -> CostValue {
+         CostValue::new(self.input_cost_in_credits, self.input_cost_in_cents)
+     }
+@@ -1199,9 +1207,11 @@ impl ModelChargedUsage {
+         self.web_search_count = self.web_search_count.saturating_add(other.web_search_count);
+         self.web_search_cost_in_cents += other.web_search_cost_in_cents;
+         self.web_search_cost_in_credits += other.web_search_cost_in_credits;
++        self.unpriced_tokens += other.unpriced_tokens;
+     }
+ 
+     fn add(&mut self, usage: &api::InferenceUsage) {
++        let tokens_before = self.tokens();
+         if let Some(token_count) = usage.token_count.as_ref() {
+             // Wire counts are u64 (proto TokenCount); displayed totals stay u32 and saturate.
+             // TODO(Xavientois): widen these fields to u64 to match the proto TokenCount and drop
+@@ -1219,7 +1229,11 @@ impl ModelChargedUsage {
+                 .input_cache_write_tokens
+                 .saturating_add(u32::try_from(token_count.input_cache_write).unwrap_or(u32::MAX));
+         }
+-        if let Some(api::inference_usage::Cost::TokenCost(token_cost)) = usage.cost.as_ref() {
++        if let Some(
++            api::inference_usage::Cost::TokenCost(token_cost)
++            | api::inference_usage::Cost::EstimatedTokenCost(token_cost),
++        ) = usage.cost.as_ref()
++        {
+             self.input_cost_in_cents += token_cost.input_cost_in_cents;
+             self.output_cost_in_cents += token_cost.output_cost_in_cents;
+             self.input_cache_read_cost_in_cents += token_cost.input_cache_read_cost_in_cents;
+@@ -1228,6 +1242,8 @@ impl ModelChargedUsage {
+             self.output_cost_in_credits += token_cost.output_cost_in_credits;
+             self.input_cache_read_cost_in_credits += token_cost.input_cache_read_cost_in_credits;
+             self.input_cache_write_cost_in_credits += token_cost.input_cache_write_cost_in_credits;
++        } else {
++            self.unpriced_tokens += self.tokens() - tokens_before;
+         }
+         self.web_search_count = self.web_search_count.saturating_add(usage.web_search_count);
+         self.web_search_cost_in_cents += usage.web_search_cost_in_cents;
+@@ -1313,6 +1329,10 @@ impl RowTotals {
+             .reduce(|mut acc, cost| {
+                 acc.add_assign(cost);
+                 acc
++            })
++            .map(|cost| CostValue {
++                is_partial: cost.is_partial || rows.iter().any(|row| row.cost.is_none()),
++                ..cost
+             });
+         Self {
+             tokens: Some(rows.iter().map(|row| row.tokens).sum()),
+@@ -1436,7 +1456,9 @@ fn model_usage_rows(
+                 .as_ref()
+                 .map(ModelChargedUsage::tokens)
+                 .unwrap_or(reported_tokens),
+-            cost: charged_usage.as_ref().map(ModelChargedUsage::cost),
++            cost: charged_usage
++                .as_ref()
++                .and_then(ModelChargedUsage::known_cost),
+             charged_usage,
+         });
+     }
+@@ -1472,7 +1494,9 @@ fn model_usage_rows(
+                 .as_ref()
+                 .map(ModelChargedUsage::tokens)
+                 .unwrap_or(reported_tokens),
+-            cost: charged_usage.as_ref().map(ModelChargedUsage::cost),
++            cost: charged_usage
++                .as_ref()
++                .and_then(ModelChargedUsage::known_cost),
+             charged_usage,
+         });
+     }
+@@ -1492,7 +1516,7 @@ fn model_usage_rows(
+             label: key.display_label(&custom_endpoint_label),
+             role: None,
+             tokens: charged_usage.tokens(),
+-            cost: Some(charged_usage.cost()),
++            cost: charged_usage.known_cost(),
+             charged_usage: Some(*charged_usage),
+         });
+     }
+@@ -1529,25 +1553,6 @@ fn role_for_model(model: &ModelTokenUsage) -> Option<ModelRole> {
+     }
+ }
+ 
+-/// Formats a raw token count with `k`/`M` abbreviations, e.g. `9.6k`, `1.6M`.
+-///
+-/// The thresholds compare the *rounded* value, so 999,999 reads as `1.0M`
+-/// rather than `1000.0k`.
+-fn format_token_count(tokens: u64) -> String {
+-    /// Smallest quotient that still rounds up to `1.0` at one decimal place.
+-    const ROUNDS_TO_ONE: f64 = 0.9995;
+-
+-    let millions = tokens as f64 / 1_000_000.;
+-    if millions >= ROUNDS_TO_ONE {
+-        return format!("{millions:.1}M");
+-    }
+-    let thousands = tokens as f64 / 1000.;
+-    if thousands >= ROUNDS_TO_ONE {
+-        return format!("{thousands:.1}k");
+-    }
+-    tokens.to_string()
+-}
+-
+ /// Returns the exact (unabbreviated, comma-separated) token count for a
+ /// tooltip, e.g. `"9,614 tokens"` -- `None` when `tokens` is small enough
+ /// that [`format_token_count`] wouldn't have abbreviated it in the first
+@@ -1631,11 +1636,16 @@ pub(crate) fn conversation_usage_display_unit(
+ /// The conversation-level total: [`conversation_charged_totals`] when known,
+ /// falling back to the server's billed snapshot for dollars and to the
+ /// metadata's cumulative `credits_spent` for credits. A conversation with
+-/// neither renders an em dash rather than a fake zero.
++/// neither renders an em dash rather than a fake zero. Without Warp accounts it is the
++/// conversation's [`UsageEstimate`], as under an answer.
+ pub(crate) fn conversation_total_text(
+     conversation: &AIConversation,
+     usage_display_unit: UsageDisplayUnit,
+ ) -> String {
++    if !crate::features::has_warp_accounts() {
++        return UsageEstimate::of_conversation(conversation)
++            .map_or_else(|| EM_DASH.to_string(), |estimate| estimate.text());
++    }
+     match usage_display_unit {
+         UsageDisplayUnit::Dollars => conversation_total_cost_in_cents(conversation)
+             .map(format_dollars)
+@@ -1662,10 +1672,7 @@ fn format_tokens_and_cost(
+     usage_display_unit: UsageDisplayUnit,
+ ) -> String {
+     let token_text = tokens.map(|tokens| format!("{} tokens", format_token_count(tokens)));
+-    let cost_text = cost.map(|cost| match usage_display_unit {
+-        UsageDisplayUnit::Credits => format_credits(cost.credits),
+-        UsageDisplayUnit::Dollars => format_dollars(cost.cost_in_cents),
+-    });
++    let cost_text = cost.map(|cost| cost.format(usage_display_unit));
+     match (token_text, cost_text) {
+         (Some(tokens), Some(cost)) => format!("{tokens} / {cost}"),
+         (Some(tokens), None) => tokens,
+@@ -1681,10 +1688,7 @@ fn format_searches_and_cost(
+     cost: CostValue,
+     usage_display_unit: UsageDisplayUnit,
+ ) -> String {
+-    let cost = match usage_display_unit {
+-        UsageDisplayUnit::Credits => format_credits(cost.credits),
+-        UsageDisplayUnit::Dollars => format_dollars(cost.cost_in_cents),
+-    };
++    let cost = cost.format(usage_display_unit);
+     match count {
+         1 => format!("1 search / {cost}"),
+         count => format!("{count} searches / {cost}"),
+diff --git a/app/src/ai/blocklist/usage/usage_popover_view_tests.rs b/app/src/ai/blocklist/usage/usage_popover_view_tests.rs
+index e2fd7fd..88ffcb8 100644
+--- a/app/src/ai/blocklist/usage/usage_popover_view_tests.rs
++++ b/app/src/ai/blocklist/usage/usage_popover_view_tests.rs
+@@ -421,7 +421,7 @@ fn single_model_usage(
+ }
+ 
+ #[test]
+-fn sum_charged_usage_by_key_excludes_estimated_token_cost() {
++fn sum_charged_usage_by_key_counts_estimated_token_cost() {
+     let mut inference = inference_usage(100, 20, 0.0, 0.0);
+     inference.cost = Some(api::inference_usage::Cost::EstimatedTokenCost(
+         api::TokenCost {
+@@ -447,7 +447,7 @@ fn sum_charged_usage_by_key_excludes_estimated_token_cost() {
+     let usage = &sums[&ModelChargeKey::Standard("model".into())];
+ 
+     assert_eq!(usage.tokens(), 120);
+-    assert_eq!(usage.cost(), CostValue::new(0.25, 0.5));
++    assert_eq!(usage.known_cost(), Some(CostValue::new(5.25, 10.5)));
+ }
+ 
+ #[test]
+diff --git a/app/src/ai/blocklist/view_util.rs b/app/src/ai/blocklist/view_util.rs
+index 7313752..d6338d1 100644
+--- a/app/src/ai/blocklist/view_util.rs
++++ b/app/src/ai/blocklist/view_util.rs
+@@ -3,6 +3,7 @@ use std::sync::LazyLock;
+ 
+ use pathfinder_color::ColorU;
+ use pathfinder_geometry::vector::vec2f;
++use persistence::model::ChargedUsageTotals;
+ use warp_core::ui::appearance::Appearance;
+ use warp_core::ui::icons::Icon;
+ use warp_core::ui::theme::{AnsiColorIdentifier, Fill, WarpTheme};
+@@ -18,6 +19,7 @@ use warpui::ui_components::text::Span;
+ use warpui::{AppContext, Element, EntityId, EventContext, SingletonEntity};
+ 
+ use crate::ai::AIRequestUsageModel;
++use crate::ai::agent::conversation::AIConversation;
+ use crate::ai::agent::{
+     ChatGPTSubscriptionErrorAction, ChatGPTSubscriptionErrorActionKind, RenderableAIError,
+ };
+@@ -378,8 +380,12 @@ pub fn format_dollars(cost_in_cents: f32) -> String {
+ 
+ /// The unit the viewer's usage, balances and purchases display in. A tier that charges usage in
+ /// cents (`Tier.chargeUnit`, via [`UserWorkspaces::charge_unit`]) follows the `usage_display_unit`
+-/// setting; a tier that charges in credits is always credits, whatever the setting says.
++/// setting; a tier that charges in credits is always credits, whatever the setting says. A build
++/// without Warp accounts has no credits at all.
+ pub fn usage_display_unit(app: &AppContext) -> UsageDisplayUnit {
++    if !crate::features::has_warp_accounts() {
++        return UsageDisplayUnit::Dollars;
++    }
+     match UserWorkspaces::as_ref(app).charge_unit() {
+         ChargeUnit::Cents => AISettings::as_ref(app).usage_display_unit,
+         ChargeUnit::Credits => UsageDisplayUnit::Credits,
+@@ -398,6 +404,122 @@ pub fn effective_usage_unit(cost_in_cents: Option<f32>, app: &AppContext) -> Usa
+     }
+ }
+ 
++/// Formats a raw token count with `k`/`M` abbreviations, e.g. `9.6k`, `1.6M`.
++///
++/// The thresholds compare the *rounded* value, so 999,999 reads as `1.0M`
++/// rather than `1000.0k`.
++pub(crate) fn format_token_count(tokens: u64) -> String {
++    /// Smallest quotient that still rounds up to `1.0` at one decimal place.
++    const ROUNDS_TO_ONE: f64 = 0.9995;
++
++    let millions = tokens as f64 / 1_000_000.;
++    if millions >= ROUNDS_TO_ONE {
++        return format!("{millions:.1}M");
++    }
++    let thousands = tokens as f64 / 1000.;
++    if thousands >= ROUNDS_TO_ONE {
++        return format!("{thousands:.1}k");
++    }
++    tokens.to_string()
++}
++
++/// Formats what model usage cost. Without Warp accounts nothing is ever charged: the figure is
++/// an estimate at the prices in the config of the user's server and reads `~$0.36`, with a `+`
++/// when it leaves out usage without prices (`is_partial`).
++pub(crate) fn format_usage_cost(cost_in_cents: f32, is_partial: bool) -> String {
++    if crate::features::has_warp_accounts() {
++        format_dollars(cost_in_cents)
++    } else {
++        format_estimated_cost(cost_in_cents, is_partial)
++    }
++}
++
++fn format_estimated_cost(cost_in_cents: f32, is_partial: bool) -> String {
++    let more = if is_partial { "+" } else { "" };
++    format!("~{}{more}", format_dollars(cost_in_cents))
++}
++
++/// What some usage cost in a build without Warp accounts, estimated at the prices in the config
++/// of the user's server. Never a charge.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct UsageEstimate {
++    /// `None` when none of the models used has prices: unknown, not free.
++    cost_in_cents: Option<f32>,
++    tokens: u64,
++    /// Some of the tokens have no price and are not part of the cost.
++    is_partial: bool,
++}
++
++impl UsageEstimate {
++    /// `None` when nothing was used.
++    pub fn from_totals(totals: &ChargedUsageTotals) -> Option<Self> {
++        let tokens = u64::from(totals.total_tokens());
++        let cost_in_cents = totals.total_cost_in_cents();
++        if tokens == 0 && cost_in_cents == 0.0 {
++            return None;
++        }
++        let is_known = totals.has_known_cost();
++        Some(Self {
++            cost_in_cents: is_known.then_some(cost_in_cents),
++            tokens,
++            is_partial: is_known && totals.unpriced_tokens > 0,
++        })
++    }
++
++    /// The whole conversation so far. One last answered by a server without cost estimates has
++    /// only its token counts.
++    pub fn of_conversation(conversation: &AIConversation) -> Option<Self> {
++        if let Some(totals) = conversation.usage_totals().charged_usage {
++            return Self::from_totals(&totals);
++        }
++        let tokens = conversation
++            .token_usage()
++            .iter()
++            .map(|usage| {
++                u64::from(usage.warp_tokens)
++                    + u64::from(usage.byok_tokens)
++                    + u64::from(usage.custom_endpoint_tokens)
++            })
++            .sum();
++        (tokens > 0).then_some(Self {
++            cost_in_cents: None,
++            tokens,
++            is_partial: false,
++        })
++    }
++
++    /// `~$0.36`, `~$0.36+` or `12.3k tokens`.
++    pub fn text(&self) -> String {
++        match self.cost_in_cents {
++            Some(cost_in_cents) => format_estimated_cost(cost_in_cents, self.is_partial),
++            None => format!("{} tokens", format_token_count(self.tokens)),
++        }
++    }
++
++    /// Names what [`Self::text`] shows.
++    pub fn label(&self) -> &'static str {
++        match self.cost_in_cents {
++            Some(_) => "Estimated cost",
++            None => "Tokens used",
++        }
++    }
++
++    /// Explains the figure of a whole conversation.
++    pub fn conversation_tooltip(&self) -> &'static str {
++        match (self.cost_in_cents, self.is_partial) {
++            (Some(_), false) => {
++                "Estimated cost of this conversation at the prices in your server's config. Not a bill."
++            }
++            (Some(_), true) => {
++                "Estimated cost of this conversation at the prices in your server's config. Not a bill.\nSome of its models have no prices and are not included."
++            }
++            (None, _) => {
++                "Tokens used by this conversation. Its models have no prices in your server's config."
++            }
++        }
++    }
++}
++
+ /// Formats a usage figure in `unit`. Dollars fall back to the plain credits string when no cents
+ /// figure exists.
+ pub fn format_usage(credits: f32, cost_in_cents: Option<f32>, unit: UsageDisplayUnit) -> String {
+diff --git a/app/src/ai/blocklist/view_util_tests.rs b/app/src/ai/blocklist/view_util_tests.rs
+index 4cf6dd0..c6e1445 100644
+--- a/app/src/ai/blocklist/view_util_tests.rs
++++ b/app/src/ai/blocklist/view_util_tests.rs
+@@ -307,3 +307,36 @@ fn usage_label_uses_credits_wording_when_dollars_requested_but_cost_unavailable(
+         "Credits spent"
+     );
+ }
++
++#[test]
++fn usage_estimate_never_shows_unknown_cost_as_free() {
++    let unpriced = ChargedUsageTotals {
++        input_tokens: 12_000,
++        output_tokens: 300,
++        unpriced_tokens: 12_300,
++        ..Default::default()
++    };
++    let estimate = UsageEstimate::from_totals(&unpriced).unwrap();
++    assert_eq!(estimate.text(), "12.3k tokens");
++    assert_eq!(estimate.label(), "Tokens used");
++
++    let priced = ChargedUsageTotals {
++        input_tokens: 1_000,
++        input_cost_in_cents: 36.0,
++        ..Default::default()
++    };
++    let estimate = UsageEstimate::from_totals(&priced).unwrap();
++    assert_eq!(estimate.text(), "~$0.36");
++    assert_eq!(estimate.label(), "Estimated cost");
++
++    let mut mixed = priced;
++    mixed += unpriced;
++    assert_eq!(
++        UsageEstimate::from_totals(&mixed).unwrap().text(),
++        "~$0.36+"
++    );
++    assert_eq!(
++        UsageEstimate::from_totals(&ChargedUsageTotals::default()),
++        None
++    );
++}
+diff --git a/app/src/ai/conversation_details_panel.rs b/app/src/ai/conversation_details_panel.rs
+index 8930829..51acc5b 100644
+--- a/app/src/ai/conversation_details_panel.rs
++++ b/app/src/ai/conversation_details_panel.rs
+@@ -58,7 +58,7 @@ use crate::ai::ambient_agents::task::TaskPrincipalInfo;
+ use crate::ai::artifacts::{Artifact, ArtifactButtonsRow, ArtifactButtonsRowEvent};
+ use crate::ai::blocklist::BlocklistAIHistoryModel;
+ use crate::ai::blocklist::view_util::{
+-    UsageLabelKind, effective_usage_unit, format_usage, usage_label,
++    UsageEstimate, UsageLabelKind, effective_usage_unit, format_usage, usage_label,
+ };
+ use crate::ai::harness_availability::HarnessAvailabilityModel;
+ use crate::ai::harness_display;
+@@ -247,6 +247,8 @@ pub struct ConversationDetailsData {
+     credits: Option<f32>,
+     /// Total cost billed to the customer in US cents, when the source provides it.
+     cost_in_cents: Option<f32>,
++    /// Shown in place of the two figures above in a build without Warp accounts.
++    estimate: Option<UsageEstimate>,
+     /// Total duration of the conversation.
+     run_time: Option<Duration>,
+     /// Artifacts created during the conversation (plans, PRs, branches).
+@@ -370,6 +372,7 @@ impl ConversationDetailsData {
+             created_at,
+             credits: Some(conversation.credits_spent()),
+             cost_in_cents: conversation.usage_totals().total_cost_in_cents(),
++            estimate: UsageEstimate::of_conversation(conversation),
+             run_time,
+             artifacts: conversation.artifacts().to_vec(),
+             open_action: None,
+@@ -436,6 +439,7 @@ impl ConversationDetailsData {
+             artifacts: task.artifacts.clone(),
+             credits,
+             cost_in_cents: task.cost_in_cents(),
++            estimate: None,
+             run_time: task.run_time(),
+             open_action,
+             creator: task
+@@ -520,6 +524,7 @@ impl ConversationDetailsData {
+                 created_at,
+                 credits,
+                 cost_in_cents,
++                estimate: entry.display.estimate,
+                 run_time: task.and_then(AmbientAgentTask::run_time),
+                 artifacts: entry.display.artifacts.clone(),
+                 open_action,
+@@ -548,6 +553,7 @@ impl ConversationDetailsData {
+             created_at,
+             credits: entry.display.request_usage,
+             cost_in_cents: entry.display.cost_in_cents,
++            estimate: entry.display.estimate,
+             run_time: None,
+             artifacts: entry.display.artifacts.clone(),
+             open_action,
+@@ -581,6 +587,7 @@ impl ConversationDetailsData {
+             created_at: None,
+             credits: None,
+             cost_in_cents: None,
++            estimate: None,
+             run_time: None,
+             artifacts: vec![],
+             open_action: None,
+@@ -624,6 +631,7 @@ impl ConversationDetailsData {
+             created_at: Some(created_at),
+             credits: credits_used,
+             cost_in_cents: None,
++            estimate: None,
+             run_time: None,
+             open_action,
+             artifacts,
+@@ -2295,7 +2303,19 @@ impl View for ConversationDetailsPanel {
+             }
+         }
+ 
+-        if let Some(credits) = self.data.credits {
++        if !crate::features::has_warp_accounts() {
++            if let Some(estimate) = self.data.estimate {
++                content.add_child(
++                    Container::new(self.render_simple_field(
++                        estimate.label(),
++                        &estimate.text(),
++                        appearance,
++                    ))
++                    .with_margin_bottom(FIELD_SPACING)
++                    .finish(),
++                );
++            }
++        } else if let Some(credits) = self.data.credits {
+             let cost_in_cents = self.data.cost_in_cents;
+             let usage_display_unit = effective_usage_unit(cost_in_cents, app);
+             let formatted = format_usage(credits, cost_in_cents, usage_display_unit);
+diff --git a/app/src/ai/llms.rs b/app/src/ai/llms.rs
+index 25603bd..6fc0828 100644
+--- a/app/src/ai/llms.rs
++++ b/app/src/ai/llms.rs
+@@ -358,6 +358,14 @@ pub struct LLMSpec {
+     pub speed: f32,
+ }
+ 
++impl LLMSpec {
++    /// Whether quality and speed are ratings. The user's own server knows only the price and
++    /// leaves both at zero.
++    pub fn is_rated(&self) -> bool {
++        crate::features::has_warp_accounts() || self.quality > 0.0 || self.speed > 0.0
++    }
++}
++
+ /// The host where an LLM can be routed to.
+ #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+ pub enum LLMModelHost {
+@@ -523,6 +531,16 @@ impl LLMInfo {
+         }
+     }
+ 
++    /// The name on the input's model chip. Without Warp accounts the description is the model's
++    /// price, which belongs in the menu only.
++    pub fn chip_display_name(&self) -> String {
++        if crate::features::has_warp_accounts() {
++            self.menu_display_name()
++        } else {
++            self.display_name.clone()
++        }
++    }
++
+     /// Returns the given model's base name.
+     /// For non-reasoning models, this is the same as the display name.
+     /// E.g. gpt-5.1 (low reasoning) -> gpt-5.1
+diff --git a/app/src/search/slash_command_menu/static_commands/commands.rs b/app/src/search/slash_command_menu/static_commands/commands.rs
+index e3a2fd3..50600a3 100644
+--- a/app/src/search/slash_command_menu/static_commands/commands.rs
++++ b/app/src/search/slash_command_menu/static_commands/commands.rs
+@@ -816,7 +816,11 @@ pub const REMOTE_CONTROL: StaticCommand = StaticCommand {
+ 
+ pub const COST: StaticCommand = StaticCommand {
+     name: "/cost",
+-    description: "Toggle credit usage details",
++    description: if cfg!(feature = "skip_login") {
++        "Toggle cost details"
++    } else {
++        "Toggle credit usage details"
++    },
+     kind: SlashCommandKind::Cost,
+     supported_surfaces: SlashCommandSurfaces::GuiAndTui {
+         icon_path: "bundled/svg/bar-chart-04.svg",
+diff --git a/app/src/settings/ai.rs b/app/src/settings/ai.rs
+index 7b852c2..7c0fc51 100644
+--- a/app/src/settings/ai.rs
++++ b/app/src/settings/ai.rs
+@@ -692,8 +692,10 @@ settings::macros::implement_setting_for_enum!(
+     rename_all = "snake_case"
+ )]
+ pub enum UsageDisplayUnit {
+-    #[default]
++    #[cfg_attr(not(feature = "skip_login"), default)]
+     Credits,
++    /// The default without Warp accounts, where there are no credits.
++    #[cfg_attr(feature = "skip_login", default)]
+     Dollars,
+ }
+ 
+diff --git a/app/src/terminal/input/models/data_source.rs b/app/src/terminal/input/models/data_source.rs
+index 1ab72c9..ee38995 100644
+--- a/app/src/terminal/input/models/data_source.rs
++++ b/app/src/terminal/input/models/data_source.rs
+@@ -517,6 +517,17 @@ impl SearchItem for ModelSearchItem {
+             );
+         }
+ 
++        if !crate::features::has_warp_accounts()
++            && !self.is_custom_router
++            && let Some(price) = &self.description
++        {
++            let price_text =
++                Text::new_inline(price.clone(), appearance.ui_font_family(), font_size)
++                    .with_color(secondary_text_color.into())
++                    .finish();
++            row = row.with_child(Container::new(price_text).with_margin_left(6.).finish());
++        }
++
+         if self.is_selected {
+             let selected_label = "(selected)";
+             let selected_text = Text::new_inline(
+diff --git a/app/src/terminal/input/models/model_spec_scores.rs b/app/src/terminal/input/models/model_spec_scores.rs
+index d49d6d4..42ab803 100644
+--- a/app/src/terminal/input/models/model_spec_scores.rs
++++ b/app/src/terminal/input/models/model_spec_scores.rs
+@@ -18,7 +18,7 @@ const ROW_SPACING: f32 = 12.0;
+ pub const MODEL_SPECS_TITLE: &str = "Model Specs";
+ const WARP_MODEL_SPECS_DESCRIPTION: &str = "Warp's benchmarks for how well a model performs in our harness, the rate at which it consumes credits, and task speed.";
+ const LOCAL_MODEL_SPECS_DESCRIPTION: &str =
+-    "Ratings your server reports for this model: quality, speed and cost.";
++    "This model's price compared with the most expensive model in your server's config.";
+ 
+ /// The text under the "Model Specs" heading. A build without Warp accounts has no Warp
+ /// benchmarks and no credits; its figures come from the user's own server.
+@@ -66,23 +66,26 @@ pub fn render_model_spec_scores(
+     layout: ModelSpecScoresLayout,
+     app: &AppContext,
+ ) -> Box<dyn Element> {
+-    let mut rows = vec![render_score_row(
+-        "Intelligence",
+-        ScoreRowKind::Bar {
+-            value: spec.as_ref().map(|spec| spec.quality),
+-        },
+-        layout.bg_bar_color,
+-        app,
+-    )];
++    let mut rows = vec![];
++    if spec.is_none_or(LLMSpec::is_rated) {
++        rows.push(render_score_row(
++            "Intelligence",
++            ScoreRowKind::Bar {
++                value: spec.as_ref().map(|spec| spec.quality),
++            },
++            layout.bg_bar_color,
++            app,
++        ));
+ 
+-    rows.push(render_score_row(
+-        "Speed",
+-        ScoreRowKind::Bar {
+-            value: spec.as_ref().map(|spec| spec.speed),
+-        },
+-        layout.bg_bar_color,
+-        app,
+-    ));
++        rows.push(render_score_row(
++            "Speed",
++            ScoreRowKind::Bar {
++                value: spec.as_ref().map(|spec| spec.speed),
++            },
++            layout.bg_bar_color,
++            app,
++        ));
++    }
+ 
+     match cost_row {
+         CostRow::Bar { value } => {
+diff --git a/app/src/terminal/profile_model_selector.rs b/app/src/terminal/profile_model_selector.rs
+index b0b4cf0..9bb30a2 100644
+--- a/app/src/terminal/profile_model_selector.rs
++++ b/app/src/terminal/profile_model_selector.rs
+@@ -780,7 +780,9 @@ impl ProfileModelSelector {
+             // Don't append description for custom model routers — it would add a
+             // redundant "(Custom auto · Local)" suffix to the button label.
+             if !is_custom_router_id(active_llm.id.as_str()) {
+-                if let Some(description) = &active_llm.description {
++                if let Some(description) = &active_llm.description
++                    && crate::features::has_warp_accounts()
++                {
+                     format!("{} ({})", active_llm.display_name, description)
+                 } else {
+                     active_llm.display_name.clone()
+@@ -1788,7 +1790,7 @@ impl ProfileModelSelector {
+             let conversation =
+                 BlocklistAIHistoryModel::as_ref(app).active_conversation(self.terminal_view_id);
+             (
+-                active_llm.menu_display_name(),
++                active_llm.chip_display_name(),
+                 is_using_chatgpt_subscription_for_model(active_llm, conversation, &scope, app),
+             )
+         };
+@@ -2125,15 +2127,21 @@ impl ProfileModelSelector {
+         bg_bar_color: ColorU,
+         app: &AppContext,
+     ) -> Box<dyn Element> {
+-        let mut spec_values = vec![
+-            self.render_model_spec_value(
++        let mut spec_values = vec![];
++        if spec.is_rated() {
++            spec_values.push(self.render_model_spec_value(
+                 "Intelligence".to_string(),
+                 spec.quality,
+                 bg_bar_color,
+                 app,
+-            ),
+-            self.render_model_spec_value("Speed".to_string(), spec.speed, bg_bar_color, app),
+-        ];
++            ));
++            spec_values.push(self.render_model_spec_value(
++                "Speed".to_string(),
++                spec.speed,
++                bg_bar_color,
++                app,
++            ));
++        }
+         if let Some(byo_key_source) = byo_key_source {
+             spec_values.push(self.render_model_spec_api_key(byo_key_source, app));
+         } else {
+diff --git a/app/src/terminal/universal_developer_input.rs b/app/src/terminal/universal_developer_input.rs
+index 964bb90..b078df0 100644
+--- a/app/src/terminal/universal_developer_input.rs
++++ b/app/src/terminal/universal_developer_input.rs
+@@ -215,7 +215,7 @@ fn calculate_profile_model_selector_threshold(
+     let llm_preferences = LLMPreferences::as_ref(ctx);
+     let active_llm =
+         llm_preferences.get_active_base_model_for_team_uid(team_uid, ctx, Some(terminal_view_id));
+-    let model_name_char_count = active_llm.menu_display_name().chars().count() as f32;
++    let model_name_char_count = active_llm.chip_display_name().chars().count() as f32;
+     let model_text_width = model_name_char_count * em_width;
+ 
+     if has_multiple_profiles {
+diff --git a/app/src/terminal/view.rs b/app/src/terminal/view.rs
+index 5ea4073..057271f 100644
+--- a/app/src/terminal/view.rs
++++ b/app/src/terminal/view.rs
+@@ -306,6 +306,7 @@ use crate::ai::blocklist::usage::conversation_usage_view::{
+ use crate::ai::blocklist::usage::request_metadata_turn_view::{
+     RequestMetadataTurnView, RequestMetadataTurnViewEvent,
+ };
++use crate::ai::blocklist::view_util::UsageEstimate;
+ use crate::ai::blocklist::{
+     AIBlock, AIBlockEvent, ATTACH_AS_AGENT_MODE_CONTEXT_TEXT, AutofireAction,
+     BlocklistAIActionEvent, BlocklistAIActionModel, BlocklistAIContextEvent,
+@@ -7280,6 +7281,10 @@ impl TerminalView {
+             cost_in_cents_for_last_block: conversation
+                 .charged_usage_for_last_block()
+                 .map(|usage| usage.total_cost_in_cents()),
++            estimate: UsageEstimate::of_conversation(conversation),
++            estimate_for_last_block: conversation
++                .charged_usage_for_last_block()
++                .and_then(|usage| UsageEstimate::from_totals(&usage)),
+         };
+ 
+         let timing_info = TimingInfo {
+diff --git a/app/src/ui_components/agent_icon_tests.rs b/app/src/ui_components/agent_icon_tests.rs
+index 23a2c20..f5ce7fa 100644
+--- a/app/src/ui_components/agent_icon_tests.rs
++++ b/app/src/ui_components/agent_icon_tests.rs
+@@ -408,6 +408,7 @@ fn entry_icon_uses_harness_and_execution_location() {
+             executor: None,
+             request_usage: None,
+             cost_in_cents: None,
++            estimate: None,
+             run_time: None,
+             session_status: None,
+             source: None,
+diff --git a/app/src/workspaces/gql_convert.rs b/app/src/workspaces/gql_convert.rs
+index 59ec275..43aa52d 100644
+--- a/app/src/workspaces/gql_convert.rs
++++ b/app/src/workspaces/gql_convert.rs
+@@ -399,6 +399,8 @@ impl From<&gql_usage::ConversationUsage> for ConversationUsageInfo {
+             total_cost_in_cents,
+             // The settings usage-history query carries no per-block breakdown.
+             cost_in_cents_for_last_block: None,
++            estimate: None,
++            estimate_for_last_block: None,
+         }
+     }
+ }
+diff --git a/crates/persistence/src/model.rs b/crates/persistence/src/model.rs
+index 09dbdab..a622adb 100644
+--- a/crates/persistence/src/model.rs
++++ b/crates/persistence/src/model.rs
+@@ -1669,9 +1669,21 @@ pub struct ChargedUsageTotals {
+     pub web_search_cost_in_cents: f32,
+     #[serde(default)]
+     pub web_search_cost_in_credits: f32,
++    /// The tokens among the counts above that came without any cost: their cost is unknown,
++    /// not zero.
++    #[serde(default)]
++    pub unpriced_tokens: u32,
+ }
+ 
+ impl ChargedUsageTotals {
++    /// Whether the cost of any of this usage is known. Usage that came without a cost must
++    /// not be shown as free.
++    pub fn has_known_cost(&self) -> bool {
++        self.unpriced_tokens == 0
++            || self.unpriced_tokens < self.total_tokens()
++            || self.total_cost_in_cents() > 0.0
++    }
++
+     /// Total inference + platform + web-search cost, in US cents.
+     pub fn total_cost_in_cents(&self) -> f32 {
+         self.input_cost_in_cents
+@@ -1700,6 +1712,7 @@ impl ChargedUsageTotals {
+     }
+ 
+     fn add_inference_usage(&mut self, usage: &api::InferenceUsage) {
++        let tokens_before = self.total_tokens();
+         if let Some(token_count) = usage.token_count.as_ref() {
+             // Wire counts are u64 (proto TokenCount); persisted totals stay u32 and saturate.
+             // TODO(Xavientois): widen these fields to u64 to match the proto TokenCount and drop
+@@ -1717,7 +1730,11 @@ impl ChargedUsageTotals {
+                 .input_cache_write_tokens
+                 .saturating_add(u32::try_from(token_count.input_cache_write).unwrap_or(u32::MAX));
+         }
+-        if let Some(api::inference_usage::Cost::TokenCost(token_cost)) = usage.cost.as_ref() {
++        if let Some(
++            api::inference_usage::Cost::TokenCost(token_cost)
++            | api::inference_usage::Cost::EstimatedTokenCost(token_cost),
++        ) = usage.cost.as_ref()
++        {
+             self.input_cost_in_cents += token_cost.input_cost_in_cents;
+             self.input_cost_in_credits += token_cost.input_cost_in_credits;
+             self.output_cost_in_cents += token_cost.output_cost_in_cents;
+@@ -1726,6 +1743,10 @@ impl ChargedUsageTotals {
+             self.input_cache_read_cost_in_credits += token_cost.input_cache_read_cost_in_credits;
+             self.input_cache_write_cost_in_cents += token_cost.input_cache_write_cost_in_cents;
+             self.input_cache_write_cost_in_credits += token_cost.input_cache_write_cost_in_credits;
++        } else {
++            self.unpriced_tokens = self
++                .unpriced_tokens
++                .saturating_add(self.total_tokens() - tokens_before);
+         }
+         self.web_search_count += usage.web_search_count;
+         self.web_search_cost_in_cents += usage.web_search_cost_in_cents;
+@@ -1756,6 +1777,7 @@ impl std::ops::AddAssign for ChargedUsageTotals {
+         self.web_search_count += rhs.web_search_count;
+         self.web_search_cost_in_cents += rhs.web_search_cost_in_cents;
+         self.web_search_cost_in_credits += rhs.web_search_cost_in_credits;
++        self.unpriced_tokens = self.unpriced_tokens.saturating_add(rhs.unpriced_tokens);
+     }
+ }
+ 
+diff --git a/crates/persistence/src/model_tests.rs b/crates/persistence/src/model_tests.rs
+index ce0ff58..83ff3cf 100644
+--- a/crates/persistence/src/model_tests.rs
++++ b/crates/persistence/src/model_tests.rs
+@@ -181,7 +181,7 @@ fn inference_usage_with_web_search(
+ }
+ 
+ #[test]
+-fn charged_usage_totals_excludes_estimated_token_cost() {
++fn charged_usage_totals_counts_estimated_token_cost() {
+     let mut usage = inference_usage_with_web_search(1000, 200, 0.0, 0.0, 1, 0.5);
+     usage.cost = Some(api::inference_usage::Cost::EstimatedTokenCost(
+         api::TokenCost {
+@@ -204,8 +204,47 @@ fn charged_usage_totals_excludes_estimated_token_cost() {
+     let totals = ChargedUsageTotals::from(&charges);
+ 
+     assert_eq!(totals.total_tokens(), 1200);
+-    assert_eq!(totals.total_cost_in_cents(), 0.5);
+-    assert_eq!(totals.total_cost_in_credits(), 0.25);
++    assert_eq!(totals.total_cost_in_cents(), 10.5);
++    assert_eq!(totals.total_cost_in_credits(), 5.25);
++    assert_eq!(totals.unpriced_tokens, 0);
++}
++
++#[test]
++fn charged_usage_totals_keeps_unknown_cost_apart_from_zero() {
++    let mut priced = inference_usage_with_web_search(1000, 200, 0.0, 0.0, 0, 0.0);
++    priced.cost = Some(api::inference_usage::Cost::EstimatedTokenCost(
++        api::TokenCost::default(),
++    ));
++    let mut unpriced = inference_usage_with_web_search(30, 4, 0.0, 0.0, 0, 0.0);
++    unpriced.cost = None;
++    let totals_of = |usage: &[(&str, &api::InferenceUsage)]| {
++        ChargedUsageTotals::from(&api::RequestCharges {
++            usage_by_category: HashMap::from([(
++                "primary_agent".to_string(),
++                api::ChargedUsage {
++                    byok_inference_usage: usage
++                        .iter()
++                        .map(|(model, usage)| (model.to_string(), (*usage).clone()))
++                        .collect(),
++                    ..Default::default()
++                },
++            )]),
++        })
++    };
++
++    let free = totals_of(&[("a", &priced)]);
++    assert!(free.has_known_cost());
++    assert_eq!(free.unpriced_tokens, 0);
++
++    let unknown = totals_of(&[("b", &unpriced)]);
++    assert!(!unknown.has_known_cost());
++    assert_eq!(unknown.unpriced_tokens, 34);
++
++    let mut mixed = free;
++    mixed += unknown;
++    assert!(mixed.has_known_cost());
++    assert_eq!(mixed.unpriced_tokens, 34);
++    assert_eq!(mixed, totals_of(&[("a", &priced), ("b", &unpriced)]));
+ }
+ 
+ #[test]

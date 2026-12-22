@@ -162,8 +162,9 @@
 #             the pointer rests on the input footer's context ring after the
 #             first and third answers, after the compaction and at the end
 #             (screenshots compact-<n>-ring, the tooltip "N% context
-#             remaining"; compact-3-usage shows the usage details opened from the "credits" link). Pass: the
-#             server logged each turn's usage (40 500 tokens in the window
+#             remaining"; compact-3-usage shows the usage details opened from
+#             the usage figure under the answer). Pass: the server logged
+#             each turn's usage (40 500 tokens in the window
 #             after the first answer, 90 600 and a total of 191 600 after the
 #             third), the summarize_conversation request with a manual
 #             compaction and summarized=true, then the last turn with the

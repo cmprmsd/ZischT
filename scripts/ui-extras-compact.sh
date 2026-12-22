@@ -5,10 +5,10 @@
 # after the compaction and after the last answer the pointer rests on the
 # context-window ring of the input footer, so its tooltip ("N% context
 # remaining") is on the screenshot compact-<n>-ring. After the third answer
-# its "credits" link is clicked to show the usage details (compact-3-usage),
+# its usage figure is clicked to show the usage details (compact-3-usage),
 # then the input is clicked to take the keys again.
 #   UI_COMPACT_RING   "x y" of the ring (default "1126 776")
-#   UI_COMPACT_USAGE  "x y" of the "credits" link under the last answer
+#   UI_COMPACT_USAGE  "x y" of the usage figure under the last answer
 #                     (default "112 663")
 #   UI_COMPACT_INPUT  "x y" in the agent input (default "400 741")
 #   UI_COMPACT_SUMMARY "x y" of the "Conversation summarized" row, clicked
@@ -41,7 +41,7 @@ ring compact-1-ring
 send "second question"
 send "third question"
 ring compact-2-ring
-# The usage details open from the "credits" link under the last answer.
+# The usage details open from the usage figure under the last answer.
 read -r x y <<<"${UI_COMPACT_USAGE:-112 663}"
 click "$x" "$y"; sleep 1.5
 shot compact-3-usage
