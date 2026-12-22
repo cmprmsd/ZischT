@@ -5,7 +5,7 @@
 # binary. The terminal also loads libraries at run time (winit, wgpu,
 # fontconfig), which neither tool sees; those are named here, by each
 # distribution's package names. The rest follows the PKGBUILD's depends and
-# optdepends. The names exist on Debian 12 and 13, Ubuntu 24.04 and Fedora 43.
+# optdepends. The names exist on Debian 12 and 13, Ubuntu 24.04 and Fedora 45.
 
 metadata_zischt() {
     binary=opt/zischt/zischt
