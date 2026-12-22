@@ -1,0 +1,8 @@
+post_install() {
+    cat <<'EOT'
+ZischT's agent needs a zischt-server (its own package). Tell the terminal its
+address in ~/.config/zischt-flags.conf, for a server on this machine:
+  --server-root-url http://127.0.0.1:8787
+Quick start: https://github.com/cmprmsd/ZischT/blob/main/docs/quickstart.md
+EOT
+}

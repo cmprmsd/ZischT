@@ -59,6 +59,8 @@ optdepends=(
     'zenity: for file dialogs in Gnome'
 )
 options=('!lto' '!debug')
+# Steps to do after the installation, printed by pacman.
+install=zischt.install
 
 # The patch series is whatever *.patch files sit next to this PKGBUILD.
 _patches=($(cd "$(dirname "${BASH_SOURCE[0]}")" && ls -- *.patch 2>/dev/null | sort))

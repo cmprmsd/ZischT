@@ -26,6 +26,8 @@ makedepends=('rustup' 'git' 'cmake' 'pkgconf' 'protobuf' 'cargo-about')
 # check() runs the server's tests, which start the claude stand-in.
 checkdepends=('python')
 options=('!lto' '!debug')
+# Steps to do after the installation, printed by pacman.
+install=zischt-server.install
 
 source=('server-src.tar' 'zischt-server.service')
 sha256sums=('SKIP' 'SKIP')
