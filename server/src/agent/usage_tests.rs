@@ -227,6 +227,80 @@ fn the_running_total_comes_from_the_root_tasks_server_data() {
     assert_eq!(previous_totals(&other, "R"), Totals::default());
 }
 
+/// The message a request that used this leaves in its task.
+fn record(task_id: &str, used: &ModelUsage) -> warp_multi_agent_api::Message {
+    let usage = ConversationUsage {
+        context_window: 1000,
+        context_tokens: 0,
+        input_tokens: 0,
+        request: used.clone(),
+        totals: Totals::default(),
+        summarized: false,
+    };
+    crate::agent::events::request_metadata(task_id, "request", &usage)
+}
+
+/// A fork at an earlier point: the terminal drops the stored total and keeps
+/// the messages of the turns before that point, in every task.
+#[test]
+fn without_a_stored_total_the_kept_requests_are_added_up() {
+    // 1234567 + 20 + 28 = $1.234615: the cents on the wire are exact enough.
+    let first = used("p/a", Some(prices()), 1_234_623, 56);
+    let (second, unpriced) = (used("p/a", Some(prices()), 100, 0), used("p/b", None, 50, 0));
+    let mut request = Request {
+        task_context: Some(TaskContext {
+            tasks: vec![
+                Task {
+                    id: "R".into(),
+                    messages: vec![record("R", &first), Default::default(), record("R", &unpriced)],
+                    ..Default::default()
+                },
+                Task {
+                    id: "S".into(),
+                    messages: vec![record("S", &second)],
+                    ..Default::default()
+                },
+            ],
+        }),
+        ..Default::default()
+    };
+    let mut expected = Totals::default();
+    for used in [&first, &unpriced, &second] {
+        expected.add(used);
+    }
+    assert_eq!(first.cost.unwrap().total(), 1_234_615);
+    assert_eq!(previous_totals(&request, "R"), expected);
+    assert_eq!(expected.models[1].cost, None);
+
+    // A stored total stands: after a rewind it is more than what is left.
+    request.task_context.as_mut().unwrap().tasks[0].server_data = "zischt-server:tokens=9999999".into();
+    assert_eq!(previous_totals(&request, "R").tokens, 9_999_999);
+}
+
+#[test]
+fn a_senseless_record_does_no_harm() {
+    let mut message = record("R", &used("p/a", Some(prices()), 100, 0));
+    let Some(Payload::RequestMetadata(metadata)) = &mut message.message else {
+        panic!("not a record");
+    };
+    let charges = metadata.charges.as_mut().unwrap();
+    let usage = charges.usage_by_category.get_mut(PRIMARY_AGENT).unwrap();
+    let inference = usage.byok_inference_usage.get_mut("p/a").unwrap();
+    inference.token_count.as_mut().unwrap().input = u64::MAX;
+    let Some(inference_usage::Cost::EstimatedTokenCost(cost)) = &mut inference.cost else {
+        panic!("no cost");
+    };
+    cost.input_cost_in_cents = f32::NAN;
+    cost.output_cost_in_cents = -1.0;
+    cost.input_cache_read_cost_in_cents = f32::INFINITY;
+    let totals = recorded_totals(&[Task {
+        messages: vec![message.clone(), message],
+        ..Default::default()
+    }]);
+    let cost = totals.models[0].cost.unwrap();
+    assert_eq!((totals.tokens, cost.input, cost.output, cost.cache_read), (u64::MAX, 0, 0, u64::MAX));
+}
+
 #[test]
 fn a_summary_call_counts_toward_the_total_only() {
     let mut tally = Tally::new("p/m".into(), Some(prices()));

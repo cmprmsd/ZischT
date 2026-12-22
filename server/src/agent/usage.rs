@@ -4,11 +4,14 @@
 //!
 //! The server keeps no state, so the conversation's running total rides in
 //! the root task's `server_data`, which the terminal keeps and sends back.
+//! A fork at an earlier point comes without it; its total is added up from
+//! the `RequestMetadata` messages of the turns it kept.
 //! It counts the calls that answer the user and the summaries; the one-shot
 //! helpers (titles, suggestions) are not part of it.
 
 use serde::{Deserialize, Serialize};
-use warp_multi_agent_api::Request;
+use warp_multi_agent_api::message::Message as Payload;
+use warp_multi_agent_api::{inference_usage, InferenceUsage, Request, Task};
 
 use super::budget::{self, CHARS_PER_TOKEN};
 use crate::cost::{Cost, ModelPrices, TokenSplit};
@@ -228,14 +231,17 @@ pub fn saturate(tokens: u64) -> u32 {
 }
 
 /// The conversation's totals before this request, from the root task's
-/// `server_data`; empty when there are none or they cannot be read. The data
-/// comes back from the terminal, so the log says only what kind it was and
+/// `server_data`; without any, what the kept requests add up to
+/// ([`recorded_totals`]); empty when they cannot be read. The data comes back from the terminal, so the log says only what kind it was and
 /// how long.
 pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
-    request
-        .task_context
-        .as_ref()
-        .and_then(|context| context.tasks.iter().find(|task| task.id == root_task_id))
+    let Some(context) = &request.task_context else {
+        return Totals::default();
+    };
+    context
+        .tasks
+        .iter()
+        .find(|task| task.id == root_task_id)
         .map(|task| task.server_data.as_str())
         .filter(|data| !data.is_empty())
         .map(|data| {
@@ -251,7 +257,51 @@ pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
                 Totals::default()
             })
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| recorded_totals(&context.tasks))
+}
+
+/// What the requests of these tasks used, by their `RequestMetadata`
+/// messages (`events::request_metadata`).
+fn recorded_totals(tasks: &[Task]) -> Totals {
+    let mut totals = Totals::default();
+    for message in tasks.iter().flat_map(|task| &task.messages) {
+        let Some(Payload::RequestMetadata(metadata)) = &message.message else {
+            continue;
+        };
+        let categories = metadata.charges.iter().flat_map(|charges| charges.usage_by_category.values());
+        for (model_id, usage) in categories.flat_map(|usage| &usage.byok_inference_usage) {
+            if let Some(used) = recorded_usage(model_id, usage) {
+                totals.add(&used);
+            }
+        }
+    }
+    totals
+}
+
+fn recorded_usage(model_id: &str, usage: &InferenceUsage) -> Option<ModelUsage> {
+    let count = usage.token_count.as_ref()?;
+    // The wire has cents; `as` keeps a senseless amount within range.
+    let micro_dollars = |cents: f32| (f64::from(cents) * 10_000.0).round() as u64;
+    Some(ModelUsage {
+        model_id: model_id.to_owned(),
+        tokens: TokenSplit {
+            input: count.input,
+            output: count.output,
+            cache_read: count.input_cache_read,
+            // Both kinds of cache write.
+            cache_write: count.input_cache_write,
+            cache_write_1h: 0,
+        },
+        cost: match &usage.cost {
+            Some(inference_usage::Cost::EstimatedTokenCost(cost)) => Some(Cost {
+                input: micro_dollars(cost.input_cost_in_cents),
+                output: micro_dollars(cost.output_cost_in_cents),
+                cache_read: micro_dollars(cost.input_cache_read_cost_in_cents),
+                cache_write: micro_dollars(cost.input_cache_write_cost_in_cents),
+            }),
+            _ => None,
+        },
+    })
 }
 
 /// What a turn's provider calls added up to.
