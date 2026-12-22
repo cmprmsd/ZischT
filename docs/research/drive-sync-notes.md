@@ -958,9 +958,7 @@ as `false` (`object.rs:976-979`).
 
 ## 10. UNKNOWN list (questions for a live experiment)
 
-Items marked **ANSWERED (Task 3)** were settled by the first run against the real terminal;
-evidence in the "Findings from the first Drive run (Task 3)" section of
-`docs/superpowers/plans/2026-12-20-drive-store.md`.
+Items marked **ANSWERED (Task 3)** were settled by the first run against the real terminal.
 
 Third-party protocol behaviour (sources absent; section 4 MEMORY items):
 

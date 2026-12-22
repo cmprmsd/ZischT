@@ -15,3 +15,5 @@ packaging/zischt-server/src/
 packaging/zischt-server/pkg/
 packaging/zischt/LICENSE
 packaging/zischt/NOTICE
+docs/superpowers/
+docs/commit-id-map.txt

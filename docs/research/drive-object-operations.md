@@ -1000,8 +1000,7 @@ A folder is returned as `{"__typename":"FolderWithDescendants","descendants":[{"
 ## 10. UNKNOWN list
 
 Phrased as experiments against a running client. Items marked **ANSWERED (Task 3)** were settled
-by the first run against the real terminal; details and evidence are in the "Findings from the first
-Drive run (Task 3)" section of `docs/superpowers/plans/2026-12-20-drive-store.md`.
+by the first run against the real terminal.
 
 1. **Chrono output format.** Does the client send `revisionTs` as `2026-12-20T10:00:00.000001Z`
    (6 digits, `Z`) or another RFC 3339 spelling (`+00:00`, 9 digits, no fraction when zero)?
