@@ -65,6 +65,8 @@ package() {
         "${pkgdir}/usr/lib/systemd/user/${pkgname}.service"
 
     install -Dm644 config.example.toml "${pkgdir}/usr/share/doc/${pkgname}/config.example.toml"
+    install -Dm644 examples/melious-and-claude.toml \
+        "${pkgdir}/usr/share/doc/${pkgname}/melious-and-claude.toml"
     # The built-in prompt, for copying into a prompts_dir and editing.
     install -Dm644 prompts/system.md "${pkgdir}/usr/share/doc/${pkgname}/system.md"
 

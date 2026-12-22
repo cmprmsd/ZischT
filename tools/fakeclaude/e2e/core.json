@@ -1,5 +1,8 @@
 {"rounds": [
   [
+    {"usage": {"input_tokens": 4, "cache_read_input_tokens": 7541, "cache_creation_input_tokens": 864,
+               "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 864},
+               "output_tokens": 360}},
     {"thinking": true},
     {"text": "Running the proof command."},
     {"tool": "run_shell_command", "id": "toolu_e2e_1",
@@ -10,6 +13,8 @@
     {"sleep": 60}
   ],
   [
+    {"usage": {"input_tokens": 4, "cache_read_input_tokens": 8409, "output_tokens": 100}},
+    {"total_cost_usd": 0.00013449},
     {"thinking": true},
     {"text": "Done: the command printed zischt-proof."},
     {"stop": "end_turn"},

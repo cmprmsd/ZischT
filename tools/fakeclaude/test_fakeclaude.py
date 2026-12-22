@@ -99,6 +99,11 @@ class FakeClaudeTest(unittest.TestCase):
         self.assertEqual(captured["stdin"][0]["message"]["content"][0]["text"], "hi")
         self.assertIn("FAKECLAUDE_SCRIPT", captured["env_names"])
 
+    def test_the_reported_cost_is_the_scripts(self):
+        for steps, cost in [([], 0), ([{"total_cost_usd": 0.00042861}], 0.00042861)]:
+            _, lines, _ = self.run_fake(BASE, steps + [{"text": "x"}, {"stop": "end_turn"}, {"result": "x"}])
+            self.assertEqual(lines[-1]["total_cost_usd"], cost)
+
     def test_without_partial_messages_only_assistant_lines_come(self):
         args = [a for a in BASE if a != "--include-partial-messages"]
         _, lines, _ = self.run_fake(args, [{"text": "Hi"}, {"stop": "end_turn"}])

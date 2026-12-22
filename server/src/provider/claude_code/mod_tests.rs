@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::config::{MaxTokensField, ModelConfig, ProviderKind};
-use crate::provider::{ChatMessage, ImagePart, Role, ToolCallRequest, ToolSpec};
+use crate::provider::{CallUsage, ChatMessage, ImagePart, Role, ToolCallRequest, ToolSpec};
 
 /// The stand-in for `claude`.
 pub(super) fn fake() -> PathBuf {
@@ -85,6 +85,7 @@ pub(super) fn provider_for(command: &str, env: &[&str], max_processes: usize) ->
                 context_window: 100_000,
                 vision: true,
                 max_tokens_field: MaxTokensField::default(),
+                prices: None,
             },
             ModelConfig {
                 id: "haiku".into(),
@@ -92,6 +93,7 @@ pub(super) fn provider_for(command: &str, env: &[&str], max_processes: usize) ->
                 context_window: 100_000,
                 vision: false,
                 max_tokens_field: MaxTokensField::default(),
+                prices: None,
             },
         ],
         idle_timeout: Duration::from_secs(20),
@@ -153,7 +155,7 @@ pub(super) async fn collect(provider: &ClaudeCodeProvider, request: ChatRequest)
 pub(super) fn without_usage(items: Vec<Item>) -> Vec<Item> {
     items
         .into_iter()
-        .filter(|item| !matches!(item, Ok(ProviderEvent::Usage { .. })))
+        .filter(|item| !matches!(item, Ok(ProviderEvent::Usage(_))))
         .collect()
 }
 
@@ -276,7 +278,7 @@ async fn a_text_answer_streams_with_usage_from_a_private_directory_that_is_remov
         vec![
             text("Hello"),
             text(" there"),
-            Ok(ProviderEvent::Usage { prompt_tokens: 25, completion_tokens: 9 })
+            Ok(ProviderEvent::Usage(CallUsage { prompt_tokens: 25, completion_tokens: 9, cache_read_tokens: 5, ..Default::default() }))
         ]
     );
     let captured = fixture.captured();

@@ -11,7 +11,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Role,
+    CallUsage, ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Role,
     ToolCallRequest,
 };
 use crate::config::{ConfigError, MaxTokensField, ProviderConfig};
@@ -646,10 +646,20 @@ fn usage_event(usage: &Value) -> Option<ProviderEvent> {
             .and_then(Value::as_u64)
             .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
     };
-    Some(ProviderEvent::Usage {
+    // The cached part of the prompt: OpenAI's field, or the one some servers
+    // (DeepSeek's) report instead.
+    let cached = usage
+        .get("prompt_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .or_else(|| count("prompt_cache_hit_tokens"));
+    Some(ProviderEvent::Usage(CallUsage {
         prompt_tokens: count("prompt_tokens")?,
         completion_tokens: count("completion_tokens").unwrap_or(0),
-    })
+        cache_read_tokens: cached.unwrap_or(0),
+        ..Default::default()
+    }))
 }
 
 /// True when `text` is one whole JSON value, so further fragments cannot

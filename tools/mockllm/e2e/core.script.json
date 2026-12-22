@@ -1,6 +1,8 @@
 [
   {"text": "Running the proof command.",
    "tool_calls": [{"name": "run_shell_command",
-                   "arguments": {"command": "echo zischt-proof", "is_read_only": true, "is_risky": false}}]},
-  {"text": "Done."}
+                   "arguments": {"command": "echo zischt-proof", "is_read_only": true, "is_risky": false}}],
+   "usage": {"prompt_tokens": 60000, "completion_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 40000}}},
+  {"text": "Done.",
+   "usage": {"prompt_tokens": 62000, "completion_tokens": 2000, "prompt_tokens_details": {"cached_tokens": 60000}}}
 ]

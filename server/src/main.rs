@@ -84,6 +84,26 @@ async fn main() -> ExitCode {
                 );
             }
         }
+        let (mut priced, mut unpriced) = (0, 0);
+        for provider in &config.providers {
+            for model in &provider.models {
+                let known = model.prices.is_some();
+                *(if known { &mut priced } else { &mut unpriced }) += 1;
+                println!(
+                    "model {}/{}: {}",
+                    provider.name,
+                    model.id,
+                    if known { "prices set" } else { "no prices (tokens are shown, no cost)" }
+                );
+            }
+        }
+        if priced > 0 && unpriced > 0 {
+            println!(
+                "warning: {unpriced} of {} models have no prices; a conversation that uses one shows \
+                 only part of its cost",
+                priced + unpriced
+            );
+        }
         if let Some(model) = config.claude_code_helpers() {
             println!(
                 "warning: [helpers] use {}, a claude-code model: a helper usually runs into its \

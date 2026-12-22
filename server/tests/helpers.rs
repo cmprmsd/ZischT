@@ -19,7 +19,7 @@ use zischt_server::drive::DriveStore;
 use zischt_server::helpers::Slots;
 use zischt_server::http::{router, AppState};
 use zischt_server::provider::{
-    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
+    CallUsage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
 };
 use warp_multi_agent_api::client_action::Action;
 use warp_multi_agent_api::request::input::user_inputs::{user_input, UserInput};
@@ -1040,7 +1040,7 @@ async fn the_title_comes_before_the_usage_and_finished() {
             let events = if seen.len() == 1 {
                 vec![
                     Ok(ProviderEvent::TextDelta("An answer.".into())),
-                    Ok(ProviderEvent::Usage { prompt_tokens: 1_000, completion_tokens: 20 }),
+                    Ok(ProviderEvent::Usage(CallUsage { prompt_tokens: 1_000, completion_tokens: 20, ..Default::default() })),
                 ]
             } else {
                 vec![Ok(ProviderEvent::TextDelta("A generated title".into()))]

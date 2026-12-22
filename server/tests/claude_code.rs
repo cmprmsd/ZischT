@@ -582,7 +582,8 @@ async fn a_live_session_takes_the_next_round_and_nothing_of_it_reaches_the_log()
          {"stop": "tool_use"},
          {"call_tool": "run_shell_command", "input": {"command": "echo RESULT-MARK"}, "id": "toolu_live"},
          {"await_results": true}],
-        [{"text": "ANSWER-MARK it printed it"}, {"stop": "end_turn"}, {"result": "ANSWER-MARK it printed it"}]
+        [{"total_cost_usd": 0.0123454}, {"text": "ANSWER-MARK it printed it"}, {"stop": "end_turn"},
+         {"result": "ANSWER-MARK it printed it"}]
     ]}));
     log();
     let config = config_with(&fixture.command(), "[helpers]\nenabled = false\n", 600);
@@ -597,6 +598,9 @@ async fn a_live_session_takes_the_next_round_and_nothing_of_it_reaches_the_log()
     let task = in_task(first_round("toolu_live"), &created_task(&first));
     let second = post_agent(&app, request(vec![shell_result("toolu_live", "RESULT-MARK out")], vec![task], "cc/sonnet", &TOOLS)).await;
     assert_eq!(streamed_text(&second), "ANSWER-MARK it printed it");
+    // The client's own cost figure is in the log, where there is one.
+    assert!(log_text().lines().any(|line| line.contains("outcome=answer") && line.contains("client_cost_microusd=12345")));
+    assert!(log_text().lines().any(|line| line.contains("outcome=tool_calls") && line.contains("client_cost_microusd=-")));
     let captured = fixture.captured();
     // The same process got the result over the bridge, and no transcript.
     assert_eq!(captured["pid"].as_u64(), Some(pid));

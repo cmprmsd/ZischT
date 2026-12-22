@@ -4,35 +4,166 @@
 //!
 //! The server keeps no state, so the conversation's running total rides in
 //! the root task's `server_data`, which the terminal keeps and sends back.
+//! It counts the calls that answer the user and the summaries; the one-shot
+//! helpers (titles, suggestions) are not part of it.
 
+use serde::{Deserialize, Serialize};
 use warp_multi_agent_api::Request;
 
 use super::budget::{self, CHARS_PER_TOKEN};
+use crate::cost::{Cost, ModelPrices, TokenSplit};
+pub use crate::provider::CallUsage;
 use crate::provider::{specs_chars, ChatMessage, ChatRequest, ToolCallRequest};
-/// Prefix of the root task's `server_data` holding the conversation's token
-/// total so far; the number follows.
+/// Prefix of the root task's `server_data` holding the conversation's
+/// totals; a [`StoredTotals`] in JSON follows.
+pub const USAGE_DATA: &str = "zischt-server:usage2=";
+/// The prefix up to version 0.6: the token total alone follows.
 pub const TOKENS_DATA: &str = "zischt-server:tokens=";
+/// The most models counted separately in a conversation; the tokens of
+/// further ones go to the row [`OTHER_MODELS`].
+pub const MAX_MODEL_ROWS: usize = 16;
+/// The rows without a model of their own. A model id always has a "/".
+pub const OTHER_MODELS: &str = "other models";
+pub const EARLIER_USAGE: &str = "earlier usage";
 /// The usage category the terminal labels as the agent's own.
 pub const PRIMARY_AGENT: &str = "primary_agent";
 
-/// The tokens of one provider call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CallUsage {
-    pub prompt_tokens: u32,
-    pub completion_tokens: u32,
+/// What calls of one model added up to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelUsage {
+    /// `<provider name>/<model id>`.
+    pub model_id: String,
+    pub tokens: TokenSplit,
+    /// The estimated cost; `None` when the model had no prices (unknown,
+    /// not zero).
+    pub cost: Option<Cost>,
 }
 
-impl CallUsage {
-    pub fn total(&self) -> u64 {
-        u64::from(self.prompt_tokens) + u64::from(self.completion_tokens)
+/// What a conversation has used so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// Tokens of every call. More than the rows hold when a part was
+    /// counted by an older server, which kept only this number.
+    pub tokens: u64,
+    /// One row per model, and one more for a model's calls made while it
+    /// had no prices if it has them now (or the other way round).
+    pub models: Vec<ModelUsage>,
+}
+
+/// [`Totals`] as `server_data` holds them.
+#[derive(Serialize, Deserialize)]
+struct StoredTotals {
+    t: u64,
+    m: Vec<StoredModel>,
+}
+
+/// Model id; input, output, cache read, cache write and one-hour cache
+/// write tokens; the cost of input, output, cache reads and cache writes in
+/// micro-dollars (null without prices).
+#[derive(Serialize, Deserialize)]
+struct StoredModel(String, [u64; 5], Option<[u64; 4]>);
+
+impl Totals {
+    /// Adds what a request used.
+    pub fn add(&mut self, used: &ModelUsage) {
+        if used.tokens.total() == 0 {
+            return;
+        }
+        self.tokens = self.tokens.saturating_add(used.tokens.total());
+        self.add_row(used);
+    }
+
+    fn add_row(&mut self, used: &ModelUsage) {
+        let same = |row: &ModelUsage, id: &str| {
+            row.model_id == id && row.cost.is_some() == used.cost.is_some()
+        };
+        let mut id = used.model_id.as_str();
+        if !self.models.iter().any(|row| same(row, id)) && self.models.len() >= MAX_MODEL_ROWS {
+            id = OTHER_MODELS;
+        }
+        match self.models.iter_mut().find(|row| same(row, id)) {
+            Some(row) => {
+                row.tokens.add(&used.tokens);
+                if let (Some(sum), Some(cost)) = (&mut row.cost, &used.cost) {
+                    sum.add(cost);
+                }
+            }
+            None => self.models.push(ModelUsage {
+                model_id: id.to_owned(),
+                ..used.clone()
+            }),
+        }
+    }
+
+    /// Tokens an older server counted without saying what they were.
+    pub fn earlier_tokens(&self) -> u64 {
+        let known = self
+            .models
+            .iter()
+            .fold(0u64, |sum, row| sum.saturating_add(row.tokens.total()));
+        self.tokens.saturating_sub(known)
+    }
+
+    /// The root task's `server_data` for these totals.
+    pub fn server_data(&self) -> String {
+        let stored = StoredTotals {
+            t: self.tokens,
+            m: self
+                .models
+                .iter()
+                .map(|row| {
+                    let t = &row.tokens;
+                    StoredModel(
+                        row.model_id.clone(),
+                        [t.input, t.output, t.cache_read, t.cache_write, t.cache_write_1h],
+                        row.cost.map(|c| [c.input, c.output, c.cache_read, c.cache_write]),
+                    )
+                })
+                .collect(),
+        };
+        let json = serde_json::to_string(&stored).expect("numbers and strings");
+        format!("{USAGE_DATA}{json}")
+    }
+
+    fn from_server_data(data: &str) -> Option<Totals> {
+        if let Some(number) = data.strip_prefix(TOKENS_DATA) {
+            return Some(Totals {
+                tokens: number.trim().parse().ok()?,
+                models: Vec::new(),
+            });
+        }
+        let stored: StoredTotals = serde_json::from_str(data.strip_prefix(USAGE_DATA)?).ok()?;
+        let mut totals = Totals {
+            tokens: stored.t,
+            models: Vec::new(),
+        };
+        // Through `add_row`, so the rows stay within their bound.
+        for StoredModel(model_id, tokens, cost) in stored.m {
+            let [input, output, cache_read, cache_write, cache_write_1h] = tokens;
+            totals.add_row(&ModelUsage {
+                model_id,
+                tokens: TokenSplit {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    cache_write_1h,
+                },
+                cost: cost.map(|[input, output, cache_read, cache_write]| Cost {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                }),
+            });
+        }
+        Some(totals)
     }
 }
 
 /// The usage of one conversation after a turn, for `finished`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConversationUsage {
-    /// `<provider name>/<model id>`, the key of the token rows.
-    pub model_id: String,
     /// The window the turn was budgeted against (`budget::context_window`).
     pub context_window: u32,
     /// Tokens the conversation now takes in the window: the last call's
@@ -40,8 +171,10 @@ pub struct ConversationUsage {
     pub context_tokens: u64,
     /// Prompt tokens of the turn's last call.
     pub input_tokens: u32,
-    /// Tokens of every call of the conversation so far.
-    pub total_tokens: u64,
+    /// What this request used.
+    pub request: ModelUsage,
+    /// What the conversation has used, this request included.
+    pub totals: Totals,
     /// The turn summarised the conversation.
     pub summarized: bool,
 }
@@ -79,6 +212,7 @@ pub fn estimate_call(request: &ChatRequest, text: &str, calls: &[ToolCallRequest
     CallUsage {
         prompt_tokens: saturate(estimate_prompt(request)),
         completion_tokens: saturate(estimate_tokens(text.chars().count() + calls_chars(calls))),
+        ..Default::default()
     }
 }
 
@@ -93,43 +227,58 @@ pub fn saturate(tokens: u64) -> u32 {
     u32::try_from(tokens).unwrap_or(u32::MAX)
 }
 
-/// The conversation's token total before this request, from the root
-/// task's `server_data`; 0 when there is none.
-pub fn previous_total(request: &Request, root_task_id: &str) -> u64 {
+/// The conversation's totals before this request, from the root task's
+/// `server_data`; empty when there are none.
+pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
     request
         .task_context
         .as_ref()
         .and_then(|context| context.tasks.iter().find(|task| task.id == root_task_id))
-        .and_then(|task| task.server_data.strip_prefix(TOKENS_DATA))
-        .and_then(|number| number.trim().parse().ok())
-        .unwrap_or(0)
-}
-
-/// The root task's `server_data` for a conversation total of `total` tokens.
-pub fn server_data(total: u64) -> String {
-    format!("{TOKENS_DATA}{total}")
+        .and_then(|task| Totals::from_server_data(&task.server_data))
+        .unwrap_or_default()
 }
 
 /// What a turn's provider calls added up to.
 #[derive(Clone, Debug, Default)]
 pub struct Tally {
-    /// Tokens of every call of the turn.
-    pub tokens: u64,
+    /// Every call of the turn; they all go to one model.
+    pub usage: ModelUsage,
+    prices: Option<ModelPrices>,
     /// The last main-model call (not a summary).
     pub last: Option<CallUsage>,
 }
 
 impl Tally {
+    /// Nothing used yet, of a model with these prices.
+    pub fn new(model_id: String, prices: Option<ModelPrices>) -> Tally {
+        Tally {
+            usage: ModelUsage {
+                model_id,
+                tokens: TokenSplit::default(),
+                cost: prices.map(|_| Cost::default()),
+            },
+            prices,
+            last: None,
+        }
+    }
+
+    fn count(&mut self, call: &CallUsage) {
+        self.usage.tokens.add(&TokenSplit::of(call));
+        if let (Some(sum), Some(prices)) = (&mut self.usage.cost, &self.prices) {
+            sum.add(&prices.cost(call));
+        }
+    }
+
     /// Records a call of the model answering the turn.
     pub fn answer(&mut self, call: CallUsage) {
-        self.tokens += call.total();
+        self.count(&call);
         self.last = Some(call);
     }
 
     /// Records a summarisation call: it counts toward the total but says
     /// nothing about what the conversation takes in the window.
     pub fn summary(&mut self, call: CallUsage) {
-        self.tokens += call.total();
+        self.count(&call);
     }
 }
 

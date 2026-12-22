@@ -38,7 +38,7 @@ use events::FinishError;
 use history::{Turn, TurnKind, UuidIds};
 use tools::todos::{self, TodoLists};
 use tools::{CallError, RepairKind};
-use usage::{CallUsage, ConversationUsage, Tally};
+use usage::{ConversationUsage, Tally, Totals};
 
 /// Events buffered between the turn task and the response body.
 const EVENT_BUFFER: usize = 16;
@@ -283,17 +283,16 @@ impl Output {
     /// The conversation's usage after the turn.
     fn usage(
         &self,
-        model_id: String,
         context_window: u32,
-        previous_total: u64,
+        totals: Totals,
     ) -> ConversationUsage {
         let last = self.tally.last.unwrap_or_default();
         ConversationUsage {
-            model_id,
             context_window,
             context_tokens: self.context_after_summary.unwrap_or(last.total()),
             input_tokens: last.prompt_tokens,
-            total_tokens: previous_total.saturating_add(self.tally.tokens),
+            request: self.tally.usage.clone(),
+            totals,
             summarized: self.summarized,
         }
     }
@@ -324,7 +323,8 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
     let (provider_config, model) = config.resolve_model(&turn.wire_model);
     let window = budget::context_window(model.context_window, turn.window_limit);
     let offer = offer(&turn, window, least_window(config.prompts_dir.as_deref()));
-    let previous_tokens = usage::previous_total(&request, &turn.root_task_id);
+    let mut totals = usage::previous_totals(&request, &turn.root_task_id);
+    let model_id = format!("{}/{}", provider_config.name, model.id);
     // Read on every request, so a rule edited in Drive applies to the next one.
     let rules = if rules_enabled(&request) {
         let loaded = rules::load(&drive).await;
@@ -377,13 +377,13 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
         model_used: Some(events::model_used(
             &turn.task_id,
             &turn.request_id,
-            &format!("{}/{}", provider_config.name, model.id),
+            &model_id,
             model.display_name.as_deref().unwrap_or(&model.id),
         )),
         text_chars: 0,
         answer_start: String::new(),
         tool_names: Vec::new(),
-        tally: Tally::default(),
+        tally: Tally::new(model_id, model.prices),
         context_after_summary: None,
         summarized: false,
     };
@@ -452,32 +452,43 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
                     .await?;
             }
         }
-        // The conversation's running total, kept by the terminal for the
-        // next request (tokens spent on a failed turn count too).
-        if output.tally.tokens > 0 {
+        // What the request used, for the terminal's per-turn and per-model
+        // displays, and the conversation's running totals, kept by the
+        // terminal for the next request (tokens spent on a failed turn
+        // count too).
+        totals.add(&output.tally.usage);
+        let usage = output.usage(window, totals);
+        if output.tally.usage.tokens.total() > 0 {
             output
-                .send(events::update_task_server_data(
-                    &turn.root_task_id,
-                    usage::server_data(previous_tokens.saturating_add(output.tally.tokens)),
+                .send(events::add_messages(
+                    &turn.task_id,
+                    vec![events::request_metadata(&turn.task_id, &output.request_id, &usage)],
                 ))
+                .await?;
+            output
+                .send(events::update_task_server_data(&turn.root_task_id, usage.totals.server_data()))
                 .await?;
         }
         // Usage goes with a successful finish only: the terminal keeps its
         // figures from the last one when a finish carries none.
         let (event, reason) = match outcome {
             Ok(()) => {
-                let usage = output.usage(
-                    format!("{}/{}", provider_config.name, model.id),
-                    window,
-                    previous_tokens,
-                );
+                let request = &usage.request;
+                // Absent when the model has no prices.
+                let cost = request
+                    .cost
+                    .map(|cost| format!(" cost_microusd={}", cost.total()))
+                    .unwrap_or_default();
                 tracing::info!(
-                    "agent_usage request={} window={window} context_tokens={} turn_tokens={} total_tokens={} summarized={}",
+                    "agent_usage request={} window={window} context_tokens={} turn_tokens={} total_tokens={} summarized={} \
+                     cache_read_tokens={} cache_write_tokens={}{cost}",
                     output.request_id,
                     usage.context_tokens,
-                    output.tally.tokens,
-                    usage.total_tokens,
-                    usage.summarized
+                    request.tokens.total(),
+                    usage.totals.tokens,
+                    usage.summarized,
+                    request.tokens.cache_read,
+                    request.tokens.cache_write + request.tokens.cache_write_1h,
                 );
                 (events::finished_done_with_usage(&usage), "done")
             }
@@ -1311,15 +1322,7 @@ async fn provider_round(
                 return Ok(Ok(round));
             }
             Some(Err(error)) => return Ok(Err(error)),
-            Some(Ok(ProviderEvent::Usage {
-                prompt_tokens,
-                completion_tokens,
-            })) => {
-                reported = Some(CallUsage {
-                    prompt_tokens,
-                    completion_tokens,
-                })
-            }
+            Some(Ok(ProviderEvent::Usage(usage))) => reported = Some(usage),
             Some(Ok(ProviderEvent::TextDelta(delta))) => {
                 output.text(&delta).await?;
                 round.text.push_str(&delta);

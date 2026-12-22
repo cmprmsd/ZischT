@@ -485,6 +485,8 @@ struct Record {
     usage: Option<(u32, u32)>,
     /// Tokens read from and written to the prompt cache.
     cache: (Option<u64>, Option<u64>),
+    /// The client's own figure for its process so far, in micro-dollars.
+    client_cost: Option<u64>,
     /// `new`, `reused` or `off`.
     session: &'static str,
     /// Why no live session was continued.
@@ -506,10 +508,12 @@ impl Drop for Record {
         };
         let count = |n: Option<u64>| n.map_or_else(|| "-".to_owned(), |n| n.to_string());
         let (cache_read, cache_creation) = (count(self.cache.0), count(self.cache.1));
+        let client_cost = count(self.client_cost);
         tracing::info!(
             "claude_call provider={} model={} tools={} outcome={} duration_ms={} tool_calls={} \
              prompt_tokens={prompt} completion_tokens={completion} session={} miss={} \
-             cache_read_tokens={cache_read} cache_creation_tokens={cache_creation}",
+             cache_read_tokens={cache_read} cache_creation_tokens={cache_creation} \
+             client_cost_microusd={client_cost}",
             log_field(&self.provider),
             log_field(&self.model),
             self.tools,
@@ -547,6 +551,7 @@ impl Provider for ClaudeCodeProvider {
             tool_calls: 0,
             usage: None,
             cache: (None, None),
+            client_cost: None,
             session: "off",
             miss: None,
             outcome: None,
@@ -961,14 +966,11 @@ impl Run {
     /// is parked for the conversation's next call.
     async fn drive(mut self, sender: mpsc::Sender<Item>, mut record: Record, keep: Option<Keep>) {
         let outcome = self.read(&sender).await;
-        if let Some(ProviderEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
-        }) = self.parser.usage()
-        {
-            record.usage = Some((prompt_tokens, completion_tokens));
+        if let Some(ProviderEvent::Usage(usage)) = self.parser.usage() {
+            record.usage = Some((usage.prompt_tokens, usage.completion_tokens));
         }
         record.cache = self.parser.cache_tokens();
+        record.client_cost = self.parser.client_cost_microusd();
         let answered = matches!(outcome, Ok(End::Answer));
         let reason = match &outcome {
             Ok(End::Dropped) => "cancelled",

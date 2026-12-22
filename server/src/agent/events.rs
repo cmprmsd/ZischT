@@ -12,17 +12,26 @@ use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
 use warp_multi_agent_api::message::tool_call_result::{self, ServerResult};
 use warp_multi_agent_api::message::update_todos::Operation;
 use warp_multi_agent_api::message::summarization::{ConversationSummary, SummaryType};
+use warp_multi_agent_api::message::request_metadata::ContextWindow;
 use warp_multi_agent_api::message::{
-    self, AgentOutput, ModelUsed, Summarization, ToolCall, ToolCallResult, UpdateTodos,
+    self, AgentOutput, ModelUsed, RequestMetadata, Summarization, ToolCall, ToolCallResult, UpdateTodos,
 };
 use warp_multi_agent_api::response_event::stream_finished::{
     ContextWindowExceeded, ConversationUsageMetadata, Done, InternalError, InvalidApiKey,
     LlmUnavailable, ModelTokenUsage, Reason,
 };
 use warp_multi_agent_api::response_event::{self, ClientActions, StreamFinished, StreamInit};
-use warp_multi_agent_api::{task, ClientAction, LlmProvider, Message, ResponseEvent, Task};
+use warp_multi_agent_api::{
+    inference_usage, task, ChargedUsage, ClientAction, InferenceUsage, LlmProvider, Message,
+    RequestCharges, ResponseEvent, Task, TokenCost, TokenCount,
+};
 
-use super::usage::{ConversationUsage, PRIMARY_AGENT};
+use super::usage::{ConversationUsage, ModelUsage, EARLIER_USAGE, PRIMARY_AGENT};
+use crate::cost::Cost;
+
+/// The usage category of a model's calls that cannot share its row of
+/// [`PRIMARY_AGENT`]: some had prices, these had none.
+const UNPRICED_CALLS: &str = "without_prices";
 
 /// Field-mask path of a message's agent text, for appends.
 const AGENT_OUTPUT_TEXT_PATH: &str = "agent_output.text";
@@ -228,37 +237,109 @@ pub fn finished_done() -> ResponseEvent {
 }
 
 /// `finished{done}` with the conversation's usage: the share of the window
-/// it takes (the context ring), the last call's input tokens, and the token
-/// total of the configured model as a row of the usage footer. The terminal
+/// it takes (the context ring), the last call's input tokens, the token
+/// total per model as rows of the usage footer, and the tokens with their
+/// estimated cost, of the conversation and of this request. The terminal
 /// replaces its figures with these on every finish that carries them, so the
-/// total is the conversation's, not the turn's. The rows are the "own key"
-/// ones (`byok_token_usage`, keyed by model id): the terminal shows a key
-/// icon by them, and needs no custom-endpoint registration to label them.
+/// totals are the conversation's, not the turn's. The rows are the "own key"
+/// ones (`byok_…`, keyed by model id): the terminal shows a key icon by
+/// them, and needs no custom-endpoint registration to label them.
 #[allow(deprecated)]
 pub fn finished_done_with_usage(usage: &ConversationUsage) -> ResponseEvent {
     let mut event = finished_done();
     if let Some(response_event::Type::Finished(finished)) = &mut event.r#type {
-        let row = ModelTokenUsage {
-            model_id: usage.model_id.clone(),
-            total_tokens: usage.total_tokens,
-            token_usage_by_category: HashMap::from([(
-                PRIMARY_AGENT.to_owned(),
-                usage.total_tokens,
-            )]),
-        };
+        let earlier = earlier_usage(usage);
+        let models = || usage.totals.models.iter().chain(&earlier);
+        let mut rows: HashMap<String, ModelTokenUsage> = HashMap::new();
+        for model in models() {
+            let row = rows.entry(model.model_id.clone()).or_default();
+            row.model_id = model.model_id.clone();
+            row.total_tokens = row.total_tokens.saturating_add(model.tokens.total());
+            row.token_usage_by_category = HashMap::from([(PRIMARY_AGENT.to_owned(), row.total_tokens)]);
+        }
+        finished.request_charges = charges([&usage.request]);
         finished.conversation_usage_metadata = Some(ConversationUsageMetadata {
             context_window_usage: usage.fraction(),
             total_input_tokens: usage.input_tokens,
             summarized: usage.summarized,
-            byok_token_usage: if usage.total_tokens > 0 {
-                HashMap::from([(usage.model_id.clone(), row)])
-            } else {
-                HashMap::new()
-            },
+            byok_token_usage: rows,
+            total_charges: charges(models()),
             ..Default::default()
         });
     }
     event
+}
+
+/// The part of the conversation's tokens an older server counted: a model of
+/// its own without a cost. What kind of tokens they were is not known; they
+/// stand as input, and the terminal shows only their number.
+fn earlier_usage(usage: &ConversationUsage) -> Option<ModelUsage> {
+    let mut earlier = ModelUsage {
+        model_id: EARLIER_USAGE.to_owned(),
+        ..Default::default()
+    };
+    earlier.tokens.input = usage.totals.earlier_tokens();
+    (earlier.tokens.input > 0).then_some(earlier)
+}
+
+/// Tokens and estimated cost per model, as the terminal's cost displays read
+/// them: list-price estimates, not charges, in the rows for the user's own
+/// keys. A model without prices has its tokens and no cost.
+fn charges<'a>(models: impl IntoIterator<Item = &'a ModelUsage>) -> Option<RequestCharges> {
+    let mut usage_by_category: HashMap<String, ChargedUsage> = HashMap::new();
+    for model in models {
+        if model.tokens.total() == 0 {
+            continue;
+        }
+        let taken = usage_by_category
+            .get(PRIMARY_AGENT)
+            .is_some_and(|usage| usage.byok_inference_usage.contains_key(&model.model_id));
+        let category = if taken { UNPRICED_CALLS } else { PRIMARY_AGENT };
+        let tokens = &model.tokens;
+        let inference = InferenceUsage {
+            token_count: Some(TokenCount {
+                input: tokens.input,
+                output: tokens.output,
+                input_cache_read: tokens.cache_read,
+                input_cache_write: tokens.cache_write.saturating_add(tokens.cache_write_1h),
+            }),
+            cost: model.cost.as_ref().map(token_cost),
+            ..Default::default()
+        };
+        usage_by_category
+            .entry(category.to_owned())
+            .or_default()
+            .byok_inference_usage
+            .insert(model.model_id.clone(), inference);
+    }
+    (!usage_by_category.is_empty()).then_some(RequestCharges { usage_by_category })
+}
+
+/// `cost` on the wire: an estimate, in cents.
+fn token_cost(cost: &Cost) -> inference_usage::Cost {
+    let cents = |micro_dollars: u64| (micro_dollars as f64 / 10_000.0) as f32;
+    inference_usage::Cost::EstimatedTokenCost(TokenCost {
+        input_cost_in_cents: cents(cost.input),
+        output_cost_in_cents: cents(cost.output),
+        input_cache_read_cost_in_cents: cents(cost.cache_read),
+        input_cache_write_cost_in_cents: cents(cost.cache_write),
+        ..Default::default()
+    })
+}
+
+/// What one request used, as a message of its task: the terminal keeps these
+/// and builds the per-turn panel and the per-model rows from them. They come
+/// back with the conversation, where the server's history skips them.
+pub fn request_metadata(task_id: &str, request_id: &str, usage: &ConversationUsage) -> Message {
+    let mut message = new_message(task_id, request_id);
+    message.message = Some(message::Message::RequestMetadata(RequestMetadata {
+        charges: charges([&usage.request]),
+        context_window: Some(ContextWindow {
+            usage: usage.fraction(),
+        }),
+        ..Default::default()
+    }));
+    message
 }
 
 /// Sets the task's `server_data`, which the terminal keeps and sends back.

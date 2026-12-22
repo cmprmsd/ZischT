@@ -1,8 +1,10 @@
 {
   "server_log": [
     "agent_request .*inputs=user_query( |$)",
+    "agent_usage .* cache_read_tokens=40000 cache_write_tokens=0 cost_microusd=54000$",
     "agent_finished .*tool_calls=run_shell_command( |$)",
     "agent_request .*inputs=tool_call_result:run_shell_command( |$)",
+    "agent_usage .* cache_read_tokens=60000 cache_write_tokens=0 cost_microusd=30000$",
     "agent_finished .*reason=done .*tool_calls=-( |$)"
   ],
   "requests": 2,

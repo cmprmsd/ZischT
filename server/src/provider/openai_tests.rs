@@ -127,6 +127,7 @@ fn config(base_url: &str, key: Option<&str>) -> ProviderConfig {
             context_window: 1000,
             vision: false,
             max_tokens_field: Default::default(),
+            prices: None,
         }],
         idle_timeout: Duration::from_secs(120),
         command: String::new(),
@@ -893,14 +894,31 @@ async fn usage_is_asked_for_and_reported() {
         got,
         vec![
             text("hi"),
-            Ok(ProviderEvent::Usage {
-                prompt_tokens: 120,
-                completion_tokens: 7
-            })
+            Ok(ProviderEvent::Usage(CallUsage { prompt_tokens: 120, completion_tokens: 7, ..Default::default() }))
         ]
     );
     let recorded = server.recorded.lock().unwrap().clone();
     assert_eq!(recorded[0].body["stream_options"], json!({"include_usage": true}));
+}
+
+#[test]
+fn the_cached_part_of_the_prompt_is_read_in_both_spellings() {
+    let cached = |usage: Value| match usage_event(&usage) {
+        Some(ProviderEvent::Usage(usage)) => (usage.prompt_tokens, usage.cache_read_tokens),
+        other => panic!("{other:?}"),
+    };
+    for (extra, read) in [
+        (json!({"prompt_tokens_details": {"cached_tokens": 96}}), 96),
+        (json!({"prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 56}), 64),
+        (json!({"prompt_tokens_details": {"cached_tokens": 96}, "prompt_cache_hit_tokens": 64}), 96),
+        (json!({"prompt_tokens_details": null, "prompt_cache_hit_tokens": 64}), 64),
+        (json!({"prompt_tokens_details": {"cached_tokens": null}}), 0),
+        (json!({}), 0),
+    ] {
+        let mut usage = json!({"prompt_tokens": 120, "completion_tokens": 7});
+        usage.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert_eq!(cached(usage), (120, read), "{extra}");
+    }
 }
 
 #[tokio::test]

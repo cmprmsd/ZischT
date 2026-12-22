@@ -22,6 +22,8 @@ mkdir -p ~/.config/zischt-server
 ${EDITOR:-nano} ~/.config/zischt-server/config.toml
 ```
 
+For Melious or Claude Code there is a complete sample with models and their prices: copy `/usr/share/doc/zischt-server/melious-and-claude.toml` instead (`server/examples/` in the repository), remove the provider you do not use, and go on with step 3.
+
 The example file documents every setting. The least you need is one provider, its models, and a default model that is one of them:
 
 ```toml

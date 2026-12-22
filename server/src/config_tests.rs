@@ -320,14 +320,16 @@ fn the_example_names_every_setting() {
         format!("{MINIMAL}\n[helpers]\n{UNKNOWN}\n"),
         format!("default_model = \"a/b\"\n[[providers]]\nname = \"a\"\n{UNKNOWN}\n"),
         format!("{MINIMAL}{UNKNOWN}\n"),
+        format!("{MINIMAL}[providers.models.price]\n{UNKNOWN}\n"),
+        format!("{MINIMAL}[providers.models.price_long]\n{UNKNOWN}\n"),
     ];
-    let tables = ["drive", "agent", "helpers", "providers", "models"];
+    let tables = ["drive", "agent", "helpers", "providers", "models", "price", "price_long"];
     let mut names: Vec<String> = sections.iter().flat_map(|document| settings_of(document)).collect();
     names.retain(|name| !tables.contains(&name.as_str()));
     names.sort();
     names.dedup();
     // Fewer would mean the field lists were not read.
-    assert!(names.len() >= 21, "{names:?}");
+    assert!(names.len() >= 28, "{names:?}");
     for name in &names {
         assert!(text.contains(&format!("{name} = ")), "{name} is not in the example");
     }
@@ -648,4 +650,127 @@ fn session_idle_secs_is_0_to_86400_and_0_switches_sessions_off() {
     let err = Config::from_toml(&claude_with("session_idle_secs = 86401")).map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("session_idle_secs must be at most 86400"), "{err}");
     assert_eq!(Config::from_toml(MINIMAL).unwrap().providers[0].session_idle, Duration::ZERO);
+}
+
+// ---- Prices ----
+
+fn priced(model: &str) -> Result<Config, ConfigError> {
+    Config::from_toml(&format!("{MINIMAL}{model}"))
+}
+
+fn error_of(result: Result<Config, ConfigError>) -> String {
+    result.map(|_| ()).unwrap_err().to_string()
+}
+
+#[test]
+fn a_model_has_no_prices_by_default_and_cache_prices_default_to_input() {
+    assert_eq!(Config::from_toml(MINIMAL).unwrap().providers[0].models[0].prices, None);
+    let config = priced("[providers.models.price]\ninput = 1\noutput = 3.5\n").unwrap();
+    let prices = config.providers[0].models[0].prices.unwrap();
+    assert_eq!(
+        prices,
+        ModelPrices {
+            base: PriceTable {
+                input: 1_000_000,
+                output: 3_500_000,
+                cache_read: 1_000_000,
+                cache_write: 1_000_000,
+                cache_write_1h: 1_000_000,
+            },
+            long: None,
+            usd_rate: 1_000_000,
+        }
+    );
+    // A one-hour write defaults to a write.
+    let config = priced("price = { input = 1.0, output = 2.0, cache_read = 0.0, cache_write = 1.25 }\n").unwrap();
+    let base = config.providers[0].models[0].prices.unwrap().base;
+    assert_eq!((base.cache_read, base.cache_write, base.cache_write_1h), (0, 1_250_000, 1_250_000));
+}
+
+#[test]
+fn long_prompt_prices_and_the_rate_are_read() {
+    let text = MINIMAL.replace("[[providers.models]]", "price_usd_rate = 1.07\n[[providers.models]]")
+        + "[providers.models.price]\ninput = 0.1\noutput = 0.5\n\
+           [providers.models.price_long]\nabove_prompt_tokens = 100000\ninput = 0.5\noutput = 2.5\ncache_read = 0.05\n";
+    let prices = Config::from_toml(&text).unwrap().providers[0].models[0].prices.unwrap();
+    assert_eq!(prices.usd_rate, 1_070_000);
+    let (above, long) = prices.long.unwrap();
+    assert_eq!(above, 100_000);
+    // Its defaults come from its own table.
+    assert_eq!((long.input, long.cache_read, long.cache_write), (500_000, 50_000, 500_000));
+}
+
+#[test]
+fn unusable_prices_are_refused_by_name() {
+    for (extra, part) in [
+        ("price = { input = -1.0, output = 1.0 }\n", "input must be a number"),
+        ("price = { input = 1.0, output = nan }\n", "output must be a number"),
+        ("price = { input = 1.0, output = inf }\n", "output must be a number"),
+        ("price = { input = 1.0, output = 1.0, cache_write_1h = -0.1 }\n", "cache_write_1h must be a number"),
+        ("price = { input = 1.0 }\n", "missing field `output`"),
+        ("price = { input = 1.0, output = 1.0, cached = 1.0 }\n", "unknown field `cached`"),
+        ("price_long = { above_prompt_tokens = 1, input = 1.0, output = 1.0 }\n", "price_long needs a price table"),
+        (
+            "price = { input = 1.0, output = 1.0 }\nprice_long = { input = 1.0, output = 1.0 }\n",
+            "missing field `above_prompt_tokens`",
+        ),
+        (
+            "price = { input = 1.0, output = 1.0 }\nprice_long = { above_prompt_tokens = 1, input = -1.0, output = 1.0 }\n",
+            "price_long: input must be a number",
+        ),
+    ] {
+        let error = error_of(priced(extra));
+        assert!(error.contains(part), "{extra}: {error}");
+    }
+    for rate in ["0", "0.0", "-1.0", "nan", "inf", "0.0000001"] {
+        let text = MINIMAL.replace("[[providers.models]]", &format!("price_usd_rate = {rate}\n[[providers.models]]"));
+        assert!(error_of(Config::from_toml(&text)).contains("price_usd_rate must be"), "{rate}");
+    }
+}
+
+/// `(input, output, cache_read, cache_write, cache_write_1h)` as written.
+type Row = (f64, f64, f64, f64, f64);
+
+#[test]
+fn the_sample_configuration_loads_with_the_researched_prices() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/melious-and-claude.toml");
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.token, None);
+    // No key is in the file, only the name of the variable.
+    assert_eq!(config.providers[0].api_key, None);
+    assert_eq!(config.providers[0].api_key_env.as_deref(), Some("MELIOUS_API_KEY"));
+    assert_eq!(config.providers[1].kind, ProviderKind::ClaudeCode);
+
+    let table = |row: Row| PriceTable {
+        input: millionths(row.0),
+        output: millionths(row.1),
+        cache_read: millionths(row.2),
+        cache_write: millionths(row.3),
+        cache_write_1h: millionths(row.4),
+    };
+    let haiku_long = Some((100_000, (0.50, 2.50, 0.05, 0.625, 1.0)));
+    let expected: [(&str, u64, Row, Option<(u32, Row)>); 8] = [
+        // Melious lists no price for cache writes: they cost what input does.
+        ("melious/deepseek-v4.1-flash-1214", 1_070_000, (0.30, 1.20, 0.03, 0.30, 0.30), None),
+        ("melious/glm-5.3", 1_070_000, (1.00, 3.00, 0.20, 1.00, 1.00), None),
+        ("melious/glm-5.3-flash", 1_070_000, (0.15, 0.40, 0.05, 0.15, 0.15), None),
+        ("melious/deepseek-v4.1-flash", 1_070_000, (0.20, 1.00, 0.01, 0.20, 0.20), None),
+        ("claude/claude-opus-5-6", 1_000_000, (4.0, 20.0, 0.20, 5.0, 8.0), None),
+        ("claude/claude-sonnet-5-6", 1_000_000, (2.0, 10.0, 0.10, 2.50, 4.0), None),
+        ("claude/claude-haiku-5-5", 1_000_000, (0.10, 0.50, 0.01, 0.125, 0.20), haiku_long),
+        ("claude/claude-fable-5-2", 1_000_000, (8.0, 40.0, 0.20, 10.0, 16.0), None),
+    ];
+    assert_eq!(config.model_ids(), expected.map(|(id, ..)| id.to_owned()));
+    for (id, usd_rate, base, long) in expected {
+        let (_, model) = config.resolve_model(id);
+        assert_eq!(
+            model.prices,
+            Some(ModelPrices {
+                base: table(base),
+                long: long.map(|(above, row)| (above, table(row))),
+                usd_rate,
+            }),
+            "{id}"
+        );
+    }
 }

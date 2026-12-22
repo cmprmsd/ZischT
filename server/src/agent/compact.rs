@@ -88,15 +88,7 @@ pub async fn summarize(
     while let Some(event) = stream.next().await {
         match event? {
             ProviderEvent::TextDelta(delta) => text.push_str(&delta),
-            ProviderEvent::Usage {
-                prompt_tokens,
-                completion_tokens,
-            } => {
-                reported = Some(CallUsage {
-                    prompt_tokens,
-                    completion_tokens,
-                })
-            }
+            ProviderEvent::Usage(usage) => reported = Some(usage),
             // Offered no tool, so a call is noise.
             ProviderEvent::ToolCall(_) => {}
         }

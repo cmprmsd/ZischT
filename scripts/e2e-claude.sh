@@ -54,7 +54,9 @@
 # on (the default; E2E_CLAUDE_SESSION_IDLE_SECS=0 for none), each scenario
 # also prints a SESSIONS line from the server log: processes started, calls
 # that reused a session, misses by kind, the sums of cache_read_tokens and
-# prompt_tokens, and whether a second user prompt reused the process.
+# prompt_tokens, and whether a second user prompt reused the process. A COSTS
+# line gives the server's summed estimate (cost_microusd) and the client's own
+# total (client_cost_microusd), for comparison.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mode="${1:-mock}"
@@ -93,6 +95,8 @@ session_idle_secs = 0
 id = "sonnet"
 display_name = "Claude Sonnet (stand-in)"
 context_window = 150000
+# Claude Haiku 5.5's: core.json's first round has the counts of a recorded run.
+price = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.125, cache_write_1h = 0.20 }
 CFG
 
 # The same with live sessions (the default).
@@ -138,6 +142,13 @@ if not any("outcome=tool_calls" in l and "tool_calls=1" in l for l in calls):
     problems.append("no claude_call line with outcome=tool_calls")
 if not any("outcome=answer" in l for l in calls):
     problems.append("no claude_call line with outcome=answer")
+# 4 x 0.10 + 7541 x 0.01 + 864 x 0.20 + 360 x 0.50 = 428.61, and
+# 4 x 0.10 + 8409 x 0.01 + 100 x 0.50 = 134.49 micro-dollars.
+costs = [w for l in log.splitlines() if "agent_usage " in l for w in l.split() if w.startswith("cost_microusd=")]
+if costs != ["cost_microusd=429", "cost_microusd=134"]:
+    problems.append("estimated costs in the log: %r" % costs)
+if not any("outcome=answer" in l and "client_cost_microusd=134" in l for l in calls):
+    problems.append("the client's own cost is not in the log")
 for p in problems:
     print("e2e-claude: " + p, file=sys.stderr)
 print("record: %d runs, %d claude_call lines" % (len(runs), len(calls)))

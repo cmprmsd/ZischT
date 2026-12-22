@@ -11,7 +11,9 @@ base_url = "http://127.0.0.1:8899/v1"
 [[providers.models]]
 id = "alpha"
 display_name = "Mock Alpha"
+price = { input = 2.0, output = 10.0, cache_read = 0.10 }
 
 [[providers.models]]
+# No prices: the terminal shows its tokens and no cost.
 id = "beta"
 display_name = "Mock Beta"

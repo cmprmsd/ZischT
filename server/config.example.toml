@@ -1,4 +1,5 @@
-# Example configuration for zischt-server. Every setting the server knows
+# Example configuration for zischt-server (a ready one for Melious and Claude
+# Code, with prices, is melious-and-claude.toml next to it). Every setting the server knows
 # appears here, set or commented out, with its default. Lines of the form
 # "# name = value" are settings you can uncomment; docs/server.md explains them.
 
@@ -74,6 +75,10 @@ api_key_env = "MELIOUS_API_KEY"               # Environment variable holding the
 # (default 120, minimum 5, maximum 3600). Raise it for a local model that
 # loads slowly.
 # idle_timeout_secs = 120
+#
+# One unit of this provider's prices (below) in US dollars, in which the
+# terminal shows its estimates (default 1.0: the prices are in dollars).
+# price_usd_rate = 1.07                       # prices in euros
 
 # Replace these placeholder model ids with ids your Melious account offers
 # (see docs/server.md: they come from the provider's /v1/models endpoint).
@@ -102,6 +107,23 @@ display_name = "Model One"
 context_window = 128000
 vision = false
 # max_tokens_field = "max_tokens"
+#
+# What the model's tokens cost, per million, for the estimates the terminal
+# shows (docs/server.md, "Cost estimates"). Optional: without it the terminal
+# shows tokens and no cost. input and output are required.
+# [providers.models.price]
+# input = 1.00
+# output = 3.00
+# cache_read = 0.20                           # default: input
+# cache_write = 1.00                          # default: input
+# cache_write_1h = 1.00                       # one-hour cache (Anthropic); default: cache_write
+#
+# Other prices for a request whose whole prompt is longer than this; the
+# fields and their defaults are those of price.
+# [providers.models.price_long]
+# above_prompt_tokens = 100000
+# input = 2.00
+# output = 6.00
 
 [[providers.models]]
 id = "model-two"
@@ -166,7 +188,8 @@ vision = true
 #   Models: id is what `claude --model` takes (an alias such as sonnet, opus,
 #   haiku, or a full model name). Claude Code's own system prompt takes part
 #   of the window, so set context_window below the model's real one.
-#   base_url, api_key, api_key_env and max_tokens_field are errors here.
+#   price and price_long as above. base_url, api_key, api_key_env and
+#   max_tokens_field are errors here.
 # [[providers.models]]
 # id = "sonnet"
 # display_name = "Claude Sonnet (Claude Code)"

@@ -14,7 +14,7 @@ use zischt_server::config::Config;
 use zischt_server::drive::{DriveStore, NewObject, ObjectKind};
 use zischt_server::http::{router, AppState};
 use zischt_server::provider::{
-    ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
+    CallUsage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Providers, Role,
     ToolCallRequest,
 };
 use warp_multi_agent_api::client_action::Action;
@@ -290,8 +290,8 @@ async fn first_request_creates_the_task_and_streams_text() {
         .filter(|e| matches!(e.r#type, Some(EventType::ClientActions(_))))
         .count();
     assert_eq!(
-        batches, 7,
-        "create_task, input echo, first text, append, tool call, title, token total"
+        batches, 8,
+        "create_task, input echo, first text, append, tool call, title, usage, totals"
     );
     assert!(is_done(events.last().unwrap()));
     assert_eq!(
@@ -941,9 +941,9 @@ async fn first_request_sets_a_title() {
         })
         .expect("create_task");
     assert_eq!(titles(&events), vec![(task_id, "Fix the build".to_owned())]);
-    // After all output, right before the token total and finished.
+    // After all output, right before the usage, the totals and finished.
     let title = position(&events, |a| matches!(a, Action::UpdateTaskDescription(_))).unwrap();
-    assert_eq!(title, events.len() - 3);
+    assert_eq!(title, events.len() - 4);
     assert!(position(&events, |a| matches!(a, Action::UpdateTaskServerData(_))) == Some(events.len() - 2));
     assert!(is_done(events.last().unwrap()));
 
@@ -4148,10 +4148,7 @@ fn answer(events: Vec<ProviderEvent>) -> Result<Vec<Result<ProviderEvent, Provid
 }
 
 fn usage_event(prompt_tokens: u32, completion_tokens: u32) -> ProviderEvent {
-    ProviderEvent::Usage {
-        prompt_tokens,
-        completion_tokens,
-    }
+    ProviderEvent::Usage(CallUsage { prompt_tokens, completion_tokens, ..Default::default() })
 }
 
 /// The usage metadata of the response's `finished`.
@@ -4260,7 +4257,7 @@ async fn usage_from_the_provider_reaches_the_finished_event() {
     };
     assert_eq!(
         server_data_set(&events, &task_id).as_deref(),
-        Some("zischt-server:tokens=1024")
+        Some(r#"zischt-server:usage2={"t":1024,"m":[["local/m",[1000,24,0,0,0],null]]}"#)
     );
 
     // The next request carries the total back; the new turn adds to it.
@@ -4269,11 +4266,170 @@ async fn usage_from_the_provider_reaches_the_finished_event() {
     let events = post_agent(&app, request_with(vec![user_query("again")], vec![task], "C")).await;
     #[allow(deprecated)]
     let total = usage_of(&events).byok_token_usage["local/m"].total_tokens;
-    assert_eq!(total, 2048);
+    assert_eq!(total, 1024);
     assert_eq!(
         server_data_set(&events, "T").as_deref(),
-        Some("zischt-server:tokens=2048")
+        Some(r#"zischt-server:usage2={"t":2048,"m":[["local/m",[1000,24,0,0,0],null]]}"#)
     );
+    // The tokens an older server counted are a row without a cost.
+    let usage = usage_of(&events);
+    #[allow(deprecated)]
+    let earlier = usage.byok_token_usage["earlier usage"].total_tokens;
+    assert_eq!(earlier, 1024);
+    let charges = &usage.total_charges.as_ref().unwrap().usage_by_category["primary_agent"];
+    assert_eq!(charges.byok_inference_usage["earlier usage"].cost, None);
+}
+
+// ---- Cost estimates ----
+
+use warp_multi_agent_api::{inference_usage, InferenceUsage, RequestCharges, TokenCost, TokenCount};
+
+/// Model "small" at 2 dollars in, 10 out and 0.10 for cache reads, and a
+/// model "unpriced".
+const PRICED: &str = "[providers.models.price]\ninput = 2.0\noutput = 10.0\ncache_read = 0.1\n\
+                      [[providers.models]]\nid = \"unpriced\"\n";
+
+/// 2 000 new, 8 000 cached and 500 output tokens: 4 000 + 800 + 5 000 micro-
+/// dollars at the prices of [`PRICED`].
+fn cached_call() -> ProviderEvent {
+    ProviderEvent::Usage(CallUsage {
+        prompt_tokens: 10_000,
+        completion_tokens: 500,
+        cache_read_tokens: 8_000,
+        ..Default::default()
+    })
+}
+
+fn request_charges(events: &[ResponseEvent]) -> &RequestCharges {
+    match &events.last().unwrap().r#type {
+        Some(EventType::Finished(finished)) => finished.request_charges.as_ref().expect("request charges"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The row of `model` and its estimated cost in cents (input, output, reads).
+fn charged<'a>(charges: &'a RequestCharges, model: &str) -> (&'a TokenCount, Option<(f32, f32, f32)>) {
+    let usage = &charges.usage_by_category["primary_agent"];
+    assert!(usage.direct_api_inference_usage.is_empty() && usage.custom_endpoint_inference_usage.is_empty());
+    let InferenceUsage { token_count, cost, .. } = &usage.byok_inference_usage[model];
+    let cost = cost.as_ref().map(|cost| match cost {
+        inference_usage::Cost::EstimatedTokenCost(TokenCost {
+            input_cost_in_cents,
+            output_cost_in_cents,
+            input_cache_read_cost_in_cents,
+            ..
+        }) => (*input_cost_in_cents, *output_cost_in_cents, *input_cache_read_cost_in_cents),
+        other => panic!("not an estimate: {other:?}"),
+    });
+    (token_count.as_ref().unwrap(), cost)
+}
+
+#[tokio::test]
+async fn a_priced_turn_carries_its_estimate_and_adds_to_the_conversations() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, seen) = small_app(
+        vec![answer(vec![ProviderEvent::TextDelta("ANSWER-SECRET".to_owned()), cached_call()])],
+        PRICED,
+    );
+    let first = post_agent(&app, request_with(vec![user_query("PROMPT-SECRET")], vec![], "")).await;
+    for charges in [request_charges(&first), usage_of(&first).total_charges.as_ref().unwrap()] {
+        let (tokens, cost) = charged(charges, "local/small");
+        // Cached tokens are not input a second time.
+        assert_eq!((tokens.input, tokens.input_cache_read, tokens.output), (2_000, 8_000, 500));
+        assert_eq!(cost, Some((0.4, 0.5, 0.08)));
+    }
+    let messages: Vec<&Message> = added_messages(&first)
+        .into_iter()
+        .filter(|message| matches!(message.message, Some(message::Message::RequestMetadata(_))))
+        .collect();
+    let [Message { message: Some(message::Message::RequestMetadata(metadata)), .. }] = messages[..] else {
+        panic!("one RequestMetadata expected: {messages:?}")
+    };
+    assert_eq!(metadata.charges.as_ref(), Some(request_charges(&first)));
+    assert!(metadata.context_window.as_ref().unwrap().usage > 0.0);
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.lines().any(|line| line.contains("agent_usage")
+            && line.contains("turn_tokens=10500 total_tokens=10500")
+            && line.contains("cache_read_tokens=8000 cache_write_tokens=0 cost_microusd=9800")),
+        "{text}"
+    );
+    assert!(!text.contains("-SECRET"), "{text}");
+
+    // The terminal sends everything back, on another model without prices.
+    let mut task = task_after(Vec::new(), &first);
+    task.server_data = actions(&first)
+        .into_iter()
+        .find_map(|action| match action {
+            Action::UpdateTaskServerData(update) => Some(update.server_data.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(task.messages.iter().any(|m| matches!(m.message, Some(message::Message::RequestMetadata(_)))));
+    let request = with_model(request_with(vec![user_query("again")], vec![task], "C"), "local/unpriced", &[]);
+    let second = post_agent(&app, request).await;
+    assert_eq!(charged(request_charges(&second), "local/unpriced").1, None);
+    let total = usage_of(&second).total_charges.as_ref().unwrap();
+    assert_eq!(charged(total, "local/small").1, Some((0.4, 0.5, 0.08)));
+    let (tokens, cost) = charged(total, "local/unpriced");
+    assert_eq!((tokens.input, tokens.output, cost), (2_000, 500, None));
+
+    // And back on the priced one: its rows add up.
+    let mut task = task_after(Vec::new(), &first);
+    task.server_data = server_data_set(&second, &task.id).unwrap();
+    let third = post_agent(&app, request_with(vec![user_query("again")], vec![task], "C")).await;
+    let total = usage_of(&third).total_charges.as_ref().unwrap();
+    let (tokens, cost) = charged(total, "local/small");
+    assert_eq!((tokens.input, tokens.input_cache_read, tokens.output), (4_000, 16_000, 1_000));
+    assert_eq!(cost, Some((0.8, 1.0, 0.16)));
+    assert_eq!(charged(request_charges(&third), "local/small").1, Some((0.4, 0.5, 0.08)));
+
+    // The metadata message never reaches the provider.
+    let seen = seen.lock().unwrap();
+    let roles: Vec<Role> = seen[1].messages.iter().map(|m| m.role).collect();
+    assert_eq!(roles, [Role::System, Role::User, Role::Assistant, Role::User]);
+    assert_eq!(seen[1].messages[2].content, "ANSWER-SECRET");
+}
+
+#[tokio::test]
+async fn an_unpriced_turn_logs_no_cost() {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buffer.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (app, _) = recording(vec![ProviderEvent::TextDelta("ok".to_owned()), cached_call()]);
+    post_agent(&app, request_with(vec![user_query("hi")], vec![], "")).await;
+    let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("cache_read_tokens=8000"), "{text}");
+    assert!(!text.contains("cost_microusd"), "{text}");
+}
+
+#[tokio::test]
+async fn a_model_that_got_prices_later_shows_both_parts() {
+    let (app, _) = small_app(vec![answer(vec![ProviderEvent::TextDelta("ok".to_owned()), cached_call()])], PRICED);
+    let mut task = task_of(vec![history_user("T", "u1", "hi")]);
+    task.server_data = r#"zischt-server:usage2={"t":300,"m":[["local/small",[200,100,0,0,0],null]]}"#.to_owned();
+    let events = post_agent(&app, request_with(vec![user_query("again")], vec![task], "C")).await;
+    let total = usage_of(&events).total_charges.as_ref().unwrap();
+    let rows: Vec<&InferenceUsage> = total
+        .usage_by_category
+        .values()
+        .map(|usage| &usage.byok_inference_usage["local/small"])
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|row| row.cost.is_none()).count(), 1);
+    #[allow(deprecated)]
+    let tokens = usage_of(&events).byok_token_usage["local/small"].total_tokens;
+    assert_eq!(tokens, 10_800);
 }
 
 #[tokio::test]

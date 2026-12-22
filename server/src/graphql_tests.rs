@@ -123,3 +123,38 @@ fn ai_credit_availability_is_available_without_a_warp_credit_source() {
           "aiCreditAvailability":{"available":true,"denialReason":"NONE","creditSource":null}}}}})
     );
 }
+
+#[test]
+fn the_model_picker_gets_prices_and_a_cost_relative_to_the_dearest_model() {
+    let config = Config::from_toml(
+        r#"
+default_model = "a/dear"
+[[providers]]
+name = "a"
+kind = "scripted"
+[[providers.models]]
+id = "dear"
+price = { input = 2.0, output = 10.0 }
+[[providers.models]]
+id = "unknown"
+[[providers]]
+name = "b"
+kind = "scripted"
+price_usd_rate = 1.07
+[[providers.models]]
+id = "cheap"
+price = { input = 1.0, output = 3.0 }
+"#,
+    )
+    .unwrap();
+    let answer = graphql_answer(&config, "GetFeatureModelChoices").unwrap();
+    let choices = &answer["data"]["user"]["user"]["workspaces"][0]["featureModelChoice"]["agentMode"]["choices"];
+    assert_eq!(choices[0]["description"], json!("$2.00 in / $10.00 out per 1M tokens"));
+    // Quality and speed are not rated.
+    assert_eq!(choices[0]["spec"], json!({"cost": 1.0, "quality": 0.0, "speed": 0.0}));
+    assert_eq!((&choices[1]["description"], &choices[1]["spec"]), (&Value::Null, &Value::Null));
+    assert_eq!(choices[2]["description"], json!("~$1.07 in / ~$3.21 out per 1M tokens"));
+    // (0.75 * 1.07 + 0.25 * 3.21) / (0.75 * 2 + 0.25 * 10)
+    let cost = choices[2]["spec"]["cost"].as_f64().unwrap();
+    assert!((cost - 1.605 / 4.0).abs() < 1e-9, "{cost}");
+}

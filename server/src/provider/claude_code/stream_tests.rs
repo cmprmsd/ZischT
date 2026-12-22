@@ -84,10 +84,7 @@ fn partial_text_streams_once_thinking_is_dropped_and_the_result_ends_the_call() 
     assert_eq!(steps, vec![text("Hel"), text("lo"), Step::Finished]);
     assert_eq!(
         p.usage(),
-        Some(ProviderEvent::Usage {
-            prompt_tokens: 115,
-            completion_tokens: 7
-        })
+        Some(ProviderEvent::Usage(CallUsage { prompt_tokens: 115, completion_tokens: 7, cache_read_tokens: 100, cache_write_tokens: 5, ..Default::default() }))
     );
 }
 
@@ -164,10 +161,7 @@ fn two_tool_calls_of_one_message_end_the_call_in_order_with_the_prefix_off() {
     );
     assert_eq!(
         p.usage(),
-        Some(ProviderEvent::Usage {
-            prompt_tokens: 50,
-            completion_tokens: 30
-        })
+        Some(ProviderEvent::Usage(CallUsage { prompt_tokens: 50, completion_tokens: 30, ..Default::default() }))
     );
 }
 
@@ -472,7 +466,7 @@ fn the_observed_three_call_message_ends_at_its_message_delta_with_every_call() {
             ("toolu_x3", "read_files", "{\"files\":[{\"name\":\"a\"}]}"),
         ]
     );
-    assert_eq!(p.usage(), Some(ProviderEvent::Usage { prompt_tokens: 4002, completion_tokens: 120 }));
+    assert_eq!(p.usage(), Some(ProviderEvent::Usage(CallUsage { prompt_tokens: 4002, completion_tokens: 120, cache_write_tokens: 4000, ..Default::default() })));
 }
 
 #[test]
@@ -504,7 +498,7 @@ fn the_observed_final_answer_with_thinking_streams_only_its_text() {
     ];
     let mut p = parser(&[]);
     assert_eq!(feed(&mut p, &lines), vec![text("It is "), text("Monday."), Step::Finished]);
-    assert_eq!(p.usage(), Some(ProviderEvent::Usage { prompt_tokens: 4102, completion_tokens: 80 }));
+    assert_eq!(p.usage(), Some(ProviderEvent::Usage(CallUsage { prompt_tokens: 4102, completion_tokens: 80, cache_read_tokens: 4000, cache_write_tokens: 100, ..Default::default() })));
 }
 
 /// A recording of claude-code 2.1.353 (ids, signatures and texts replaced
@@ -576,7 +570,15 @@ fn the_recording_plays_through(text: &str, calls: usize) {
     assert!(start["input_tokens"].is_u64());
     assert_eq!(
         p.usage(),
-        Some(ProviderEvent::Usage { prompt_tokens: prompt as u32, completion_tokens: delta["output_tokens"].as_u64().unwrap() as u32 })
+        Some(ProviderEvent::Usage(CallUsage {
+            prompt_tokens: prompt as u32,
+            completion_tokens: delta["output_tokens"].as_u64().unwrap() as u32,
+            cache_read_tokens: delta["cache_read_input_tokens"].as_u64().unwrap() as u32,
+            // The client writes to the one-hour cache only (its message_start
+            // says so).
+            cache_write_tokens: 0,
+            cache_write_1h_tokens: start["cache_creation"]["ephemeral_1h_input_tokens"].as_u64().unwrap() as u32,
+        }))
     );
     // Second process (the answer): from the next message on, the text
     // streams once, thinking stays out, the result ends the call.
@@ -603,4 +605,29 @@ fn the_recorded_one_call_run_plays_through_the_parser() {
 #[test]
 fn the_recorded_three_call_run_plays_through_the_parser() {
     the_recording_plays_through(include_str!("../../../tests/fixtures/claude_code/three-calls-then-answer.jsonl"), 3);
+}
+
+#[test]
+fn cache_writes_are_split_by_lifetime_and_the_clients_cost_is_kept() {
+    let usage = json!({"input_tokens": 4, "cache_read_input_tokens": 7541, "cache_creation_input_tokens": 900,
+        "cache_creation": {"ephemeral_5m_input_tokens": 36, "ephemeral_1h_input_tokens": 864}, "output_tokens": 360});
+    let lines = [
+        event(json!({"type": "message_start", "message": {"id": "msg_c", "content": [], "usage": usage}})),
+        event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage})),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "", "total_cost_usd": 0.00042861}),
+    ];
+    let mut p = parser(&[]);
+    assert_eq!(p.client_cost_microusd(), None);
+    feed(&mut p, &lines);
+    assert_eq!(
+        p.usage(),
+        Some(ProviderEvent::Usage(CallUsage {
+            prompt_tokens: 8445,
+            completion_tokens: 360,
+            cache_read_tokens: 7541,
+            cache_write_tokens: 36,
+            cache_write_1h_tokens: 864,
+        }))
+    );
+    assert_eq!(p.client_cost_microusd(), Some(429));
 }

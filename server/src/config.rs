@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::cost::{ModelPrices, PriceTable};
+
 const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 /// The smallest `context_window` accepted, in tokens: less cannot hold the
@@ -71,6 +73,9 @@ pub enum ProviderKind {
     ClaudeCode,
 }
 
+/// The largest price (per million tokens) and `price_usd_rate` accepted.
+const MAX_PRICE: f64 = 1_000_000.0;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelConfig {
     pub id: String,
@@ -80,6 +85,9 @@ pub struct ModelConfig {
     pub vision: bool,
     /// The request field for a limit on the answer's length.
     pub max_tokens_field: MaxTokensField,
+    /// What its tokens cost, for the estimates the terminal shows; `None`:
+    /// not known, which is never shown as free.
+    pub prices: Option<ModelPrices>,
 }
 
 /// Where a request puts the longest answer it wants, in tokens: most
@@ -309,6 +317,7 @@ struct RawProvider {
     max_processes: Option<usize>,
     config_dir: Option<PathBuf>,
     session_idle_secs: Option<u64>,
+    price_usd_rate: Option<f64>,
     #[serde(default)]
     models: Vec<RawModel>,
 }
@@ -322,6 +331,100 @@ struct RawModel {
     #[serde(default)]
     vision: bool,
     max_tokens_field: Option<MaxTokensField>,
+    price: Option<RawPrice>,
+    price_long: Option<RawLongPrice>,
+}
+
+/// `[providers.models.price]`: per million tokens, in the provider's
+/// currency (`price_usd_rate`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPrice {
+    input: f64,
+    output: f64,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+    cache_write_1h: Option<f64>,
+}
+
+/// `[providers.models.price_long]`: the prices of a request whose prompt is
+/// longer than `above_prompt_tokens`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLongPrice {
+    above_prompt_tokens: u32,
+    input: f64,
+    output: f64,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+    cache_write_1h: Option<f64>,
+}
+
+impl RawPrice {
+    /// Checks the numbers and fills the defaults: a cache read and a cache
+    /// write cost what input costs, a one-hour write what a write costs.
+    /// `place` names the table in errors.
+    fn table(self, place: &str) -> Result<PriceTable, ConfigError> {
+        let checked = |key: &str, price: f64| {
+            if (0.0..=MAX_PRICE).contains(&price) {
+                Ok(millionths(price))
+            } else {
+                Err(ConfigError::Invalid(format!(
+                    "{place}: {key} must be a number from 0 to {MAX_PRICE} (per million tokens)"
+                )))
+            }
+        };
+        let input = checked("input", self.input)?;
+        let or = |key: &str, price: Option<f64>, default: u64| {
+            price.map_or(Ok(default), |price| checked(key, price))
+        };
+        let cache_write = or("cache_write", self.cache_write, input)?;
+        Ok(PriceTable {
+            input,
+            output: checked("output", self.output)?,
+            cache_read: or("cache_read", self.cache_read, input)?,
+            cache_write,
+            cache_write_1h: or("cache_write_1h", self.cache_write_1h, cache_write)?,
+        })
+    }
+}
+
+/// `value` (0 to [`MAX_PRICE`]) in millionths.
+fn millionths(value: f64) -> u64 {
+    (value * 1e6).round() as u64
+}
+
+/// The prices of one model from its `price` and `price_long` tables.
+fn model_prices(
+    price: Option<RawPrice>,
+    price_long: Option<RawLongPrice>,
+    usd_rate: u64,
+    place: &str,
+) -> Result<Option<ModelPrices>, ConfigError> {
+    let Some(price) = price else {
+        return match price_long {
+            Some(_) => Err(ConfigError::Invalid(format!("{place}: price_long needs a price table too"))),
+            None => Ok(None),
+        };
+    };
+    let long = match price_long {
+        Some(long) => {
+            let table = RawPrice {
+                input: long.input,
+                output: long.output,
+                cache_read: long.cache_read,
+                cache_write: long.cache_write,
+                cache_write_1h: long.cache_write_1h,
+            };
+            Some((long.above_prompt_tokens, table.table(&format!("{place}, price_long"))?))
+        }
+        None => None,
+    };
+    Ok(Some(ModelPrices {
+        base: price.table(&format!("{place}, price"))?,
+        long,
+        usd_rate,
+    }))
 }
 
 impl Config {
@@ -579,6 +682,16 @@ impl ProviderConfig {
                 "provider {name:?} has no models"
             )));
         }
+        let usd_rate = match raw.price_usd_rate {
+            None => millionths(1.0),
+            Some(rate) if (0.0..=MAX_PRICE).contains(&rate) && millionths(rate) > 0 => millionths(rate),
+            Some(_) => {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: price_usd_rate must be a number above 0 and at most \
+                     {MAX_PRICE}: what one unit of the provider's prices is in US dollars"
+                )));
+            }
+        };
         let mut models: Vec<ModelConfig> = Vec::new();
         for model in raw.models {
             if model.id.trim().is_empty() {
@@ -612,7 +725,9 @@ impl ProviderConfig {
                     model.id
                 )));
             }
+            let place = format!("provider {name:?}, model {:?}", model.id);
             models.push(ModelConfig {
+                prices: model_prices(model.price, model.price_long, usd_rate, &place)?,
                 id: model.id,
                 display_name: model.display_name,
                 context_window,

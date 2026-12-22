@@ -49,6 +49,7 @@ STEPS, each an object with one of these keys:
   {"result": "..."}                    a successful result line
   {"error_result": "..."}              a result line with is_error
   {"not_logged_in": true}              the observed not-logged-in lines, then exit 1
+  {"total_cost_usd": N}                what later result lines report (default 0)
   {"usage": {...}}                     usage counts for the next message_start/delta/result
   {"line": {...}} / {"raw": "..."}     a JSON line / a raw line as given
   {"garbage": N}                       N lines that are not JSON
@@ -283,6 +284,7 @@ class Output:
         self.message = None
         self.index = 0
         self.count = 0
+        self.cost = 0
         self.usage = {"input_tokens": 3, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 1}
 
     def event(self, event):
@@ -520,7 +522,7 @@ def main():
             emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5,
                   "num_turns": 1, "result": step["result"], "session_id": "fake",
                   "terminal_reason": "completed",
-                  "total_cost_usd": 0, "usage": out.usage})
+                  "total_cost_usd": out.cost, "usage": out.usage})
         elif "error_result" in step:
             emit({"type": "result", "subtype": "success", "is_error": True, "duration_ms": 5,
                   "result": step["error_result"], "terminal_reason": "api_error", "session_id": "fake",
@@ -539,6 +541,8 @@ def main():
             sys.exit(1)
         elif "usage" in step:
             out.usage = dict(out.usage, **step["usage"])
+        elif "total_cost_usd" in step:
+            out.cost = step["total_cost_usd"]
         elif "line" in step:
             emit(step["line"])
         elif "raw" in step:

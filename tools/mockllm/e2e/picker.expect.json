@@ -3,6 +3,7 @@
     "agent_request .*model=mock/beta .*inputs=user_query( |$)",
     "agent_finished .*reason=done .*tool_calls=-( |$)"
   ],
+  "server_log_counts": {"agent_usage": 1, "cost_microusd": 0},
   "requests": 1,
   "request": [
     {"n": 1, "model": "beta", "last_role": "user", "contains": ["which model is this"]}

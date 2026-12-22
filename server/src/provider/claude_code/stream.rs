@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::provider::{ProviderError, ProviderEvent, ToolCallRequest};
+use crate::provider::{CallUsage, ProviderError, ProviderEvent, ToolCallRequest};
 
 /// How the model's tool names start: the bridge is the MCP server `zischt`.
 pub const TOOL_PREFIX: &str = "mcp__zischt__";
@@ -63,6 +63,9 @@ struct Usage {
     input: Option<u64>,
     cache_read: Option<u64>,
     cache_creation: Option<u64>,
+    /// The part of `cache_creation` that went to the one-hour cache, where
+    /// the client splits it.
+    cache_creation_1h: Option<u64>,
     output: Option<u64>,
 }
 
@@ -79,6 +82,13 @@ impl Usage {
         if let Some(n) = count("cache_creation_input_tokens") {
             self.cache_creation = Some(n);
         }
+        if let Some(n) = value
+            .get("cache_creation")
+            .and_then(|split| split.get("ephemeral_1h_input_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.cache_creation_1h = Some(n);
+        }
         if let Some(n) = count("output_tokens") {
             self.output = Some(n);
         }
@@ -92,10 +102,15 @@ impl Usage {
             return None;
         }
         let clamp = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
-        Some(ProviderEvent::Usage {
+        let written = self.cache_creation.unwrap_or(0);
+        let written_1h = self.cache_creation_1h.unwrap_or(0).min(written);
+        Some(ProviderEvent::Usage(CallUsage {
             prompt_tokens: clamp(prompt),
             completion_tokens: clamp(completion),
-        })
+            cache_read_tokens: clamp(self.cache_read.unwrap_or(0)),
+            cache_write_tokens: clamp(written - written_1h),
+            cache_write_1h_tokens: clamp(written_1h),
+        }))
     }
 }
 
@@ -132,6 +147,8 @@ pub struct Parser {
     /// Whether any text was emitted.
     emitted_text: bool,
     usage: Usage,
+    /// `total_cost_usd` of the `result` line, in micro-dollars.
+    client_cost: Option<u64>,
     bad_lines: usize,
     /// A call that continues a live session: a later `system/init` line
     /// fails it only for a definite bridge failure.
@@ -151,6 +168,7 @@ impl Parser {
             current_message: String::new(),
             emitted_text: false,
             usage: Usage::default(),
+            client_cost: None,
             bad_lines: 0,
             continuing: false,
         }
@@ -403,6 +421,11 @@ impl Parser {
                 self.usage.update(usage);
             }
         }
+        self.client_cost = value
+            .get("total_cost_usd")
+            .and_then(Value::as_f64)
+            .filter(|usd| *usd >= 0.0)
+            .map(|usd| (usd * 1e6).round() as u64);
         let text = value.get("result").and_then(Value::as_str).unwrap_or("");
         if value.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
             let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
@@ -539,6 +562,12 @@ impl Parser {
     /// cache, tokens written to it.
     pub fn cache_tokens(&self) -> (Option<u64>, Option<u64>) {
         (self.usage.cache_read, self.usage.cache_creation)
+    }
+
+    /// What the client says its process has cost so far at list prices, in
+    /// micro-dollars, when the call ended with a `result` line.
+    pub fn client_cost_microusd(&self) -> Option<u64> {
+        self.client_cost
     }
 
     /// The id of the model message read last ("" before the first).

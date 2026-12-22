@@ -133,10 +133,28 @@ pub enum ProviderEvent {
     ToolCall(ToolCallRequest),
     /// The tokens the provider counted for this call, when it reports them
     /// (OpenAI: `stream_options.include_usage`). The last one counts.
-    Usage {
-        prompt_tokens: u32,
-        completion_tokens: u32,
-    },
+    Usage(CallUsage),
+}
+
+/// The tokens of one provider call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallUsage {
+    /// The whole prompt, cached tokens included.
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    /// Prompt tokens read from the provider's cache.
+    pub cache_read_tokens: u32,
+    /// Prompt tokens written to the cache, except those counted in
+    /// `cache_write_1h_tokens`.
+    pub cache_write_tokens: u32,
+    /// Prompt tokens written to the one-hour cache (Anthropic).
+    pub cache_write_1h_tokens: u32,
+}
+
+impl CallUsage {
+    pub fn total(&self) -> u64 {
+        u64::from(self.prompt_tokens) + u64::from(self.completion_tokens)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

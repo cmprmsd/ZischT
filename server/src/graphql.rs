@@ -4,6 +4,7 @@
 use serde_json::{json, Value};
 
 use crate::config::Config;
+use crate::cost::ModelPrices;
 
 const MODEL_CATEGORIES: [&str; 5] = ["agentMode", "planning", "coding", "cliAgent", "computerUseAgent"];
 
@@ -50,7 +51,22 @@ fn request_limit_info() -> Value {
         "bonusGrants": []}))
 }
 
+/// The bars of the picker's "Model Specs" panel: the cost relative to the
+/// dearest configured model. The terminal shows no bars for the zeros, which
+/// stand for "not rated".
+fn cost_spec(prices: &ModelPrices, dearest: f64) -> Value {
+    let cost = if dearest > 0.0 { prices.blended() / dearest } else { 0.0 };
+    json!({"cost": cost, "quality": 0.0, "speed": 0.0})
+}
+
 fn model_choices(config: &Config) -> Value {
+    let dearest = config
+        .providers
+        .iter()
+        .flat_map(|provider| &provider.models)
+        .filter_map(|model| model.prices.as_ref())
+        .map(ModelPrices::blended)
+        .fold(0.0, f64::max);
     let choices: Vec<Value> = config
         .providers
         .iter()
@@ -63,10 +79,10 @@ fn model_choices(config: &Config) -> Value {
                     "id": format!("{}/{}", provider.name, model.id),
                     "reasoningLevel": null,
                     "usageMetadata": {"creditMultiplier": null, "requestMultiplier": 1},
-                    "description": null,
+                    "description": model.prices.as_ref().map(ModelPrices::describe),
                     "disableReason": null,
                     "visionSupported": model.vision,
-                    "spec": null,
+                    "spec": model.prices.as_ref().map(|prices| cost_spec(prices, dearest)),
                     "provider": "UNKNOWN",
                     "hostConfigs": [],
                     "pricing": {"discountPercentage": null},

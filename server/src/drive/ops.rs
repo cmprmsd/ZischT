@@ -761,12 +761,14 @@ fn cloud_environments() -> Value {
 }
 
 /// graphql-notes B5.2, sync §3: the teamless answer, no workspace, no team.
+/// The charge unit makes the terminal show usage in dollars (the estimates of
+/// `agent::events`); without a purchase policy it offers nothing to buy.
 fn workspaces_metadata() -> Value {
     json!({"data": {
         "user": {"__typename": "UserOutput", "user": {
             "profile": {"uid": LOCAL_USER_UID},
             "aiCreditAvailability": {"available": true, "denialReason": "NONE", "creditSource": null},
-            "billingMetadata": null,
+            "billingMetadata": {"tier": {"chargeUnit": "CENTS", "purchaseAddOnCreditsPolicy": null}},
             "workspaces": [],
             "experiments": null,
             "discoverableTeams": []}},

@@ -711,6 +711,11 @@ async fn workspace_metadata_reports_no_workspace_and_no_team() {
     assert_eq!(user["user"]["workspaces"], json!([]));
     assert_eq!(user["user"]["discoverableTeams"], json!([]));
     assert_eq!(user["user"]["aiCreditAvailability"]["available"], json!(true));
+    // Usage in dollars, and nothing to buy.
+    assert_eq!(
+        user["user"]["billingMetadata"],
+        json!({"tier": {"chargeUnit": "CENTS", "purchaseAddOnCreditsPolicy": null}})
+    );
     assert_eq!(answer["data"]["pricingInfo"], json!({"__typename": "PricingInfoUnavailable"}));
     assert!(!answer.to_string().contains("Team\""), "{answer}");
 }

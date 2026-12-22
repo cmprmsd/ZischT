@@ -11,7 +11,7 @@
 #   install is mounted read-only; token from CLAUDE_CODE_OAUTH_TOKEN, or the
 #   variable named in E2E_CLAUDE_KEY_ENV; see scripts/e2e-claude.sh;
 #   live sessions on unless E2E_CLAUDE_SESSION_IDLE_SECS=0; a SESSIONS line
-#   per scenario follows its RESULT line)
+#   and a COSTS line per scenario follow its RESULT line)
 # Scenarios (baseline): shell read edit grep find multi vague
 # Scenarios (harder, Task 10): todo plan input ask failing rejected
 #   ambiguous-edit long-output
@@ -496,6 +496,17 @@ if [[ $provider == claude ]]; then
         echo "e2e-real: claude auth status does not report a login with $key_env; not starting" >&2
         exit 2
     fi
+    # Anthropic's list prices (server/examples/melious-and-claude.toml, which
+    # this container does not see), for the COSTS line: input, output, cache
+    # read, cache write, one-hour cache write. An unknown model has none.
+    prices=""
+    case "$model" in
+        *haiku*) prices="price = { input = 0.10, output = 0.50, cache_read = 0.01, cache_write = 0.125, cache_write_1h = 0.20 }
+price_long = { above_prompt_tokens = 100000, input = 0.50, output = 2.50, cache_read = 0.05, cache_write = 0.625, cache_write_1h = 1.00 }" ;;
+        *sonnet*) prices="price = { input = 2.0, output = 10.0, cache_read = 0.10, cache_write = 2.50, cache_write_1h = 4.0 }" ;;
+        *opus*) prices="price = { input = 4.0, output = 20.0, cache_read = 0.20, cache_write = 5.0, cache_write_1h = 8.0 }" ;;
+        *fable*) prices="price = { input = 8.0, output = 40.0, cache_read = 0.20, cache_write = 10.0, cache_write_1h = 16.0 }" ;;
+    esac
     cat >"$config" <<CFG
 listen = "127.0.0.1:8787"
 default_model = "$provider/$model"
@@ -513,6 +524,7 @@ session_idle_secs = $session_idle_secs
 id = "$model"
 display_name = "$model (Claude Code)"
 context_window = 150000
+$prices
 CFG
 else
 cat >"$config" <<CFG
@@ -1009,6 +1021,27 @@ sessions_line() {
         }' "$1"
 }
 
+# The estimated cost of a scenario next to the client's own figure, from its
+# server log, in micro-dollars, numbers only: the sum of cost_microusd over
+# the agent_usage lines, and the client's total. client_cost_microusd in the
+# log is cumulative for a process and comes only with a result line, so the
+# last value of each process counts. Calls without a session (session=off:
+# the one-shot helpers, such as the title, which the server's sum leaves
+# out) are summed apart.
+costs_line() {
+    awk '
+        /agent_usage / && match($0, / cost_microusd=[0-9]+/) { server += substr($0, RSTART + 15, RLENGTH - 15) }
+        /claude_call / {
+            kind = "?"; if (match($0, / session=[a-z]+/)) kind = substr($0, RSTART + 9, RLENGTH - 9)
+            if (kind == "new") { client += last; last = 0 }
+            if (match($0, / client_cost_microusd=[0-9]+/)) {
+                cost = substr($0, RSTART + 22, RLENGTH - 22)
+                if (kind == "off") off += cost; else last = cost
+            }
+        }
+        END { printf "COSTS server_cost_microusd=%d client_cost_microusd=%d client_cost_without_session_microusd=%d\n", server, client + last, off }' "$1"
+}
+
 run() {
     local scenario="$1"
     # The model's shell works in $work, which holds only the scenario's
@@ -1201,7 +1234,10 @@ run() {
         exit 3
     fi
     echo "RESULT model=$model scenario=$scenario verdict=$verdict steps=$steps repairs=$repairs${repair_kinds:+ repair_kinds=$repair_kinds} todo_rounds=$todo_rounds stream_options=$stream_options tools=${tools:--} $ui server_conns=${conns:-none} bad_conns=${bad_conns:-0} terminal_netcheck=$net $tenv key_hits=$hits server_survived=$survived terminal_processes_left=$left read_terminal_files=$read_terminal${notes:+ $notes}${why:+ why=$why}"
-    [[ $provider == claude ]] && sessions_line "$out/server.log"
+    if [[ $provider == claude ]]; then
+        sessions_line "$out/server.log"
+        costs_line "$out/server.log"
+    fi
     printf '%s\n' "$answer" | sed 's/^/  answer| /' | head -20
     # A hostname looked up from the terminal's side: show it beside the
     # commands the model ran (after the key check above).

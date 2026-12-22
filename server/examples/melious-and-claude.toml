@@ -1,0 +1,146 @@
+# Sample configuration for zischt-server: Melious (an OpenAI-compatible API)
+# and Claude Code side by side, with prices for the terminal's cost estimates.
+# Copy it to ~/.config/zischt-server/config.toml, delete the provider you do
+# not use, and check it with `zischt-server --check-config`.
+# config.example.toml explains every setting; docs/server.md has the guide.
+#
+# Prices are per million tokens, looked up on 2026-12-22. They only feed the
+# estimates the terminal shows ("~$0.36"); nothing is billed by them. Update
+# them when the providers change theirs.
+#
+# Set but not verified here: every context_window and every vision flag.
+# Compare them with what the provider says about the model.
+
+listen = "127.0.0.1:8787"
+# Required when `listen` is not a loopback address.
+# token = "change-me"
+
+default_model = "melious/glm-5.3"
+
+# The one-shot helpers (titles, command search, ...) on a small fast model.
+[helpers]
+model = "melious/deepseek-v4.1-flash"
+
+# --- Melious ---------------------------------------------------------------
+# Prices: https://melious.ai/pricing, in euros, without VAT. Melious lists no
+# price for cache writes: they are normal input (the default of cache_write).
+[[providers]]
+name = "melious"
+kind = "openai"
+base_url = "https://api.melious.ai/v1"
+api_key_env = "MELIOUS_API_KEY"               # the NAME of the variable; the key goes into the env file
+# One euro in US dollars: the ECB reference rate of 2026-12-21 was 1.0707.
+# Update it now and then.
+price_usd_rate = 1.07
+
+[[providers.models]]
+id = "deepseek-v4.1-flash-1214"
+display_name = "DeepSeek V4.1 Flash 1214"
+context_window = 128000                       # the server's default; not verified
+[providers.models.price]
+input = 0.30
+output = 1.20
+cache_read = 0.03
+
+[[providers.models]]
+id = "glm-5.3"
+display_name = "GLM 5.3"
+context_window = 128000                       # not verified
+[providers.models.price]
+input = 1.00
+output = 3.00
+cache_read = 0.20
+
+[[providers.models]]
+id = "glm-5.3-flash"
+display_name = "GLM 5.3 Flash"
+context_window = 128000                       # not verified
+[providers.models.price]
+input = 0.15
+output = 0.40
+cache_read = 0.05
+
+[[providers.models]]
+id = "deepseek-v4.1-flash"
+display_name = "DeepSeek V4.1 Flash"
+context_window = 128000                       # not verified
+[providers.models.price]
+input = 0.20
+output = 1.00
+cache_read = 0.01
+
+# --- Claude Code -----------------------------------------------------------
+# The official `claude` client on this machine; see "Claude Code as a
+# provider" in docs/server.md.
+#
+# Prices: https://platform.claude.com/docs/en/about-claude/pricing, in US
+# dollars. With a Claude subscription you do not pay these: the figures are
+# then what the same tokens would cost on the API.
+[[providers]]
+name = "claude"
+kind = "claude-code"
+# The service has a short PATH: give the absolute path (`command -v claude`).
+# command = "/home/me/.local/bin/claude"
+# The token of `claude setup-token`, from the env file (or ANTHROPIC_API_KEY).
+env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+# Recommended with a token: a state directory of its own.
+# config_dir = "/home/me/.local/state/zischt-server/claude"
+
+# context_window: below the model's real window, because Claude Code's own
+# system prompt takes a part of it; 150000 is the guide's setting.
+[[providers.models]]
+id = "claude-opus-5-6"
+display_name = "Claude Opus 5.6"
+context_window = 150000                       # not verified
+vision = true                                 # not verified
+[providers.models.price]
+input = 4.00
+output = 20.00
+cache_read = 0.20
+cache_write = 5.00                            # kept for 5 minutes
+cache_write_1h = 8.00                         # kept for an hour, which the client uses
+
+[[providers.models]]
+id = "claude-sonnet-5-6"
+display_name = "Claude Sonnet 5.6"
+context_window = 150000                       # not verified
+vision = true                                 # not verified
+[providers.models.price]
+input = 2.00
+output = 10.00
+cache_read = 0.10
+cache_write = 2.50
+cache_write_1h = 4.00
+
+[[providers.models]]
+id = "claude-haiku-5-5"
+display_name = "Claude Haiku 5.5"
+context_window = 150000                       # not verified
+vision = true                                 # not verified
+[providers.models.price]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+cache_write = 0.125
+cache_write_1h = 0.20
+# A request whose whole prompt (cached tokens included) is longer than this
+# pays five times as much. A context_window of 100000 or less avoids it.
+[providers.models.price_long]
+above_prompt_tokens = 100000
+input = 0.50
+output = 2.50
+cache_read = 0.05
+cache_write = 0.625
+cache_write_1h = 1.00
+
+[[providers.models]]
+id = "claude-fable-5-2"
+display_name = "Claude Fable 5.2"
+context_window = 150000                       # not verified
+vision = true                                 # not verified
+[providers.models.price]
+input = 8.00
+output = 40.00
+cache_read = 0.20
+cache_write = 10.00
+cache_write_1h = 16.00
