@@ -1,0 +1,1133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 08:53:16 +0100
+Subject: [PATCH] Hide entry points the local server does not back
+
+Without Warp accounts these controls led nowhere, so they are no longer
+shown or registered. The code behind them stays.
+
+- Usage: the usage block on the Profiles page, /usage, and the usage
+  notice under a failed answer (its debug line stays).
+- Custom Inference settings and custom routers. A stored endpoint or
+  router is no longer offered or sent either.
+- Sharing: "Share..." on blocks and in the palette, links to
+  conversations and runs, title generation for shared blocks.
+- Cloud agents: the agent type dialog (New agent opens a local one), the
+  setup guide, the Source and Environment filters and the requests for
+  the list of runs, /create-environment and its /init step,
+  /orchestrate, their settings, tips and skills.
+- Codebase indexing: settings, /index, the /init step and the indexing
+  itself. A visited repository is now recorded as a workspace directly;
+  before, creating its index did that.
+- Voice input, suggested rules and code banners, web tools and computer
+  use in profiles.
+- Changelog, account deletion, palette toggles for analytics and crash
+  reports.
+
+Feedback opens the ZischT issues page, and "Toggle team workflows modal"
+is now "Toggle workflows modal".
+---
+ app/src/ai/agent_conversations_model.rs       |  20 ++-
+ app/src/ai/agent_management/view.rs           |  52 ++++++-
+ app/src/ai/agent_tips.rs                      |  15 ++
+ .../agent_input_footer/toolbar_item.rs        |   1 +
+ .../blocklist/agent_view/zero_state_block.rs  |   8 +-
+ app/src/ai/blocklist/block.rs                 |   3 +
+ app/src/ai/blocklist/block/cli.rs             |   3 +
+ .../ai/blocklist/block/view_impl/output.rs    |  12 +-
+ app/src/ai/conversation_details_panel.rs      |   2 +
+ app/src/ai/persisted_workspace.rs             |  10 ++
+ app/src/ai/skills/bundled.rs                  |   4 +
+ app/src/code_review/code_review_view.rs       |   6 +-
+ app/src/lib.rs                                |   2 +-
+ app/src/resource_center/sections.rs           |   5 +-
+ .../static_commands/commands.rs               |  18 ++-
+ app/src/settings/ai.rs                        |   1 +
+ app/src/settings_view/agent_profiles_page.rs  |   3 +-
+ app/src/settings_view/code_indexing_page.rs   | 143 ++++++++++--------
+ app/src/settings_view/features_page.rs        |   7 +-
+ app/src/settings_view/mod.rs                  |   3 +
+ app/src/settings_view/privacy_page.rs         |  10 +-
+ app/src/settings_view/warp_agent_page.rs      |  61 +++++---
+ app/src/terminal/view.rs                      |  32 ++--
+ app/src/terminal/view/init.rs                 |   3 +-
+ app/src/terminal/view/init_project/mod.rs     |   6 +-
+ app/src/terminal/view/init_project/model.rs   |  14 +-
+ app/src/util/links.rs                         |   6 +
+ app/src/workspace/one_time_modal_model.rs     |   5 +-
+ .../billing_workspace_settings.rs             |   6 +-
+ app/src/workspaces/user_workspaces/mod.rs     |   4 +
+ crates/warp_features/src/features_tests.rs    |  18 +++
+ crates/warp_features/src/lib.rs               |  12 ++
+ 32 files changed, 357 insertions(+), 138 deletions(-)
+
+diff --git a/app/src/ai/agent_conversations_model.rs b/app/src/ai/agent_conversations_model.rs
+index 6d31dc4..941c8ce 100644
+--- a/app/src/ai/agent_conversations_model.rs
++++ b/app/src/ai/agent_conversations_model.rs
+@@ -799,6 +799,18 @@ impl AgentConversationsModel {
+         event: &AuthManagerEvent,
+         ctx: &mut ModelContext<Self>,
+     ) {
++        // Runs are listed by Warp's backend; without accounts there are only local
++        // conversations. The load state stays before the cloud load, which also keeps
++        // `polling_team_context_resolver` from polling.
++        if !crate::features::has_warp_accounts() {
++            if matches!(event, AuthManagerEvent::AuthComplete)
++                && AppExecutionMode::as_ref(ctx).can_fetch_agent_runs_for_management()
++            {
++                self.sync_conversations(ctx);
++            }
++            return;
++        }
++
+         // When auth completes, start the initial cloud sync if it has not started yet.
+         // Only sync if we're not in CLI mode
+         if matches!(event, AuthManagerEvent::AuthComplete)
+@@ -1485,6 +1497,10 @@ impl AgentConversationsModel {
+         subject: AgentConversationNavigationSubject,
+         app: &AppContext,
+     ) -> Option<String> {
++        // The link opens Warp's web app.
++        if !crate::features::has_warp_accounts() {
++            return None;
++        }
+         let model = Self::as_ref(app);
+         match subject {
+             AgentConversationNavigationSubject::Entry(id) => model
+@@ -2087,7 +2103,9 @@ impl AgentConversationsModel {
+         request_team_scope: RequestTeamScope,
+         ctx: &mut ModelContext<Self>,
+     ) {
+-        if !AppExecutionMode::as_ref(ctx).can_fetch_agent_runs_for_management() {
++        if !crate::features::has_warp_accounts()
++            || !AppExecutionMode::as_ref(ctx).can_fetch_agent_runs_for_management()
++        {
+             return;
+         }
+         let ai_client = ServerApiProvider::handle(ctx).as_ref(ctx).get_ai_client();
+diff --git a/app/src/ai/agent_management/view.rs b/app/src/ai/agent_management/view.rs
+index f506d78..88527ef 100644
+--- a/app/src/ai/agent_management/view.rs
++++ b/app/src/ai/agent_management/view.rs
+@@ -375,7 +375,13 @@ impl AgentManagementView {
+ 
+         let has_dismissed_setup_guide = *AISettings::as_ref(ctx).did_dismiss_cloud_setup_guide;
+ 
+-        let filters = persisted_filters.map(|p| p.filters).unwrap_or_default();
++        let mut filters = persisted_filters.map(|p| p.filters).unwrap_or_default();
++        if !crate::features::has_warp_accounts() {
++            // These two filters have no control in the header, so a stored value could
++            // not be seen or changed.
++            filters.source = Default::default();
++            filters.environment = Default::default();
++        }
+ 
+         let details_panel: ViewHandle<ConversationDetailsPanel> =
+             ctx.add_typed_action_view(|ctx| {
+@@ -440,7 +446,8 @@ impl AgentManagementView {
+         }
+ 
+         // Show setup guide if: no items (zero state) or user clicked button to toggle on the guide
+-        if !has_items || self.is_viewing_setup_guide {
++        // Without Warp accounts the zero state is a plain text instead of the guide.
++        if !has_items || (self.is_viewing_setup_guide && crate::features::has_warp_accounts()) {
+             return ViewState::SetupGuide { has_items };
+         }
+ 
+@@ -1994,7 +2001,9 @@ impl AgentManagementView {
+             }
+ 
+             header_top.add_child(Expanded::new(1., Empty::new().finish()).finish());
+-            header_top.add_child(ChildView::new(setup_guide_button).finish());
++            if crate::features::has_warp_accounts() {
++                header_top.add_child(ChildView::new(setup_guide_button).finish());
++            }
+ 
+             if !cfg!(target_family = "wasm") {
+                 header_top.add_child(ChildView::new(new_agent_button).finish());
+@@ -2003,8 +2012,11 @@ impl AgentManagementView {
+             let mut filters_wrap = Wrap::row()
+                 .with_spacing(4.)
+                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
+-                .with_child(ChildView::new(&self.status_dropdown).finish())
+-                .with_child(ChildView::new(&self.source_dropdown).finish())
++                .with_child(ChildView::new(&self.status_dropdown).finish());
++            if crate::features::has_warp_accounts() {
++                filters_wrap.add_child(ChildView::new(&self.source_dropdown).finish());
++            }
++            filters_wrap = filters_wrap
+                 .with_child(ChildView::new(&self.created_on_dropdown).finish())
+                 .with_child(ChildView::new(&self.artifact_dropdown).finish());
+ 
+@@ -2012,7 +2024,9 @@ impl AgentManagementView {
+                 filters_wrap.add_child(ChildView::new(&self.harness_dropdown).finish());
+             }
+ 
+-            filters_wrap.add_child(ChildView::new(&self.environment_dropdown).finish());
++            if crate::features::has_warp_accounts() {
++                filters_wrap.add_child(ChildView::new(&self.environment_dropdown).finish());
++            }
+ 
+             if self.filters.owners != OwnerFilter::PersonalOnly {
+                 filters_wrap.add_child(ChildView::new(&self.creator_dropdown).finish());
+@@ -2190,6 +2204,20 @@ impl AgentManagementView {
+         .finish()
+     }
+ 
++    /// The zero state of a build without Warp accounts.
++    fn render_no_runs_view(&self, app: &AppContext) -> Box<dyn Element> {
++        let appearance = Appearance::as_ref(app);
++        let text = Text::new_inline(
++            "No runs yet",
++            appearance.ui_font_family(),
++            appearance.ui_font_size(),
++        )
++        .with_style(Properties::default().weight(Weight::Semibold))
++        .with_color(appearance.theme().nonactive_ui_text_color().into())
++        .finish();
++        Align::new(text).finish()
++    }
++
+     fn render_default_scroll_view(&self, app: &AppContext) -> Box<dyn Element> {
+         let theme = Appearance::as_ref(app).theme();
+         let axis_config = SingleAxisConfig::Manual {
+@@ -2226,6 +2254,9 @@ impl View for AgentManagementView {
+     fn render(&self, app: &AppContext) -> Box<dyn Element> {
+         let main_content = match self.get_view_state(app) {
+             ViewState::Loading => self.render_loading_state(app),
++            ViewState::SetupGuide { .. } if !crate::features::has_warp_accounts() => {
++                self.render_no_runs_view(app)
++            }
+             ViewState::SetupGuide { .. } => ChildView::new(&self.cloud_setup_guide_view).finish(),
+             ViewState::NoFilterMatches => self.render_no_results_view(app),
+             ViewState::HasTasks => self.render_default_scroll_view(app),
+@@ -2407,6 +2438,15 @@ impl TypedActionView for AgentManagementView {
+                 }
+                 ctx.notify();
+             }
++            // Cloud agents need Warp's backend, so there is only one type to choose.
++            AgentManagementViewAction::ShowAgentTypeSelector
++                if !crate::features::has_warp_accounts() =>
++            {
++                ctx.dispatch_typed_action(&WorkspaceAction::NewTabInAgentMode {
++                    entrypoint: AgentModeEntrypoint::AgentManagementView,
++                    zero_state_prompt_suggestion_type: None,
++                });
++            }
+             AgentManagementViewAction::ShowAgentTypeSelector => {
+                 send_telemetry_from_ctx!(
+                     AgentManagementTelemetryEvent::AgentTypeSelectorOpened,
+diff --git a/app/src/ai/agent_tips.rs b/app/src/ai/agent_tips.rs
+index 455f0b1..b351173 100644
+--- a/app/src/ai/agent_tips.rs
++++ b/app/src/ai/agent_tips.rs
+@@ -449,6 +449,21 @@ impl WorkspaceAction {
+ /// Helper function to build the list of agent tips, including the voice tip if enabled.
+ pub fn get_agent_tips(ctx: &AppContext) -> Vec<AgentTip> {
+     let mut tips = DEFAULT_TIPS.clone();
++    if !crate::features::has_warp_accounts() {
++        // Tips about commands and services that need Warp's backend. The codebase
++        // context tip suggests indexing.
++        tips.retain(|tip| {
++            tip.kind != AgentTipKind::CodebaseContext
++                && ![
++                    "`/usage`",
++                    "`/create-environment`",
++                    "`/open-mcp-servers`",
++                    "Use the `oz` command",
++                ]
++                .iter()
++                .any(|prefix| tip.description.starts_with(prefix))
++        });
++    }
+ 
+     if cfg!(feature = "voice_input")
+         && UserWorkspaces::as_ref(ctx).is_voice_enabled()
+diff --git a/app/src/ai/blocklist/agent_view/agent_input_footer/toolbar_item.rs b/app/src/ai/blocklist/agent_view/agent_input_footer/toolbar_item.rs
+index a88a863..dfd0599 100644
+--- a/app/src/ai/blocklist/agent_view/agent_input_footer/toolbar_item.rs
++++ b/app/src/ai/blocklist/agent_view/agent_input_footer/toolbar_item.rs
+@@ -199,6 +199,7 @@ impl AgentToolbarItemKind {
+             Self::FileExplorer => {
+                 cfg!(feature = "local_fs") && *CodeSettings::as_ref(app).show_project_explorer
+             }
++            Self::VoiceInput => crate::features::has_warp_accounts(),
+             _ => true,
+         }
+     }
+diff --git a/app/src/ai/blocklist/agent_view/zero_state_block.rs b/app/src/ai/blocklist/agent_view/zero_state_block.rs
+index a5ccb0c..3ab7e44 100644
+--- a/app/src/ai/blocklist/agent_view/zero_state_block.rs
++++ b/app/src/ai/blocklist/agent_view/zero_state_block.rs
+@@ -818,9 +818,11 @@ fn render_body(props: ZeroStateBodyProps<'_>, app: &AppContext) -> Vec<Box<dyn E
+                 key: "/init".to_owned(),
+                 ..Default::default()
+             }),
+-            MessageItem::text(
+-                "to index this codebase and generate an AGENTS.md for optimal performance",
+-            ),
++            MessageItem::text(if crate::features::has_warp_accounts() {
++                "to index this codebase and generate an AGENTS.md for optimal performance"
++            } else {
++                "to generate an AGENTS.md for optimal performance"
++            }),
+         ])
+         .with_text_color(main_text_color);
+         body_items.push(
+diff --git a/app/src/ai/blocklist/block.rs b/app/src/ai/blocklist/block.rs
+index 8b95960..f02cefd 100644
+--- a/app/src/ai/blocklist/block.rs
++++ b/app/src/ai/blocklist/block.rs
+@@ -6652,6 +6652,9 @@ impl TypedActionView for AIBlock {
+                 ctx.clipboard()
+                     .write(ClipboardContent::plain_text(debug_id.clone()));
+             }
++            AIBlockAction::OpenFeedbackDocs if !crate::features::has_warp_accounts() => {
++                ctx.open_url(crate::util::links::ZISCHT_NEW_ISSUE_URL);
++            }
+             AIBlockAction::OpenFeedbackDocs => {
+                 ctx.open_url("https://docs.warp.dev/support-and-community/troubleshooting-and-support/sending-us-feedback");
+             }
+diff --git a/app/src/ai/blocklist/block/cli.rs b/app/src/ai/blocklist/block/cli.rs
+index 0cfb351..25ba898 100644
+--- a/app/src/ai/blocklist/block/cli.rs
++++ b/app/src/ai/blocklist/block/cli.rs
+@@ -1609,6 +1609,9 @@ impl TypedActionView for CLISubagentView {
+                 ctx.clipboard()
+                     .write(ClipboardContent::plain_text(debug_id.clone()));
+             }
++            CLISubagentAction::OpenFeedbackDocs if !crate::features::has_warp_accounts() => {
++                ctx.open_url(crate::util::links::ZISCHT_NEW_ISSUE_URL);
++            }
+             CLISubagentAction::OpenFeedbackDocs => {
+                 ctx.open_url("https://docs.warp.dev/support-and-billing/sending-us-feedback");
+             }
+diff --git a/app/src/ai/blocklist/block/view_impl/output.rs b/app/src/ai/blocklist/block/view_impl/output.rs
+index 831f38f..fa8d4d7 100644
+--- a/app/src/ai/blocklist/block/view_impl/output.rs
++++ b/app/src/ai/blocklist/block/view_impl/output.rs
+@@ -1279,11 +1279,17 @@ pub(super) fn render(props: Props, app: &AppContext) -> Box<dyn Element> {
+                 has_expanded_last_requested_command,
+                 props.model.is_restored(),
+             ) {
+-                output_items.add_child(
+-                    render_informational_footer(app, FAILED_OUTPUT_USAGE_NOTICE_TEXT.to_string())
++                // There is no usage to count a response towards without an account.
++                if crate::features::has_warp_accounts() {
++                    output_items.add_child(
++                        render_informational_footer(
++                            app,
++                            FAILED_OUTPUT_USAGE_NOTICE_TEXT.to_string(),
++                        )
+                         .with_agent_output_item_spacing(app)
+                         .finish(),
+-                );
++                    );
++                }
+ 
+                 output_items.add_child(
+                     render_debug_footer(
+diff --git a/app/src/ai/conversation_details_panel.rs b/app/src/ai/conversation_details_panel.rs
+index 3c23e33..8930829 100644
+--- a/app/src/ai/conversation_details_panel.rs
++++ b/app/src/ai/conversation_details_panel.rs
+@@ -344,8 +344,10 @@ impl ConversationDetailsData {
+             directory = first_exchange.working_directory.clone();
+         }
+ 
++        // The link opens Warp's web app.
+         let copy_link_url = conversation_id
+             .as_ref()
++            .filter(|_| crate::features::has_warp_accounts())
+             .map(|id| ServerConversationToken::new(id.clone()).conversation_link());
+ 
+         let harness = conversation
+diff --git a/app/src/ai/persisted_workspace.rs b/app/src/ai/persisted_workspace.rs
+index de266d5..8c87505 100644
+--- a/app/src/ai/persisted_workspace.rs
++++ b/app/src/ai/persisted_workspace.rs
+@@ -324,6 +324,16 @@ impl PersistedWorkspace {
+                 let DetectedRepositoriesEvent::DetectedGitRepo { repository, .. } = event;
+                 let repo_path = repository.as_ref(ctx).root_dir().to_local_path_lossy();
+ 
++                // Creating a repository's index is what otherwise records it as a workspace.
++                if !crate::features::has_warp_accounts()
++                    && !me
++                        .workspaces
++                        .get(&repo_path)
++                        .is_some_and(Workspace::is_persisted)
++                {
++                    me.handle_index_metadata_event(&repo_path, WorkspaceMetadataEvent::Created);
++                }
++
+                 me.index_repo(repo_path, ctx);
+             });
+         }
+diff --git a/app/src/ai/skills/bundled.rs b/app/src/ai/skills/bundled.rs
+index 14f1687..57163d2 100644
+--- a/app/src/ai/skills/bundled.rs
++++ b/app/src/ai/skills/bundled.rs
+@@ -575,6 +575,10 @@ pub(crate) fn activation_for_bundled_skill(
+         // Factory MCP server, so the skill and the server it documents roll
+         // out together.
+         "factory-mcp" => BundledSkillActivation::RequiresFeature(FeatureFlag::FactoryMcp),
++        // Skills about Warp's cloud agents and factories.
++        "oz-platform" | "factory-files" if !crate::features::has_warp_accounts() => {
++            BundledSkillActivation::RequiresFeature(FeatureFlag::OzPlatformSkills)
++        }
+         _ => BundledSkillActivation::Always,
+     }
+ }
+diff --git a/app/src/code_review/code_review_view.rs b/app/src/code_review/code_review_view.rs
+index d826036..11d0a19 100644
+--- a/app/src/code_review/code_review_view.rs
++++ b/app/src/code_review/code_review_view.rs
+@@ -1296,7 +1296,11 @@ impl CodeReviewView {
+         let init_project_button = ctx.add_typed_action_view(|_ctx| {
+             ActionButton::new("Initialize codebase", NakedTheme)
+                 .with_size(ButtonSize::Small)
+-                .with_tooltip("Enables codebase indexing and WARP.md")
++                .with_tooltip(if crate::features::has_warp_accounts() {
++                    "Enables codebase indexing and WARP.md"
++                } else {
++                    "Generates an AGENTS.md file"
++                })
+                 .with_tooltip_alignment(TooltipAlignment::Center)
+                 .on_click(|ctx| {
+                     ctx.dispatch_typed_action(CodeReviewAction::InitProjectForCurrentDirectory)
+diff --git a/app/src/lib.rs b/app/src/lib.rs
+index 6d751e3..de8b7cc 100644
+--- a/app/src/lib.rs
++++ b/app/src/lib.rs
+@@ -2754,7 +2754,7 @@ pub(crate) fn initialize_app(
+             codebase_limits.max_files_per_repo,
+             codebase_limits.embedding_generation_batch_size,
+             server_api_provider.as_ref(ctx).get(),
+-            launch_mode.supports_indexing(),
++            launch_mode.supports_indexing() && crate::features::has_warp_accounts(),
+         );
+         if matches!(launch_mode, LaunchMode::RemoteServerDaemon { .. }) {
+             codebase_index_config = codebase_index_config.defer_persisted_index_restore();
+diff --git a/app/src/resource_center/sections.rs b/app/src/resource_center/sections.rs
+index f23080b..9cdda1a 100644
+--- a/app/src/resource_center/sections.rs
++++ b/app/src/resource_center/sections.rs
+@@ -8,7 +8,10 @@ use super::{
+ };
+ 
+ pub fn sections(ctx: &mut ViewContext<ResourceCenterMainView>) -> Vec<Section> {
+-    let mut sections = vec![Section::Changelog()];
++    let mut sections = vec![];
++    if FeatureFlag::Changelog.is_enabled() {
++        sections.push(Section::Changelog());
++    }
+ 
+     if FeatureFlag::AvatarInTabBar.is_enabled() {
+         return sections;
+diff --git a/app/src/search/slash_command_menu/static_commands/commands.rs b/app/src/search/slash_command_menu/static_commands/commands.rs
+index 0307503..e3a2fd3 100644
+--- a/app/src/search/slash_command_menu/static_commands/commands.rs
++++ b/app/src/search/slash_command_menu/static_commands/commands.rs
+@@ -434,7 +434,11 @@ pub const INDEX: StaticCommand = StaticCommand {
+ 
+ pub const INIT: StaticCommand = StaticCommand {
+     name: "/init",
+-    description: "Index this codebase and generate an AGENTS.md file",
++    description: if cfg!(feature = "skip_login") {
++        "Generate an AGENTS.md file"
++    } else {
++        "Index this codebase and generate an AGENTS.md file"
++    },
+     kind: SlashCommandKind::Init,
+     supported_surfaces: SlashCommandSurfaces::GuiOnly {
+         icon_path: "bundled/svg/warp-2.svg",
+@@ -511,7 +515,11 @@ pub static FEEDBACK: LazyLock<StaticCommand> = LazyLock::new(|| StaticCommand {
+ 
+ pub const OPEN_REPO: StaticCommand = StaticCommand {
+     name: "/open-repo",
+-    description: "Switch to another indexed repository",
++    description: if cfg!(feature = "skip_login") {
++        "Switch to another repository"
++    } else {
++        "Switch to another indexed repository"
++    },
+     kind: SlashCommandKind::OpenRepo,
+     supported_surfaces: SlashCommandSurfaces::GuiOnly {
+         icon_path: "bundled/svg/folder.svg",
+@@ -1126,6 +1134,12 @@ fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
+         commands.push(ENVIRONMENT.clone());
+     }
+ 
++    // Account usage, codebase indexing and orchestration are services of Warp's backend.
++    if !crate::features::has_warp_accounts() {
++        let hidden = [USAGE.name, INDEX.name, ORCHESTRATE.name];
++        commands.retain(|command| !hidden.contains(&command.name));
++    }
++
+     commands
+ }
+ 
+diff --git a/app/src/settings/ai.rs b/app/src/settings/ai.rs
+index 977226a..7b852c2 100644
+--- a/app/src/settings/ai.rs
++++ b/app/src/settings/ai.rs
+@@ -2388,6 +2388,7 @@ impl AISettings {
+     pub fn is_voice_input_enabled(&self, app: &warpui::AppContext) -> bool {
+         // Voice input is conditionally-compiled because it requires additional dependencies on some platforms.
+         cfg!(feature = "voice_input")
++            && crate::features::has_warp_accounts()
+             && self.is_any_ai_enabled(app)
+             && *self.voice_input_enabled_internal
+     }
+diff --git a/app/src/settings_view/agent_profiles_page.rs b/app/src/settings_view/agent_profiles_page.rs
+index d0d5c6b..b4043bd 100644
+--- a/app/src/settings_view/agent_profiles_page.rs
++++ b/app/src/settings_view/agent_profiles_page.rs
+@@ -932,7 +932,8 @@ impl AgentProfilesPageView {
+         // This page is multi-section: it renders its own subheader-sized
+         // section titles inside each widget, so it gets no page-level title,
+         // in either arm below.
+-        if FeatureFlag::UsageBasedPricing.is_enabled() {
++        // The usage block counts Warp credits, so it needs an account too.
++        if FeatureFlag::UsageBasedPricing.is_enabled() || !crate::features::has_warp_accounts() {
+             PageType::new_monolith(AgentsWidget::default(), None, true)
+         } else {
+             let widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
+diff --git a/app/src/settings_view/code_indexing_page.rs b/app/src/settings_view/code_indexing_page.rs
+index 3553c5c..2ff30a7 100644
+--- a/app/src/settings_view/code_indexing_page.rs
++++ b/app/src/settings_view/code_indexing_page.rs
+@@ -88,7 +88,11 @@ const CODEBASE_INDEX_LIMIT_REACHED: &str = "You have reached the maximum number
+ const REMOTE_CODEBASE_INDEX_LIMIT_REACHED_FAILURE: &str =
+     "maximum number of codebase indexes has been reached";
+ 
+-const PAGE_TITLE: &str = "Codebase Indexing";
++const PAGE_TITLE: &str = if cfg!(feature = "skip_login") {
++    "Projects"
++} else {
++    "Codebase Indexing"
++};
+ 
+ #[cfg(not(target_family = "wasm"))]
+ fn remote_codebase_index_limit_reached(status: &RemoteCodebaseIndexStatus) -> bool {
+@@ -711,7 +715,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+     context: &ContextPredicate,
+     builder: fn(SettingsAction) -> T,
+ ) {
+-    if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
++    if FeatureFlag::FullSourceCodeEmbedding.is_enabled() && crate::features::has_warp_accounts() {
+         ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
+             vec![ToggleSettingActionPair::new(
+                 "codebase index",
+@@ -1059,30 +1063,35 @@ impl CodePageWidget {
+         let mut content = Flex::column();
+ 
+         // Section header with "Index folder" button
+-        content.add_child(
+-            Container::new(
+-                Flex::row()
+-                    .with_main_axis_size(MainAxisSize::Max)
+-                    .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+-                    .with_child(
+-                        ui_builder
+-                            .span("Initialized / indexed folders")
+-                            .with_style(UiComponentStyles {
+-                                font_size: Some(16.0),
+-                                font_weight: Some(Weight::Semibold),
+-                                font_color: Some(theme.active_ui_text_color().into()),
+-                                ..Default::default()
+-                            })
+-                            .build()
+-                            .finish(),
+-                    )
+-                    .with_child(ChildView::new(&self.manual_add_directory_button).finish())
++        let has_indexing = crate::features::has_warp_accounts();
++        let mut header = Flex::row()
++            .with_main_axis_size(MainAxisSize::Max)
++            .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
++            .with_cross_axis_alignment(CrossAxisAlignment::Center)
++            .with_child(
++                ui_builder
++                    .span(if has_indexing {
++                        "Initialized / indexed folders"
++                    } else {
++                        "Initialized folders"
++                    })
++                    .with_style(UiComponentStyles {
++                        font_size: Some(16.0),
++                        font_weight: Some(Weight::Semibold),
++                        font_color: Some(theme.active_ui_text_color().into()),
++                        ..Default::default()
++                    })
++                    .build()
+                     .finish(),
+-            )
+-            .with_margin_top(8.)
+-            .with_margin_bottom(12.)
+-            .finish(),
++            );
++        if has_indexing {
++            header.add_child(ChildView::new(&self.manual_add_directory_button).finish());
++        }
++        content.add_child(
++            Container::new(header.finish())
++                .with_margin_top(8.)
++                .with_margin_bottom(12.)
++                .finish(),
+         );
+ 
+         // Get workspaces from PersistedWorkspace
+@@ -1289,13 +1298,15 @@ impl CodePageWidget {
+         ));
+ 
+         // Indexing section (always rendered per design)
+-        workspace_content.add_child(self.render_indexing_subsection(
+-            workspace_path,
+-            index_status,
+-            resync_mouse,
+-            delete_mouse,
+-            appearance,
+-        ));
++        if crate::features::has_warp_accounts() {
++            workspace_content.add_child(self.render_indexing_subsection(
++                workspace_path,
++                index_status,
++                resync_mouse,
++                delete_mouse,
++                appearance,
++            ));
++        }
+ 
+         // LSP Servers section (if any servers known)
+         if !all_servers.is_empty() {
+@@ -2198,40 +2209,42 @@ impl SettingsWidget for CodeIndexingPageWidget {
+ 
+         let mut content = Flex::column();
+ 
+-        // Codebase indexing toggle using render_body_item for consistent styling
+-        let switch = ui_builder
+-            .switch(self.inner.switch_state.clone())
+-            .check(codebase_context_enabled);
+-        let disabled_tooltip_text =
+-            codebase_indexing_tooltip_text(global_ai_enabled, view.window_id, app);
+-
+-        let toggle_element = if let Some(tooltip_text) = disabled_tooltip_text {
+-            switch
+-                .with_tooltip(TooltipConfig {
+-                    text: tooltip_text,
+-                    styles: ui_builder.default_tool_tip_styles(),
+-                })
+-                .disable()
+-                .build()
+-                .finish()
+-        } else {
+-            switch
+-                .build()
+-                .on_click(move |ctx, _, _| {
+-                    ctx.dispatch_typed_action(CodeIndexingPageAction::ToggleCodebaseContext);
+-                })
+-                .finish()
+-        };
++        if crate::features::has_warp_accounts() {
++            // Codebase indexing toggle using render_body_item for consistent styling
++            let switch = ui_builder
++                .switch(self.inner.switch_state.clone())
++                .check(codebase_context_enabled);
++            let disabled_tooltip_text =
++                codebase_indexing_tooltip_text(global_ai_enabled, view.window_id, app);
++
++            let toggle_element = if let Some(tooltip_text) = disabled_tooltip_text {
++                switch
++                    .with_tooltip(TooltipConfig {
++                        text: tooltip_text,
++                        styles: ui_builder.default_tool_tip_styles(),
++                    })
++                    .disable()
++                    .build()
++                    .finish()
++            } else {
++                switch
++                    .build()
++                    .on_click(move |ctx, _, _| {
++                        ctx.dispatch_typed_action(CodeIndexingPageAction::ToggleCodebaseContext);
++                    })
++                    .finish()
++            };
+ 
+-        content.add_child(render_body_item::<CodeIndexingPageAction>(
+-            CODEBASE_INDEXING_LABEL.into(),
+-            None,
+-            LocalOnlyIconState::Hidden,
+-            ToggleState::Enabled,
+-            appearance,
+-            toggle_element,
+-            Some(CODEBASE_INDEX_DESCRIPTION.into()),
+-        ));
++            content.add_child(render_body_item::<CodeIndexingPageAction>(
++                CODEBASE_INDEXING_LABEL.into(),
++                None,
++                LocalOnlyIconState::Hidden,
++                ToggleState::Enabled,
++                appearance,
++                toggle_element,
++                Some(CODEBASE_INDEX_DESCRIPTION.into()),
++            ));
++        }
+ 
+         // Auto-indexing toggle (only shown when codebase indexing is enabled)
+         if global_ai_enabled && codebase_context_enabled {
+diff --git a/app/src/settings_view/features_page.rs b/app/src/settings_view/features_page.rs
+index 624e626..22a6f00 100644
+--- a/app/src/settings_view/features_page.rs
++++ b/app/src/settings_view/features_page.rs
+@@ -2819,9 +2819,10 @@ impl FeaturesPageView {
+         }
+ 
+         let changelog_settings = ChangelogSettings::as_ref(ctx);
+-        if changelog_settings
+-            .show_changelog_after_update
+-            .is_supported_on_current_platform()
++        if FeatureFlag::Changelog.is_enabled()
++            && changelog_settings
++                .show_changelog_after_update
++                .is_supported_on_current_platform()
+         {
+             general_widgets.push(Box::new(ShowChangelogWidget::default()));
+         }
+diff --git a/app/src/settings_view/mod.rs b/app/src/settings_view/mod.rs
+index e0150b7..6c190cc 100644
+--- a/app/src/settings_view/mod.rs
++++ b/app/src/settings_view/mod.rs
+@@ -373,6 +373,9 @@ impl Display for SettingsSection {
+             SettingsSection::AgentMCPServers => write!(f, "MCP servers"),
+             SettingsSection::Knowledge => write!(f, "Knowledge"),
+             SettingsSection::ThirdPartyCLIAgents => write!(f, "Third party CLI agents"),
++            SettingsSection::CodeIndexing if !crate::features::has_warp_accounts() => {
++                write!(f, "Projects")
++            }
+             SettingsSection::CodeIndexing => write!(f, "Indexing and projects"),
+             SettingsSection::EditorAndCodeReview => write!(f, "Editor and Code Review"),
+             SettingsSection::CloudEnvironments => write!(f, "Environments"),
+diff --git a/app/src/settings_view/privacy_page.rs b/app/src/settings_view/privacy_page.rs
+index cb8bab0..2c3e2ad 100644
+--- a/app/src/settings_view/privacy_page.rs
++++ b/app/src/settings_view/privacy_page.rs
+@@ -229,7 +229,9 @@ impl PrivacyPageView {
+         if ContextFlag::NetworkLogConsole.is_enabled() {
+             widgets.push(Box::new(NetworkLogWidget::default()));
+         }
+-        widgets.push(Box::new(DataManagementWidget::default()));
++        if crate::features::has_warp_accounts() {
++            widgets.push(Box::new(DataManagementWidget::default()));
++        }
+         widgets.push(Box::new(PrivacyPolicyWidget::default()));
+         PageType::new_uncategorized(widgets, Some(PageTitle::new("Privacy")))
+     }
+@@ -1971,7 +1973,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+             )),
+             context,
+             flags::TELEMETRY_FLAG,
+-        ),
++        )
++        .with_enabled(crate::features::has_warp_accounts),
+         ToggleSettingActionPair::new(
+             "crash reporting",
+             builder(SettingsAction::PrivacyPageToggle(
+@@ -1979,7 +1982,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+             )),
+             context,
+             flags::CRASH_REPORTING_FLAG,
+-        ),
++        )
++        .with_enabled(crate::features::has_warp_accounts),
+     ];
+ 
+     toggle_binding_pairs.push(ToggleSettingActionPair::new(
+diff --git a/app/src/settings_view/warp_agent_page.rs b/app/src/settings_view/warp_agent_page.rs
+index e013b2d..339ceb0 100644
+--- a/app/src/settings_view/warp_agent_page.rs
++++ b/app/src/settings_view/warp_agent_page.rs
+@@ -258,7 +258,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+                     & id!(flags::PROMPT_SUGGESTIONS_FLAG)),
+                 flags::CODE_SUGGESTIONS_FLAG,
+             )
+-            .with_group(bindings::BindingGroup::WarpAi),
++            .with_group(bindings::BindingGroup::WarpAi)
++            .with_enabled(crate::features::has_warp_accounts),
+         ],
+         app,
+     );
+@@ -305,7 +306,9 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+                 None,
+             )
+             .with_group(bindings::BindingGroup::WarpAi)
+-            .with_enabled(|| FeatureFlag::AgentView.is_enabled()),
++            .with_enabled(|| {
++                FeatureFlag::AgentView.is_enabled() && FeatureFlag::Changelog.is_enabled()
++            }),
+         ],
+         app,
+     );
+@@ -363,7 +366,9 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+                 .with_group(bindings::BindingGroup::WarpAi.as_str())
+             })
+             .collect();
+-        app.register_fixed_bindings(mode_bindings);
++        if crate::features::has_warp_accounts() {
++            app.register_fixed_bindings(mode_bindings);
++        }
+     }
+     if FeatureFlag::QueueSlashCommand.is_enabled() {
+         use warpui::keymap::FixedBinding;
+@@ -474,7 +479,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
+                 flags::IS_VOICE_INPUT_ENABLED,
+             )
+             .with_group(bindings::BindingGroup::WarpAi)
+-            .with_enabled(|| cfg!(feature = "voice_input")),
++            .with_enabled(|| cfg!(feature = "voice_input") && crate::features::has_warp_accounts()),
+         ],
+         app,
+     );
+@@ -2342,6 +2347,7 @@ impl WarpAgentPageView {
+         ));
+ 
+         let voice_supported = cfg!(feature = "voice_input")
++            && crate::features::has_warp_accounts()
+             && ai_settings
+                 .voice_input_enabled_internal
+                 .is_supported_on_current_platform();
+@@ -2361,23 +2367,28 @@ impl WarpAgentPageView {
+             ],
+         ));
+ 
+-        let page_view_handle = ctx.handle();
+-        categories.push(Category::with_header(
+-            CategoryHeader::new("Custom Inference").with_trailing_element(
+-                move |view: &Self, _appearance, app| {
+-                    let workspaces = UserWorkspaces::as_ref(app);
+-                    let team_scope = workspaces.team_context(&page_view_handle, app);
+-                    let shows_custom_inference =
+-                        CustomInferenceVisibility::compute(&team_scope, app).show_custom_inference;
+-                    if shows_custom_inference {
+-                        view.custom_inference_add_button.as_ref(app).render(app)
+-                    } else {
+-                        Empty::new().finish()
+-                    }
+-                },
+-            ),
+-            vec![Box::new(ApiKeysWidget::new(ctx))],
+-        ));
++        // Models and keys are configured on the user's own server, which ignores what this
++        // section would send along with a request.
++        if crate::features::has_warp_accounts() {
++            let page_view_handle = ctx.handle();
++            categories.push(Category::with_header(
++                CategoryHeader::new("Custom Inference").with_trailing_element(
++                    move |view: &Self, _appearance, app| {
++                        let workspaces = UserWorkspaces::as_ref(app);
++                        let team_scope = workspaces.team_context(&page_view_handle, app);
++                        let shows_custom_inference =
++                            CustomInferenceVisibility::compute(&team_scope, app)
++                                .show_custom_inference;
++                        if shows_custom_inference {
++                            view.custom_inference_add_button.as_ref(app).render(app)
++                        } else {
++                            Empty::new().finish()
++                        }
++                    },
++                ),
++                vec![Box::new(ApiKeysWidget::new(ctx))],
++            ));
++        }
+ 
+         categories.push(Category::new(
+             "AWS Bedrock",
+@@ -3497,7 +3508,7 @@ impl SettingsWidget for SuggestedCodeBannersWidget {
+     }
+ 
+     fn should_render(&self, app: &AppContext) -> bool {
+-        is_suggested_code_banners_toggleable(app)
++        crate::features::has_warp_accounts() && is_suggested_code_banners_toggleable(app)
+     }
+ 
+     fn render(
+@@ -4321,7 +4332,7 @@ impl SettingsWidget for ShowOzUpdatesInZeroStateWidget {
+     }
+ 
+     fn should_render(&self, _app: &AppContext) -> bool {
+-        FeatureFlag::AgentView.is_enabled()
++        FeatureFlag::AgentView.is_enabled() && FeatureFlag::Changelog.is_enabled()
+     }
+ 
+     fn render(
+@@ -4492,6 +4503,10 @@ impl SettingsWidget for OrchestrationMessageDisplayModeWidget {
+         "other orchestration messages child agents collapse expand hide display"
+     }
+ 
++    fn should_render(&self, _app: &AppContext) -> bool {
++        crate::features::has_warp_accounts()
++    }
++
+     fn render(
+         &self,
+         view: &Self::View,
+diff --git a/app/src/terminal/view.rs b/app/src/terminal/view.rs
+index 3fae1dc..f6fbf41 100644
+--- a/app/src/terminal/view.rs
++++ b/app/src/terminal/view.rs
+@@ -17829,21 +17829,23 @@ impl TerminalView {
+                     items.push(self.paste_menu_item(ctx));
+                 }
+ 
+-                items.push(MenuItem::Separator);
+-                items.push(
+-                    MenuItemFields::new(share_block_label)
+-                        .with_on_select_action(TerminalAction::ContextMenu(
+-                            ContextMenuAction::OpenShareBlockModal {
+-                                block_index: tail_block_index,
+-                            },
+-                        ))
+-                        .with_key_shortcut_label(keybinding_name_to_display_string(
+-                            "terminal:open_share_block_modal",
+-                            ctx,
+-                        ))
+-                        .with_disabled(is_share_disabled)
+-                        .into_item(),
+-                );
++                if crate::features::has_warp_accounts() {
++                    items.push(MenuItem::Separator);
++                    items.push(
++                        MenuItemFields::new(share_block_label)
++                            .with_on_select_action(TerminalAction::ContextMenu(
++                                ContextMenuAction::OpenShareBlockModal {
++                                    block_index: tail_block_index,
++                                },
++                            ))
++                            .with_key_shortcut_label(keybinding_name_to_display_string(
++                                "terminal:open_share_block_modal",
++                                ctx,
++                            ))
++                            .with_disabled(is_share_disabled)
++                            .into_item(),
++                    );
++                }
+ 
+                 if FeatureFlag::CreatingSharedSessions.is_enabled()
+                     && ContextFlag::CreateSharedSession.is_enabled()
+diff --git a/app/src/terminal/view/init.rs b/app/src/terminal/view/init.rs
+index cd336c0..c68068b 100644
+--- a/app/src/terminal/view/init.rs
++++ b/app/src/terminal/view/init.rs
+@@ -443,7 +443,7 @@ pub fn init(app: &mut AppContext) {
+         ),
+         EditableBinding::new(
+             "terminal:toggle_teams_modal",
+-            "Toggle team workflows modal",
++            "Toggle workflows modal",
+             TerminalAction::OpenWorkflowModal,
+         )
+         .with_key_binding(cmd_or_ctrl_shift("s"))
+@@ -566,6 +566,7 @@ pub fn init(app: &mut AppContext) {
+             "Share selected block",
+             TerminalAction::OpenShareModal,
+         )
++        .with_enabled(crate::features::has_warp_accounts)
+         .with_custom_action(CustomAction::CreateBlockPermalink)
+         .with_context_predicate(
+             id!("Terminal") & eq!("TerminalView_BlockSelectionCardinality", "One"),
+diff --git a/app/src/terminal/view/init_project/mod.rs b/app/src/terminal/view/init_project/mod.rs
+index 877d6b6..a926c66 100644
+--- a/app/src/terminal/view/init_project/mod.rs
++++ b/app/src/terminal/view/init_project/mod.rs
+@@ -43,7 +43,11 @@ use crate::server::telemetry::{
+ use crate::view_components::DismissibleToast;
+ use crate::workspace::ToastStack;
+ 
+-const ONBOARDING_TEXT: &str = "Great - let's begin setting up this project! Would you like to give me permission to index this codebase? It allows me to quickly understand context and provide more targeted solutions when working in this codebase. No code is stored on Warp servers.";
++const ONBOARDING_TEXT: &str = if cfg!(feature = "skip_login") {
++    "Great - let's begin setting up this project!"
++} else {
++    "Great - let's begin setting up this project! Would you like to give me permission to index this codebase? It allows me to quickly understand context and provide more targeted solutions when working in this codebase. No code is stored on Warp servers."
++};
+ const ALREADY_SETUP_TEXT: &str = "It looks like this project has already been initialized. You can re-generate the AGENTS.md for this codebase by clicking the button below.";
+ // Native Warp rules file format.
+ pub const FILES_TO_CHECK: [&str; 2] = ["AGENTS.md", "WARP.md"];
+diff --git a/app/src/terminal/view/init_project/model.rs b/app/src/terminal/view/init_project/model.rs
+index fcdb5c8..45e953b 100644
+--- a/app/src/terminal/view/init_project/model.rs
++++ b/app/src/terminal/view/init_project/model.rs
+@@ -161,13 +161,15 @@ impl InitProjectModel {
+         self.compute_project_scoped_rules_step(&pwd_path, ctx);
+ 
+         // CreateEnvironment step is always Ready (no async computation)
+-        self.set_step(
+-            InitStepKind::CreateEnvironment,
+-            Some(InitStep::new_ready(
++        if crate::features::has_warp_accounts() {
++            self.set_step(
+                 InitStepKind::CreateEnvironment,
+-                InitStepData::CreateEnvironment,
+-            )),
+-        );
++                Some(InitStep::new_ready(
++                    InitStepKind::CreateEnvironment,
++                    InitStepData::CreateEnvironment,
++                )),
++            );
++        }
+ 
+         // Emit welcome step immediately, then progress to next
+         ctx.emit(InitProjectModelEvent::InsertStep(InitStepKind::Welcome));
+diff --git a/app/src/util/links.rs b/app/src/util/links.rs
+index accae31..c25b910 100644
+--- a/app/src/util/links.rs
++++ b/app/src/util/links.rs
+@@ -6,7 +6,13 @@ pub const GITHUB_ISSUES_URL: &str = "https://github.com/warpdotdev/Warp/issues";
+ pub const SLACK_URL: &str = "http://go.warp.dev/join-preview";
+ pub const PRIVACY_POLICY_URL: &str = "https://www.warp.dev/privacy";
+ 
++/// Where a build without Warp accounts sends feedback: this project's own issues.
++pub const ZISCHT_NEW_ISSUE_URL: &str = "https://github.com/cmprmsd/ZischT/issues/new";
++
+ pub fn feedback_form_url() -> String {
++    if !crate::features::has_warp_accounts() {
++        return ZISCHT_NEW_ISSUE_URL.to_string();
++    }
+     let mut url = url::Url::parse("https://github.com/warpdotdev/Warp/issues/new/choose")
+         .expect("Should not fail to parse");
+     if let Some(version) = ChannelState::app_version() {
+diff --git a/app/src/workspace/one_time_modal_model.rs b/app/src/workspace/one_time_modal_model.rs
+index bc419fd..8841774 100644
+--- a/app/src/workspace/one_time_modal_model.rs
++++ b/app/src/workspace/one_time_modal_model.rs
+@@ -939,7 +939,10 @@ impl OneTimeModalModel {
+     }
+ 
+     fn check_and_trigger_feature_intro_modal(&mut self, ctx: &mut ModelContext<Self>) -> bool {
+-        if !AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
++        // The only registered intro announces custom routers.
++        if !AISettings::as_ref(ctx).is_any_ai_enabled(ctx)
++            || !FeatureFlag::CustomModelRouters.is_enabled()
++        {
+             return false;
+         }
+         // Show the first registered feature intro that the user hasn't seen yet
+diff --git a/app/src/workspaces/user_workspaces/billing_workspace_settings.rs b/app/src/workspaces/user_workspaces/billing_workspace_settings.rs
+index 8bbc5d9..1fc3857 100644
+--- a/app/src/workspaces/user_workspaces/billing_workspace_settings.rs
++++ b/app/src/workspaces/user_workspaces/billing_workspace_settings.rs
+@@ -149,7 +149,9 @@ impl UserWorkspaces {
+     /// Note that the value may be incorrect if called before the team's billing metadata has been fetched.
+     /// If voice input support is not compiled into this build, always returns `false`.
+     pub fn is_voice_enabled(&self) -> bool {
++        // Voice is transcribed by Warp's backend.
+         cfg!(feature = "voice_input")
++            && crate::features::has_warp_accounts()
+             && self
+                 .current_workspace()
+                 // If the user has no team, they can toggle Voice (no restrictions).
+@@ -191,7 +193,9 @@ impl UserWorkspaces {
+ 
+         self.current_workspace()
+             .map(|workspace| workspace.billing_metadata.is_byo_endpoint_enabled())
+-            .unwrap_or(true)
++            // Without Warp accounts, models come from the user's own server: an endpoint
++            // stored earlier is neither offered nor sent.
++            .unwrap_or(crate::features::has_warp_accounts())
+     }
+ 
+     /// Whether the current workspace's plan manages BYOK/BYOE centrally.
+diff --git a/app/src/workspaces/user_workspaces/mod.rs b/app/src/workspaces/user_workspaces/mod.rs
+index 750ba5e..b155848 100644
+--- a/app/src/workspaces/user_workspaces/mod.rs
++++ b/app/src/workspaces/user_workspaces/mod.rs
+@@ -1506,6 +1506,10 @@ impl UserWorkspaces {
+ 
+     /// Returns whether codebase context is enabled across all of the user's teams.
+     pub fn is_codebase_context_enabled(&self, app: &AppContext) -> bool {
++        // The index is embedded and stored by Warp's backend.
++        if !crate::features::has_warp_accounts() {
++            return false;
++        }
+         let ai_globally_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
+         match self.teams_allow_codebase_context() {
+             AdminEnablementSetting::Enable => ai_globally_enabled,
+diff --git a/crates/warp_features/src/features_tests.rs b/crates/warp_features/src/features_tests.rs
+index 114fe6a..1e2ede4 100644
+--- a/crates/warp_features/src/features_tests.rs
++++ b/crates/warp_features/src/features_tests.rs
+@@ -71,11 +71,29 @@ fn local_build_disables_features_that_need_warp_hosted_services() {
+         // MCP servers hosted by Warp's backend.
+         FeatureFlag::FactoryMcp,
+         FeatureFlag::PreviewUrlsMcp,
++        // Requests the companion server does not answer.
++        FeatureFlag::CreateEnvironmentSlashCommand,
++        FeatureFlag::SharedBlockTitleGeneration,
++        FeatureFlag::CustomModelRouters,
++        FeatureFlag::RemoteCodebaseIndexing,
++        FeatureFlag::CodebaseIndexPersistence,
++        FeatureFlag::SuggestedRules,
++        FeatureFlag::WebSearchUI,
++        FeatureFlag::LocalComputerUse,
++        FeatureFlag::AgentModeComputerUse,
++        // Warp's changelog.
++        FeatureFlag::Changelog,
+     ] {
+         assert!(LOCAL_BUILD_DISABLED_FLAGS.contains(&flag), "{flag:?}");
+     }
+ }
+ 
++/// Besides indexing, this flag persists project rules, so indexing is switched off elsewhere.
++#[test]
++fn local_build_keeps_the_flag_that_persists_project_rules() {
++    assert!(!LOCAL_BUILD_DISABLED_FLAGS.contains(&FeatureFlag::FullSourceCodeEmbedding));
++}
++
+ #[test]
+ fn locked_flags_cannot_be_switched_back_on() {
+     lock_local_build_disabled_flags();
+diff --git a/crates/warp_features/src/lib.rs b/crates/warp_features/src/lib.rs
+index 511db0f..774bb53 100644
+--- a/crates/warp_features/src/lib.rs
++++ b/crates/warp_features/src/lib.rs
+@@ -1149,6 +1149,7 @@ pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::ViewingSharedSessions,
+     FeatureFlag::SharedWithMe,
+     FeatureFlag::SessionSharingAcls,
++    FeatureFlag::SharedBlockTitleGeneration,
+     FeatureFlag::AgentSharedSessions,
+     FeatureFlag::SharedSessionWriteToLongRunningCommands,
+     // Cloud agents and Oz.
+@@ -1180,6 +1181,9 @@ pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::PeriodicHandoffCheckpoints,
+     FeatureFlag::ShellWidgetHandoff,
+     FeatureFlag::WarpManagedSecrets,
++    FeatureFlag::CreateEnvironmentSlashCommand,
++    FeatureFlag::AgentModeComputerUse,
++    FeatureFlag::LocalComputerUse,
+     // Teams and billing.
+     FeatureFlag::TeamApiKeys,
+     FeatureFlag::UsageBasedPricing,
+@@ -1192,12 +1196,20 @@ pub const LOCAL_BUILD_DISABLED_FLAGS: &[FeatureFlag] = &[
+     FeatureFlag::ChatGPTSubscription,
+     FeatureFlag::SoloUserByok,
+     FeatureFlag::GeminiEnterprise,
++    FeatureFlag::CustomModelRouters,
+     // Services hosted by Warp's backend: its MCP servers, and the helper binary that the
+     // SSH remote server downloads from the configured server onto remote hosts.
+     FeatureFlag::FactoryMcp,
+     FeatureFlag::PreviewUrlsMcp,
+     FeatureFlag::SshRemoteServer,
++    // Requests the user's own server does not answer: remote codebase indexes, the
++    // suggestions of rules, and web tools.
++    FeatureFlag::RemoteCodebaseIndexing,
++    FeatureFlag::CodebaseIndexPersistence,
++    FeatureFlag::SuggestedRules,
++    FeatureFlag::WebSearchUI,
+     // Updates, crash reports and account onboarding.
++    FeatureFlag::Changelog,
+     FeatureFlag::Autoupdate,
+     FeatureFlag::AutoupdateUIRevamp,
+     FeatureFlag::CrashReporting,

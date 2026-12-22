@@ -22,7 +22,11 @@
 #      (it rebuilds the text from the commit below 0017 and fails on any
 #      difference, unclassified literal, dead [[string]] or [[file]] rule or stale test
 #      literal; plain --check on the finished tree only confirms that nothing
-#      is left to rewrite), and this script exports.
+#      is left to rewrite), and this script exports;
+#   4. 0018 and later are hand-written and come after 0017: apply them after
+#      step 3. They change files 0017 touched, so the --from check only passes
+#      on a checkout of the 0017 commit (use --root); on the finished tree run
+#      plain --check. Their new texts must say ZischT already.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/upstream.lock")"

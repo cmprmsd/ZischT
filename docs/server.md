@@ -523,7 +523,7 @@ The terminal knows more agent tools than this server offers. The server offers r
 | Artifacts (`UPLOAD_FILE_ARTIFACT`) | Uploads go to Warp's cloud storage. |
 | Fetching another conversation (`FETCH_CONVERSATION`) | Reads conversations from Warp's cloud; conversations live in the terminal. |
 | Skills (`READ_SKILL`) | Not built. |
-| Web search (no tool type; the profile's `web_search_enabled`) | The server has no search tool, so the terminal's web search switch (on in the default profile) does nothing here. |
+| Web search (no tool type; the profile's `web_search_enabled`) | The server has no search tool, so the terminal's web search switch is hidden. |
 
 Features of the terminal around these that do nothing either:
 
@@ -532,8 +532,17 @@ Features of the terminal around these that do nothing either:
 | Voice input | Not built; it would need a transcription service. |
 | Passive suggestions (suggested prompts, plans and rules) | The server answers with no suggestion. |
 | Titles for shared blocks | Block sharing is switched off. |
-| Cloud conversations and cloud agents | No cloud; the start page's hints about cloud agents do nothing. |
+| Cloud conversations and cloud agents | No cloud. |
 | Drive environment variables and notebooks as automatic context | Only what you attach with `@` is sent. |
+
+These parts of the stock terminal are hidden, because nothing on your server answers them:
+
+- Codebase indexing (settings, `/index`, the indexing step of `/init`): the index is built and stored by Warp's service. The settings page is now called "Projects" and keeps the language servers.
+- Voice input (settings, microphone buttons): Warp transcribes it.
+- Sharing (blocks, links to a conversation or run, titles for shared blocks): the links open Warp's web app.
+- Cloud agents and orchestration (the Cloud agent choice, `/create-environment`, `/orchestrate`, the setup guide and the Source and Environment filters of the Runs panel), web tools and computer use in agent profiles: nothing on your server runs them.
+- Custom inference in the settings (own keys, custom endpoints, custom routers): providers and models are set in the server's `config.toml`. Entries stored earlier are kept in the settings but not sent.
+- Warp's credits (the Usage block, `/usage`), changelog and account deletion: they belong to a Warp account. "Send feedback" (`/feedback` and the button under a failed answer) opens the issues page of ZischT.
 
 ## Drive
 
@@ -634,7 +643,6 @@ Whether a proposed shell command counts as read-only or risky (`is_read_only`, `
 ## What is not there yet
 
 - The tools listed under "Tools that stay unavailable".
-- The agent start page still shows hints about cloud agents. They do nothing in this build.
 - A file search over a directory tree that contains unreadable directories fails as a whole. Search a narrower directory.
 - Suggested commands are checked for hidden characters (zero-width, right-to-left and other invisible formatting characters are refused), but not for look-alike letters from other scripts (homoglyphs): read a suggested command before you run it.
 
