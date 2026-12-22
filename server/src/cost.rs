@@ -153,8 +153,7 @@ impl ModelPrices {
 
     /// The input and output price in US dollars per million tokens.
     pub fn usd_per_million(&self) -> (f64, f64) {
-        let usd = |price: u64| price as f64 * self.usd_rate as f64 / 1e12;
-        (usd(self.base.input), usd(self.base.output))
+        (self.usd(self.base.input), self.usd(self.base.output))
     }
 
     /// One figure to compare models by: three parts input, one part output,
@@ -164,12 +163,39 @@ impl ModelPrices {
         0.75 * input + 0.25 * output
     }
 
-    /// The prices as the model picker shows them; "~" for a price list in
-    /// another currency.
+    /// The prices as the model picker shows them, those for long prompts
+    /// in brackets; "~" for a price list in another currency.
     pub fn describe(&self) -> String {
-        let (input, output) = self.usd_per_million();
         let about = if self.usd_rate == MILLION { "" } else { "~" };
-        format!("{about}{} in / {about}{} out per 1M tokens", dollars(input), dollars(output))
+        let shown = |price: u64| format!("{about}{}", dollars(self.usd(price)));
+        let long = self.long.map(|(above, table)| {
+            format!(
+                " ({} / {} above {})",
+                shown(table.input),
+                shown(table.output),
+                thousands(above)
+            )
+        });
+        format!(
+            "{} in / {} out per 1M tokens{}",
+            shown(self.base.input),
+            shown(self.base.output),
+            long.unwrap_or_default()
+        )
+    }
+
+    /// A price of the list in US dollars.
+    fn usd(&self, price: u64) -> f64 {
+        price as f64 * self.usd_rate as f64 / 1e12
+    }
+}
+
+/// `100k`; a number that is not whole thousands stays as it is.
+fn thousands(tokens: u32) -> String {
+    if tokens > 0 && tokens % 1000 == 0 {
+        format!("{}k", tokens / 1000)
+    } else {
+        tokens.to_string()
     }
 }
 

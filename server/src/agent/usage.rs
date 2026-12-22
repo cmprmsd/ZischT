@@ -228,13 +228,29 @@ pub fn saturate(tokens: u64) -> u32 {
 }
 
 /// The conversation's totals before this request, from the root task's
-/// `server_data`; empty when there are none.
+/// `server_data`; empty when there are none or they cannot be read. The data
+/// comes back from the terminal, so the log says only what kind it was and
+/// how long.
 pub fn previous_totals(request: &Request, root_task_id: &str) -> Totals {
     request
         .task_context
         .as_ref()
         .and_then(|context| context.tasks.iter().find(|task| task.id == root_task_id))
-        .and_then(|task| Totals::from_server_data(&task.server_data))
+        .map(|task| task.server_data.as_str())
+        .filter(|data| !data.is_empty())
+        .map(|data| {
+            Totals::from_server_data(data).unwrap_or_else(|| {
+                let kind = if data.starts_with(USAGE_DATA) {
+                    "usage2"
+                } else if data.starts_with(TOKENS_DATA) {
+                    "tokens"
+                } else {
+                    "unknown"
+                };
+                tracing::warn!("usage_data_unreadable kind={kind} length={}", data.len());
+                Totals::default()
+            })
+        })
         .unwrap_or_default()
 }
 

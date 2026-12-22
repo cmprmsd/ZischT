@@ -103,9 +103,17 @@ fn the_largest_numbers_accepted_do_not_overflow() {
 
 #[test]
 fn prices_are_described_in_dollars() {
-    assert_eq!(haiku().describe(), "$0.10 in / $0.50 out per 1M tokens");
+    assert_eq!(
+        haiku().describe(),
+        "$0.10 in / $0.50 out per 1M tokens ($0.50 / $2.50 above 100k)"
+    );
     let euros = ModelPrices { base: table(1.0, 3.0, 0.2, 1.0, 1.0), long: None, usd_rate: 1_070_000 };
     assert_eq!(euros.describe(), "~$1.07 in / ~$3.21 out per 1M tokens");
+    let long_euros = ModelPrices { long: Some((131_072, table(2.0, 6.0, 0.2, 1.0, 1.0))), ..euros };
+    assert_eq!(
+        long_euros.describe(),
+        "~$1.07 in / ~$3.21 out per 1M tokens (~$2.14 / ~$6.42 above 131072)"
+    );
     let small = ModelPrices { base: table(0.005, 0.0, 0.0, 0.0, 0.0), long: None, usd_rate: 1_000_000 };
     assert_eq!(small.describe(), "$0.0050 in / $0.00 out per 1M tokens");
     assert!((haiku().blended() - 0.2).abs() < 1e-9);

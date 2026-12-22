@@ -1,7 +1,41 @@
+use std::sync::{Arc, Mutex};
+
 use super::*;
 use crate::provider::Role;
 use warp_multi_agent_api::request::TaskContext;
 use warp_multi_agent_api::Task;
+
+/// Collects formatted log output.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Captures log lines of this thread only.
+fn capture(level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .with_max_level(level)
+        .finish();
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
 
 #[test]
 fn the_fraction_is_of_the_window_and_bounded() {
@@ -116,6 +150,30 @@ fn unreadable_server_data_counts_as_none() {
     for data in ["", "something", "zischt-server:tokens=x", "zischt-server:usage2=", "zischt-server:usage2={\"t\":1}"] {
         assert_eq!(stored(data), Totals::default(), "{data}");
     }
+}
+
+#[test]
+fn unreadable_server_data_is_logged_by_kind_and_length_only() {
+    for (data, line) in [
+        ("SECRET", "usage_data_unreadable kind=unknown length=6"),
+        ("zischt-server:tokens=SECRET", "usage_data_unreadable kind=tokens length=27"),
+        (
+            r#"zischt-server:usage2={"t":1,"m":[["p/a","SECRET",null]]}"#,
+            "usage_data_unreadable kind=usage2 length=56",
+        ),
+    ] {
+        let (logs, _guard) = capture(tracing::Level::TRACE);
+        assert_eq!(stored(data), Totals::default());
+        let text = logs.text();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("WARN") && text.trim_end().ends_with(line), "{text}");
+        assert!(!text.contains("SECRET") && !text.contains("p/a"), "{text}");
+    }
+    let (logs, _guard) = capture(tracing::Level::TRACE);
+    for data in ["", "zischt-server:tokens=1234", r#"zischt-server:usage2={"t":0,"m":[]}"#] {
+        stored(data);
+    }
+    assert_eq!(logs.text(), "");
 }
 
 #[test]

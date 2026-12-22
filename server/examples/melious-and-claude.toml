@@ -74,8 +74,8 @@ cache_read = 0.01
 # provider" in docs/server.md.
 #
 # Prices: https://platform.claude.com/docs/en/about-claude/pricing, in US
-# dollars. With a Claude subscription you do not pay these: the figures are
-# then what the same tokens would cost on the API.
+# dollars. The figure is what the same tokens would cost at API list prices.
+# What you actually pay depends on your plan.
 [[providers]]
 name = "claude"
 kind = "claude-code"
