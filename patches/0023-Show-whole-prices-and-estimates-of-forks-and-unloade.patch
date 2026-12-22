@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 19:06:12 +0100
+Subject: [PATCH] Show whole prices, and estimates of forks and unloaded
+ conversations
+
+- The model menu is wide enough for a model's prices, long-prompt prices
+  included, beside the "(selected)" mark, which now comes first.
+- A conversation forked at an exchange drops the usage total stored by the
+  user's server, which covered the turns left out too; the server adds up the
+  records of the turns that were kept.
+- The Runs panel shows the estimate of a conversation that is listed but not
+  loaded, from the usage stored with it.
+- "File issue" under a shell that ended early opens this project's issues, and
+  the description of usage_display_unit says that it has no effect.
+---
+ app/src/ai/agent_conversations_model/entry.rs | 19 +++++-
+ app/src/ai/blocklist/history_model.rs         | 16 ++++-
+ .../history_model/conversation_loader.rs      |  6 ++
+ app/src/ai/blocklist/history_model_tests.rs   | 59 +++++++++++++++++++
+ app/src/ai/blocklist/view_util.rs             | 25 ++++++--
+ app/src/ai/blocklist/view_util_tests.rs       | 23 ++++++++
+ app/src/settings/ai.rs                        |  6 +-
+ app/src/terminal/input/models/data_source.rs  | 32 ++++++----
+ .../terminal/view/shell_terminated_banner.rs  |  4 +-
+ 9 files changed, 164 insertions(+), 26 deletions(-)
+
+diff --git a/app/src/ai/agent_conversations_model/entry.rs b/app/src/ai/agent_conversations_model/entry.rs
+index 34fda75..24d8099 100644
+--- a/app/src/ai/agent_conversations_model/entry.rs
++++ b/app/src/ai/agent_conversations_model/entry.rs
+@@ -433,6 +433,21 @@ fn conversation_cost_in_cents(
+                 .and_then(|metadata| metadata.usage.billed_cost_in_cents())
+         })
+ }
++
++fn conversation_estimate(
++    metadata: &ConversationMetadata,
++    history_model: &BlocklistAIHistoryModel,
++) -> Option<UsageEstimate> {
++    match history_model.conversation(&metadata.nav_data.id) {
++        Some(conversation) => UsageEstimate::of_conversation(conversation),
++        None => {
++            history_model
++                .get_conversation_metadata(&metadata.nav_data.id)?
++                .estimate
++        }
++    }
++}
++
+ fn conversation_artifacts(
+     metadata: &ConversationMetadata,
+     history_model: &BlocklistAIHistoryModel,
+@@ -665,9 +680,7 @@ fn entry_for_conversation_parts(
+             executor: None,
+             request_usage: conversation_request_usage(&metadata, history_model),
+             cost_in_cents: conversation_cost_in_cents(&metadata, history_model),
+-            estimate: history_model
+-                .conversation(&metadata.nav_data.id)
+-                .and_then(UsageEstimate::of_conversation),
++            estimate: conversation_estimate(&metadata, history_model),
+             run_time: None,
+             session_status: None,
+             source: Some(AgentSource::Interactive),
+diff --git a/app/src/ai/blocklist/history_model.rs b/app/src/ai/blocklist/history_model.rs
+index f71c378..7354035 100644
+--- a/app/src/ai/blocklist/history_model.rs
++++ b/app/src/ai/blocklist/history_model.rs
+@@ -29,6 +29,7 @@ use warpui::{AppContext, Entity, EntityId, ModelContext, SingletonEntity};
+ use super::RequestInput;
+ use super::controller::response_stream::ResponseStreamId;
+ use super::persistence::{PersistedAIInput, PersistedAIInputType};
++use super::view_util::UsageEstimate;
+ use crate::GlobalResourceHandlesProvider;
+ use crate::ai::agent::api::ServerConversationToken;
+ use crate::ai::agent::conversation::{
+@@ -82,6 +83,9 @@ pub struct AIConversationMetadata {
+ 
+     pub credits_spent: Option<f32>,
+ 
++    /// What the conversation cost by the user's own server's estimate.
++    pub estimate: Option<UsageEstimate>,
++
+     pub server_conversation_token: Option<ServerConversationToken>,
+ 
+     /// Whether the full conversation data exists in the local database.
+@@ -132,6 +136,7 @@ impl From<&AIConversation> for AIConversationMetadata {
+             last_modified_at,
+             initial_working_directory: conversation.initial_working_directory(),
+             credits_spent: Some(conversation.credits_spent()),
++            estimate: UsageEstimate::of_conversation(conversation),
+             server_conversation_token,
+             has_local_data: true,
+             has_cloud_data,
+@@ -177,6 +182,7 @@ impl AIConversationMetadata {
+             last_modified_at,
+             initial_working_directory,
+             credits_spent,
++            estimate: None,
+             server_conversation_token,
+             has_local_data: false,
+             has_cloud_data: true, // Server metadata implies cloud data exists
+@@ -1967,8 +1973,16 @@ impl BlocklistAIHistoryModel {
+             ));
+         }
+ 
+-        let updated_tasks_with_new_ids =
++        let mut updated_tasks_with_new_ids =
+             update_forked_task_properties(truncated_tasks, prefix, false, title_override);
++        if !crate::features::has_warp_accounts() {
++            // The user's server keeps the conversation's usage total here, which covers the
++            // turns left out as well. Without it the server adds up the `RequestMetadata` of
++            // the retained ones.
++            for task in &mut updated_tasks_with_new_ids {
++                task.server_data.clear();
++            }
++        }
+ 
+         let Some(sqlite_sender) = GlobalResourceHandlesProvider::as_ref(app)
+             .get()
+diff --git a/app/src/ai/blocklist/history_model/conversation_loader.rs b/app/src/ai/blocklist/history_model/conversation_loader.rs
+index 1bad589..6c3c325 100644
+--- a/app/src/ai/blocklist/history_model/conversation_loader.rs
++++ b/app/src/ai/blocklist/history_model/conversation_loader.rs
+@@ -25,6 +25,7 @@ use crate::ai::agent::api::convert_conversation::{
+ use crate::ai::agent::conversation::{
+     AIAgentHarness, AIConversation, ServerAIConversationMetadata,
+ };
++use crate::ai::blocklist::view_util::UsageEstimate;
+ #[cfg(feature = "local_fs")]
+ use crate::persistence::agent::read_agent_conversation_by_id;
+ use crate::server::server_api::ServerApiProvider;
+@@ -660,6 +661,10 @@ impl BlocklistAIHistoryModel {
+                     .as_ref()
+                     .and_then(|data| data.conversation_usage_metadata.as_ref())
+                     .map(|m| m.credits_spent + m.platform_credits_spent);
++                let estimate = conversation_data
++                    .as_ref()
++                    .and_then(|data| data.conversation_usage_metadata.as_ref())
++                    .and_then(UsageEstimate::of_stored_usage);
+                 let artifacts = conversation_data
+                     .as_ref()
+                     .and_then(|data| data.artifacts_json.as_ref())
+@@ -679,6 +684,7 @@ impl BlocklistAIHistoryModel {
+                         last_modified_at: agent_conversation.conversation.last_modified_at,
+                         initial_working_directory,
+                         credits_spent,
++                        estimate,
+                         // If we have a server token, the conversation was synced to cloud
+                         has_cloud_data: server_conversation_token.is_some(),
+                         server_conversation_token,
+diff --git a/app/src/ai/blocklist/history_model_tests.rs b/app/src/ai/blocklist/history_model_tests.rs
+index c407bfa..7886a2e 100644
+--- a/app/src/ai/blocklist/history_model_tests.rs
++++ b/app/src/ai/blocklist/history_model_tests.rs
+@@ -5487,6 +5487,65 @@ fn install_mock_model_event_sender(app: &mut warpui::App) -> std::sync::mpsc::Re
+     receiver
+ }
+ 
++/// The total the user's server keeps in the root task covers the whole source: a fork at an
++/// exchange drops it and keeps the records of the retained turns; a full copy keeps the total.
++#[test]
++fn fork_at_exchange_drops_the_stored_usage_total() {
++    App::test((), |mut app| async move {
++        initialize_settings_for_tests(&mut app);
++        let _receiver = install_mock_model_event_sender(&mut app);
++        let history_model =
++            app.add_singleton_model(|_| BlocklistAIHistoryModel::new(vec![], vec![], &[]));
++
++        let root_task_id = "root-task";
++        let metadata = |id: &str, request_id: &str| {
++            let mut message = agent_output_message(id, root_task_id, request_id, "");
++            message.message = Some(warp_multi_agent_api::message::Message::RequestMetadata(
++                Default::default(),
++            ));
++            message
++        };
++        let mut root_task = create_api_task(
++            root_task_id,
++            vec![
++                create_user_query_message("m1", root_task_id, "req-1", "first"),
++                agent_output_message("m2", root_task_id, "req-1", "one"),
++                metadata("m3", "req-1"),
++                create_user_query_message("m4", root_task_id, "req-2", "second"),
++                agent_output_message("m5", root_task_id, "req-2", "two"),
++                metadata("m6", "req-2"),
++            ],
++        );
++        root_task.server_data = "the total of both turns".to_owned();
++        let source = AIConversation::new_restored(AIConversationId::new(), vec![root_task], None)
++            .expect("source conversation should build");
++        let (source_id, exchange_id) =
++            restore_and_find_exchange(&mut app, &history_model, source, "first");
++
++        history_model.update(&mut app, |model, ctx| {
++            let source = model.conversation(&source_id).unwrap().clone();
++            let forked = model
++                .fork_conversation_at_exchange(&source, exchange_id, false, "[Fork] ", None, ctx)
++                .expect("fork should succeed");
++            let root = forked_root_task(&forked);
++            let ids: Vec<&str> = root.messages.iter().map(|m| m.id.as_str()).collect();
++            assert_eq!(ids, ["m1", "m2", "m3"]);
++            assert_eq!(
++                root.server_data.is_empty(),
++                !crate::features::has_warp_accounts()
++            );
++
++            let copy = model
++                .fork_conversation(&source, "[Fork] ", false, None, ctx)
++                .expect("fork should succeed");
++            assert_eq!(
++                forked_root_task(&copy).server_data,
++                "the total of both turns"
++            );
++        });
++    });
++}
++
+ /// Forking at an exact exchange reconciles exactly the client tool_calls in
+ /// the fork-point exchange: a completed call gets its REAL result pulled
+ /// forward from the source, an in-flight call gets a synthesized `Cancel`
+diff --git a/app/src/ai/blocklist/view_util.rs b/app/src/ai/blocklist/view_util.rs
+index 061caa7..2fdcdb7 100644
+--- a/app/src/ai/blocklist/view_util.rs
++++ b/app/src/ai/blocklist/view_util.rs
+@@ -3,7 +3,7 @@ use std::sync::LazyLock;
+ 
+ use pathfinder_color::ColorU;
+ use pathfinder_geometry::vector::vec2f;
+-use persistence::model::ChargedUsageTotals;
++use persistence::model::{ChargedUsageTotals, ConversationUsageMetadata, ModelTokenUsage};
+ use warp_core::ui::appearance::Appearance;
+ use warp_core::ui::icons::Icon;
+ use warp_core::ui::theme::{AnsiColorIdentifier, Fill, WarpTheme};
+@@ -472,11 +472,26 @@ impl UsageEstimate {
+     /// The whole conversation so far. One last answered by a server without cost estimates has
+     /// only its token counts.
+     pub fn of_conversation(conversation: &AIConversation) -> Option<Self> {
+-        if let Some(totals) = conversation.usage_totals().charged_usage {
+-            return Self::from_totals(&totals);
++        Self::of_usage(
++            conversation.usage_totals().charged_usage.as_ref(),
++            conversation.token_usage(),
++        )
++    }
++
++    /// [`Self::of_conversation`] from the usage stored with a conversation, for one that is
++    /// listed but not loaded.
++    pub fn of_stored_usage(usage: &ConversationUsageMetadata) -> Option<Self> {
++        Self::of_usage(usage.total_charged_usage.as_ref(), &usage.token_usage)
++    }
++
++    fn of_usage(
++        charged_usage: Option<&ChargedUsageTotals>,
++        token_usage: &[ModelTokenUsage],
++    ) -> Option<Self> {
++        if let Some(totals) = charged_usage {
++            return Self::from_totals(totals);
+         }
+-        let tokens = conversation
+-            .token_usage()
++        let tokens = token_usage
+             .iter()
+             .map(|usage| {
+                 u64::from(usage.warp_tokens)
+diff --git a/app/src/ai/blocklist/view_util_tests.rs b/app/src/ai/blocklist/view_util_tests.rs
+index 25cbf65..c0b7174 100644
+--- a/app/src/ai/blocklist/view_util_tests.rs
++++ b/app/src/ai/blocklist/view_util_tests.rs
+@@ -341,6 +341,29 @@ fn usage_estimate_never_shows_unknown_cost_as_free() {
+     );
+ }
+ 
++/// A conversation that is listed but not loaded has only what is stored with it.
++#[test]
++fn usage_estimate_reads_the_stored_usage() {
++    let mut stored = ConversationUsageMetadata::default();
++    assert_eq!(UsageEstimate::of_stored_usage(&stored), None);
++
++    // Answered by a server without cost estimates.
++    stored.token_usage = vec![ModelTokenUsage {
++        byok_tokens: 12_300,
++        ..Default::default()
++    }];
++    let estimate = UsageEstimate::of_stored_usage(&stored).unwrap();
++    assert_eq!(estimate.text(), "12.3k tokens");
++
++    stored.total_charged_usage = Some(ChargedUsageTotals {
++        input_tokens: 12_300,
++        input_cost_in_cents: 36.0,
++        ..Default::default()
++    });
++    let estimate = UsageEstimate::of_stored_usage(&stored).unwrap();
++    assert_eq!(estimate.text(), "~$0.36");
++}
++
+ /// Zero is a price like any other: known, and in dollars.
+ #[test]
+ fn usage_estimate_shows_a_price_of_zero_as_zero_dollars() {
+diff --git a/app/src/settings/ai.rs b/app/src/settings/ai.rs
+index 7c0fc51..9fae2e7 100644
+--- a/app/src/settings/ai.rs
++++ b/app/src/settings/ai.rs
+@@ -688,13 +688,13 @@ settings::macros::implement_setting_for_enum!(
+     settings_value::SettingsValue,
+ )]
+ #[schemars(
+-    description = "Which unit the GUI's usage/spend displays show: credits or dollars.",
++    description = "Unit of the GUI's usage displays. No effect in ZischT: it has no credits and always shows estimates in dollars.",
+     rename_all = "snake_case"
+ )]
+ pub enum UsageDisplayUnit {
+     #[cfg_attr(not(feature = "skip_login"), default)]
+     Credits,
+-    /// The default without Warp accounts, where there are no credits.
++    /// Dollars, the only unit ZischT shows.
+     #[cfg_attr(feature = "skip_login", default)]
+     Dollars,
+ }
+@@ -707,7 +707,7 @@ settings::macros::implement_setting_for_enum!(
+     surface: settings::SettingSurfaces::GUI,
+     private: false,
+     toml_path: "agents.warp_agent.other.usage_display_unit",
+-    description: "Which unit the GUI's usage/spend displays show: credits or dollars.",
++    description: "Unit of the GUI's usage displays. No effect in ZischT: it has no credits and always shows estimates in dollars.",
+ );
+ 
+ impl UsageDisplayUnit {
+diff --git a/app/src/terminal/input/models/data_source.rs b/app/src/terminal/input/models/data_source.rs
+index ee38995..cd3744a 100644
+--- a/app/src/terminal/input/models/data_source.rs
++++ b/app/src/terminal/input/models/data_source.rs
+@@ -122,10 +122,17 @@ impl InlineMenuAction for AcceptModel {
+ 
+     fn details_render_config(app: &AppContext) -> Option<DetailsRenderConfig> {
+         let appearance = Appearance::as_ref(app);
++        // Without Warp accounts the row also holds the model's prices, long-prompt prices
++        // included. A pane too narrow for this and the details shows the list alone.
++        let max_item_ems = if crate::features::has_warp_accounts() {
++            40.
++        } else {
++            80.
++        };
+         let max_item_width = app.font_cache().em_width(
+             appearance.ui_font_family(),
+             inline_styles::font_size(appearance),
+-        ) * 40.;
++        ) * max_item_ems;
+         Some(DetailsRenderConfig {
+             min_required_details_width: Some(model_specs_width(app)),
+             max_result_width: Some(max_item_width),
+@@ -517,17 +524,6 @@ impl SearchItem for ModelSearchItem {
+             );
+         }
+ 
+-        if !crate::features::has_warp_accounts()
+-            && !self.is_custom_router
+-            && let Some(price) = &self.description
+-        {
+-            let price_text =
+-                Text::new_inline(price.clone(), appearance.ui_font_family(), font_size)
+-                    .with_color(secondary_text_color.into())
+-                    .finish();
+-            row = row.with_child(Container::new(price_text).with_margin_left(6.).finish());
+-        }
+-
+         if self.is_selected {
+             let selected_label = "(selected)";
+             let selected_text = Text::new_inline(
+@@ -566,6 +562,18 @@ impl SearchItem for ModelSearchItem {
+             row = row.with_child(Container::new(disabled_text).with_margin_left(6.).finish());
+         }
+ 
++        // Last, so that a row that is too long loses the end of the prices, not a mark.
++        if !crate::features::has_warp_accounts()
++            && !self.is_custom_router
++            && let Some(price) = &self.description
++        {
++            let price_text =
++                Text::new_inline(price.clone(), appearance.ui_font_family(), font_size)
++                    .with_color(secondary_text_color.into())
++                    .finish();
++            row = row.with_child(Container::new(price_text).with_margin_left(6.).finish());
++        }
++
+         if should_show_discount_chip(
+             self.discount_percentage,
+             self.credential_icon.is_some()
+diff --git a/app/src/terminal/view/shell_terminated_banner.rs b/app/src/terminal/view/shell_terminated_banner.rs
+index 2e192d8..eb1d2b4 100644
+--- a/app/src/terminal/view/shell_terminated_banner.rs
++++ b/app/src/terminal/view/shell_terminated_banner.rs
+@@ -213,7 +213,7 @@ impl TerminationType {
+                         .build()
+                         .on_click(|ctx, _, _| {
+                             ctx.dispatch_typed_action(Action::OpenUrl(
+-                                "https://github.com/warpdotdev/Warp/issues/new/choose".to_string(),
++                                crate::util::links::ZISCHT_NEW_ISSUE_URL.to_string(),
+                             ));
+                         })
+                         .finish(),
+@@ -251,7 +251,7 @@ impl TerminationType {
+                         .build()
+                         .on_click(|ctx, _, _| {
+                             ctx.dispatch_typed_action(Action::OpenUrl(
+-                                "https://github.com/warpdotdev/Warp/issues/new/choose".to_string(),
++                                crate::util::links::ZISCHT_NEW_ISSUE_URL.to_string(),
+                             ));
+                         })
+                         .finish(),
