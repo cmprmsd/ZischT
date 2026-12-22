@@ -281,11 +281,7 @@ impl Output {
     }
 
     /// The conversation's usage after the turn.
-    fn usage(
-        &self,
-        context_window: u32,
-        totals: Totals,
-    ) -> ConversationUsage {
+    fn usage(&self, context_window: u32, totals: Totals) -> ConversationUsage {
         let last = self.tally.last.unwrap_or_default();
         ConversationUsage {
             context_window,
@@ -328,7 +324,10 @@ async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>
     // Read on every request, so a rule edited in Drive applies to the next one.
     let rules = if rules_enabled(&request) {
         let loaded = rules::load(&drive).await;
-        Some(rules::select(&loaded, rules::allowance(offer.messages_window)))
+        Some(rules::select(
+            &loaded,
+            rules::allowance(offer.messages_window),
+        ))
     } else {
         None
     };
@@ -734,7 +733,9 @@ async fn respond(
             project,
             rules_section,
         );
-        *environment_range.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = range;
+        *environment_range
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = range;
         if let Some(section) = mcp.system_section() {
             system.push('\n');
             system.push_str(&section);
@@ -899,12 +900,18 @@ async fn respond(
     }
     history::lead_into_new_messages(&mut messages);
     // The section is passed by position, checked here, never searched for.
-    let environment = environment_range.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|range| {
-        messages.first().is_some_and(|first| {
-            first.role == Role::System
-                && first.content.get(range.clone()).is_some_and(|section| section.starts_with(context::ENVIRONMENT_HEADING))
-        })
-    });
+    let environment = environment_range
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .filter(|range| {
+            messages.first().is_some_and(|first| {
+                first.role == Role::System
+                    && first
+                        .content
+                        .get(range.clone())
+                        .is_some_and(|section| section.starts_with(context::ENVIRONMENT_HEADING))
+            })
+        });
     let conversation = (!turn.conversation_id.is_empty())
         .then(|| format!("{}\u{1f}{}", turn.conversation_id, turn.task_id));
     let mut chat = ChatRequest {
@@ -924,8 +931,7 @@ async fn respond(
     loop {
         // A repair round adds the failed round and its answers to the chat,
         // a server-answered round its calls and their answers.
-        if (repairs > 0 || server_rounds > 0) && budget::fit(&mut chat.messages, window).is_err()
-        {
+        if (repairs > 0 || server_rounds > 0) && budget::fit(&mut chat.messages, window).is_err() {
             return Ok(Err(Failure::new(
                 FinishError::ContextWindowExceeded,
                 "context_budget",
@@ -1070,9 +1076,13 @@ async fn compact_conversation(
     let summary = match summary {
         Ok(summary) => summary,
         Err(error) => {
-            return Ok(Err(
-                report_provider_error(error, provider_config, model, output).await?,
-            ))
+            return Ok(Err(report_provider_error(
+                error,
+                provider_config,
+                model,
+                output,
+            )
+            .await?))
         }
     };
     tracing::info!(
@@ -1086,7 +1096,11 @@ async fn compact_conversation(
     output.context_after_summary =
         Some(usage::estimate_message(system) + usage::estimate_message(&summary_message));
     output
-        .summary(&summary, started.elapsed(), history::SUMMARY_DATA.to_owned())
+        .summary(
+            &summary,
+            started.elapsed(),
+            history::SUMMARY_DATA.to_owned(),
+        )
         .await?;
     Ok(Ok(()))
 }
@@ -1124,12 +1138,23 @@ async fn auto_compact(
     }
     // The kept part starts at a user message (`budget::fit` drops whole
     // turns); its source is the one after the part's own user messages.
-    let users = part.iter().filter(|message| message.role == Role::User).count();
+    let users = part
+        .iter()
+        .filter(|message| message.role == Role::User)
+        .count();
     let Some(keep_from) = turn.user_sources.get(users).cloned().flatten() else {
         return Ok(None);
     };
     let started = Instant::now();
-    let summary = summarize(providers, provider_config, summary_model, part, None, output).await?;
+    let summary = summarize(
+        providers,
+        provider_config,
+        summary_model,
+        part,
+        None,
+        output,
+    )
+    .await?;
     let summary = match summary {
         Ok(summary) => summary,
         Err(error) => {
@@ -1151,7 +1176,11 @@ async fn auto_compact(
         .summary(
             &summary,
             started.elapsed(),
-            format!("{}{}{keep_from}", history::SUMMARY_DATA, history::SUMMARY_KEEP_FROM),
+            format!(
+                "{}{}{keep_from}",
+                history::SUMMARY_DATA,
+                history::SUMMARY_KEEP_FROM
+            ),
         )
         .await?;
     let mut compacted = Vec::with_capacity(kept.len() + 2);
@@ -1316,9 +1345,10 @@ async fn provider_round(
         };
         match item {
             None => {
-                output.tally.answer(reported.unwrap_or_else(|| {
-                    usage::estimate_call(chat, &round.text, &round.calls)
-                }));
+                output.tally.answer(
+                    reported
+                        .unwrap_or_else(|| usage::estimate_call(chat, &round.text, &round.calls)),
+                );
                 return Ok(Ok(round));
             }
             Some(Err(error)) => return Ok(Err(error)),
@@ -1415,10 +1445,12 @@ async fn report_provider_error(
             output.notice(format!("{name} answered {message}")).await?;
             Failure::new(FinishError::LlmUnavailable, "http_status", provider_config).status(status)
         }
-        ProviderError::Status { status, message } => {
-            Failure::new(FinishError::Internal(message), "http_status", provider_config)
-                .status(status)
-        }
+        ProviderError::Status { status, message } => Failure::new(
+            FinishError::Internal(message),
+            "http_status",
+            provider_config,
+        )
+        .status(status),
         ProviderError::ContextWindowExceeded => Failure::new(
             FinishError::ContextWindowExceeded,
             "context_window",
@@ -1426,14 +1458,18 @@ async fn report_provider_error(
         ),
         // An error the provider sent inside its stream, in its own words:
         // the user is shown it, the log gets its length only.
-        ProviderError::Other(message) => {
-            Failure::new(FinishError::Internal(message.clone()), "provider_error", provider_config)
-                .cause_chars(&message)
-        }
+        ProviderError::Other(message) => Failure::new(
+            FinishError::Internal(message.clone()),
+            "provider_error",
+            provider_config,
+        )
+        .cause_chars(&message),
         // The server's own words (a key variable's name, a limit): logged.
-        ProviderError::Server(message) => {
-            Failure::new(FinishError::Internal(message.clone()), "server_error", provider_config)
-                .cause(&message)
-        }
+        ProviderError::Server(message) => Failure::new(
+            FinishError::Internal(message.clone()),
+            "server_error",
+            provider_config,
+        )
+        .cause(&message),
     })
 }

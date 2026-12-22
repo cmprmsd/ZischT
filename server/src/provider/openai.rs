@@ -11,8 +11,8 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    CallUsage, ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream, Role,
-    ToolCallRequest,
+    CallUsage, ChatMessage, ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream,
+    Role, ToolCallRequest,
 };
 use crate::config::{ConfigError, MaxTokensField, ProviderConfig};
 
@@ -173,7 +173,11 @@ fn request_body(request: &ChatRequest, usage: bool, max_tokens_field: MaxTokensF
         body[max_tokens_field.name()] = json!(max_tokens);
     }
     if !request.tools.is_empty() {
-        body["tools"] = request.tools.iter().map(super::ToolSpec::wire_json).collect();
+        body["tools"] = request
+            .tools
+            .iter()
+            .map(super::ToolSpec::wire_json)
+            .collect();
     }
     body
 }
@@ -511,7 +515,10 @@ impl StreamState {
         };
         if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
             self.fail(ProviderError::Other(
-                error_message(error).chars().take(ERROR_BODY_CHARS).collect(),
+                error_message(error)
+                    .chars()
+                    .take(ERROR_BODY_CHARS)
+                    .collect(),
             ));
             return;
         }
@@ -585,10 +592,7 @@ impl StreamState {
             Some(position) => position,
             None => {
                 if self.tool_calls.len() >= self.limits.tool_calls {
-                    self.fail_limit(format!(
-                        "more than {} tool calls",
-                        self.limits.tool_calls
-                    ));
+                    self.fail_limit(format!("more than {} tool calls", self.limits.tool_calls));
                     return;
                 }
                 self.tool_calls.push(PartialToolCall {
@@ -628,11 +632,12 @@ impl StreamState {
             } else {
                 call.id
             };
-            self.pending.push_back(Ok(ProviderEvent::ToolCall(ToolCallRequest {
-                id,
-                name: call.name,
-                arguments: call.arguments,
-            })));
+            self.pending
+                .push_back(Ok(ProviderEvent::ToolCall(ToolCallRequest {
+                    id,
+                    name: call.name,
+                    arguments: call.arguments,
+                })));
         }
     }
 }

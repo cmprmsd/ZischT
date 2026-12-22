@@ -18,7 +18,9 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{complete, data, dropped, enabled, head, one_line, printable, title_line, unwrap_answer};
+use super::{
+    complete, data, dropped, enabled, head, one_line, printable, title_line, unwrap_answer,
+};
 use crate::http::AppState;
 
 /// The longest diff sent to the model (the terminal already cuts it to
@@ -136,8 +138,12 @@ pub async fn handler(
         user.push('\n');
     }
     if !body.commit_messages.is_empty() {
-        let newest = &body.commit_messages[body.commit_messages.len().saturating_sub(COMMIT_MESSAGES)..];
-        let lines: Vec<String> = newest.iter().map(|m| one_line(m, COMMIT_MESSAGE_CHARS)).collect();
+        let newest =
+            &body.commit_messages[body.commit_messages.len().saturating_sub(COMMIT_MESSAGES)..];
+        let lines: Vec<String> = newest
+            .iter()
+            .map(|m| one_line(m, COMMIT_MESSAGE_CHARS))
+            .collect();
         user.push_str(&data("The branch's commit messages.", &lines.join("\n")));
         user.push('\n');
     }

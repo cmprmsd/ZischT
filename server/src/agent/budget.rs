@@ -122,8 +122,8 @@ fn fit_turns(
             .ok_or(TooLarge)?;
         if pin_summary && is_summary_message(&messages[start]) {
             // The turn after the summary, unless it is the last one.
-            if let Some(after) = next_turn(messages, start)
-                .filter(|&after| next_turn(messages, after).is_some())
+            if let Some(after) =
+                next_turn(messages, start).filter(|&after| next_turn(messages, after).is_some())
             {
                 start = after;
             }

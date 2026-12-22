@@ -60,8 +60,15 @@ impl Capture {
     /// 0600 (also when it already existed), like the Drive database.
     pub fn open(dir: &Path) -> std::io::Result<Capture> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let file = OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("graphql.jsonl"))?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join("graphql.jsonl"))?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         Ok(Capture {
             file: Arc::new(Mutex::new(file)),
@@ -70,7 +77,13 @@ impl Capture {
 
     /// Appends one line. A failed write is logged (without content) and
     /// otherwise ignored: the capture must never change an answer.
-    fn record(&self, operation: &str, variables: &serde_json::Value, status: StatusCode, response: Option<&serde_json::Value>) {
+    fn record(
+        &self,
+        operation: &str,
+        variables: &serde_json::Value,
+        status: StatusCode,
+        response: Option<&serde_json::Value>,
+    ) {
         let line = serde_json::json!({
             "op": operation,
             "variables": variables,
@@ -79,7 +92,10 @@ impl Capture {
         });
         let mut text = line.to_string();
         text.push('\n');
-        let mut file = self.file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Err(err) = file.write_all(text.as_bytes()) {
             tracing::warn!("capture write failed: {}", err.kind());
         }
@@ -124,17 +140,35 @@ fn routes(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/graphql/v2",
-            post(graphql_handler).layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES)).get(drive::ws::upgrade),
+            post(graphql_handler)
+                .layer(DefaultBodyLimit::max(GRAPHQL_BODY_BYTES))
+                .get(drive::ws::upgrade),
         )
-        .route("/ai/generate_input_suggestions", post(helpers::next_command::handler))
-        .route("/ai/generate_am_query_suggestions", post(helpers::prompt_suggestion::handler))
+        .route(
+            "/ai/generate_input_suggestions",
+            post(helpers::next_command::handler),
+        )
+        .route(
+            "/ai/generate_am_query_suggestions",
+            post(helpers::prompt_suggestion::handler),
+        )
         .route(
             "/ai/generate_code_review_content",
-            post(helpers::commit_text::handler).layer(DefaultBodyLimit::max(CODE_REVIEW_BODY_BYTES)),
+            post(helpers::commit_text::handler)
+                .layer(DefaultBodyLimit::max(CODE_REVIEW_BODY_BYTES)),
         )
-        .route("/api/v1/agent/conversations/{id}/rename", post(helpers::rename::handler))
-        .route("/ai/multi-agent", post(agent::multi_agent).layer(agent_limit))
-        .route("/ai/passive-suggestions", post(agent::passive_suggestions).layer(agent_limit))
+        .route(
+            "/api/v1/agent/conversations/{id}/rename",
+            post(helpers::rename::handler),
+        )
+        .route(
+            "/ai/multi-agent",
+            post(agent::multi_agent).layer(agent_limit),
+        )
+        .route(
+            "/ai/passive-suggestions",
+            post(agent::passive_suggestions).layer(agent_limit),
+        )
         .fallback(unhandled)
         // A known path with another method is as unknown as any other request.
         .method_not_allowed_fallback(unhandled)
@@ -191,7 +225,10 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
     match &state.config.token {
         None => {
             if !host_is_loopback(headers) {
-                tracing::warn!("rejected: Host is not a loopback name path={}", log_field(path));
+                tracing::warn!(
+                    "rejected: Host is not a loopback name path={}",
+                    log_field(path)
+                );
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
@@ -204,7 +241,9 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
                 .unwrap_or("");
             if !token_matches(presented, expected) {
                 if TOKEN_REJECTIONS.due(Instant::now()) {
-                    tracing::warn!("rejected: bad or missing token (reported at most once a minute)");
+                    tracing::warn!(
+                        "rejected: bad or missing token (reported at most once a minute)"
+                    );
                 }
                 return StatusCode::UNAUTHORIZED.into_response();
             }
@@ -259,7 +298,10 @@ fn log_upgrade_attempt(method: &Method, path: &str, headers: &HeaderMap) {
         .iter()
         .filter_map(|name| {
             let value = headers.get(*name)?;
-            Some(format!("{name}={:?}", log_field(&String::from_utf8_lossy(value.as_bytes()))))
+            Some(format!(
+                "{name}={:?}",
+                log_field(&String::from_utf8_lossy(value.as_bytes()))
+            ))
         })
         .collect();
     tracing::debug!(
@@ -314,7 +356,10 @@ impl Throttle {
 
     /// True when the event at `now` should be reported.
     pub(crate) fn due(&self, now: Instant) -> bool {
-        let mut last = self.last.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match *last {
             Some(previous) if now.saturating_duration_since(previous) < self.period => false,
             _ => {
@@ -366,7 +411,9 @@ async fn graphql_handler(
     let from_body = parsed
         .as_ref()
         .and_then(|value| value.get("operationName")?.as_str().map(str::to_owned));
-    let operation = from_body.or_else(|| query.get("op").cloned()).unwrap_or_default();
+    let operation = from_body
+        .or_else(|| query.get("op").cloned())
+        .unwrap_or_default();
     let variables = parsed
         .as_mut()
         .and_then(|value| value.get_mut("variables"))
@@ -385,7 +432,11 @@ async fn graphql_handler(
     // is no connection id, sync §6), PUSH_DELAY after the answer was built.
     let pushed: Vec<Change> = changes.into_iter().filter(is_pushed).collect();
     if !pushed.is_empty() {
-        tracing::debug!("drive_push op={} changes={}", log_field(&operation), pushed.len());
+        tracing::debug!(
+            "drive_push op={} changes={}",
+            log_field(&operation),
+            pushed.len()
+        );
         state.hub.publish_after(PUSH_DELAY, pushed);
     }
     response
@@ -422,13 +473,21 @@ async fn graphql_answer(
         return match result {
             Ok(answer) => (StatusCode::OK, Some(answer.body), answer.changes),
             Err(OpError::BadVariables(reason)) => {
-                tracing::warn!("drive_bad_request op={} reason={}", log_field(operation), log_field(&reason));
+                tracing::warn!(
+                    "drive_bad_request op={} reason={}",
+                    log_field(operation),
+                    log_field(&reason)
+                );
                 (StatusCode::BAD_REQUEST, None, Vec::new())
             }
             // Every storage error is SQLite's own message, a path or a fixed text;
             // none carries object content.
             Err(OpError::Storage(err)) => {
-                tracing::warn!("drive_failed op={} error={}", log_field(operation), log_field(&err.to_string()));
+                tracing::warn!(
+                    "drive_failed op={} error={}",
+                    log_field(operation),
+                    log_field(&err.to_string())
+                );
                 (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new())
             }
         };
@@ -439,7 +498,11 @@ async fn graphql_answer(
     match graphql::graphql_answer(&state.config, operation) {
         Some(answer) => (StatusCode::OK, Some(answer), Vec::new()),
         None => {
-            let shown = if operation.is_empty() { "-".to_owned() } else { log_field(operation) };
+            let shown = if operation.is_empty() {
+                "-".to_owned()
+            } else {
+                log_field(operation)
+            };
             tracing::warn!("unhandled method=POST path=/graphql/v2 operation={shown}");
             (StatusCode::NOT_FOUND, None, Vec::new())
         }

@@ -324,7 +324,10 @@ fn left_out_rule_names_are_cut_and_counted_against_the_allowance() {
     ];
     let text = select(&rules, 400).section.unwrap();
     assert!(text.contains("2 rules were left out"), "{text}");
-    assert!(!text.contains("gone-a") && !text.contains("gone-b"), "{text}");
+    assert!(
+        !text.contains("gone-a") && !text.contains("gone-b"),
+        "{text}"
+    );
     // With room for one name, one is named and the other counted.
     let text = select(&rules, 408).section.unwrap();
     assert!(text.contains("\"gone-a\" and 1 more"), "{text}");

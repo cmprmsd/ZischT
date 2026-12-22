@@ -17,14 +17,16 @@ use zischt_server::provider::{ChatMessage, ChatRequest, Provider, ProviderEvent,
 async fn recording_server(reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = Router::new()
-        .fallback(move |State(seen): State<Arc<Mutex<Vec<String>>>>, request: Request| async move {
-            seen.lock().unwrap().push(request.uri().to_string());
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "text/event-stream")
-                .body(Body::from(reply))
-                .unwrap()
-        })
+        .fallback(
+            move |State(seen): State<Arc<Mutex<Vec<String>>>>, request: Request| async move {
+                seen.lock().unwrap().push(request.uri().to_string());
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(reply))
+                    .unwrap()
+            },
+        )
         .with_state(Arc::clone(&seen));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -43,7 +45,14 @@ async fn proxy_variables_are_ignored() {
     )
     .await;
     let proxy = format!("http://{proxy_address}");
-    for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
         std::env::set_var(name, &proxy);
     }
     for name in ["NO_PROXY", "no_proxy"] {
@@ -70,7 +79,14 @@ async fn proxy_variables_are_ignored() {
     };
     let events: Vec<_> = provider.stream(request).await.unwrap().collect().await;
 
-    assert_eq!(events, vec![Ok(ProviderEvent::TextDelta("direct".to_owned()))]);
+    assert_eq!(
+        events,
+        vec![Ok(ProviderEvent::TextDelta("direct".to_owned()))]
+    );
     assert_eq!(provider_seen.lock().unwrap().len(), 1);
-    assert!(proxy_seen.lock().unwrap().is_empty(), "{:?}", proxy_seen.lock().unwrap());
+    assert!(
+        proxy_seen.lock().unwrap().is_empty(),
+        "{:?}",
+        proxy_seen.lock().unwrap()
+    );
 }

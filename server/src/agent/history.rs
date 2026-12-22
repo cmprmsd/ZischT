@@ -180,9 +180,8 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
             // A tool result goes back to the task that made the call.
             let echo_task = match &payload {
                 message::Message::ToolCallResult(result) => {
-                    task_of_call(tasks, &result.tool_call_id).map_or(task_id.as_str(), |task| {
-                        task.id.as_str()
-                    })
+                    task_of_call(tasks, &result.tool_call_id)
+                        .map_or(task_id.as_str(), |task| task.id.as_str())
                 }
                 _ => task_id.as_str(),
             };
@@ -206,9 +205,11 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
             message.message = Some(message::Message::ToolCallResult(message::ToolCallResult {
                 tool_call_id: call_id.to_owned(),
                 context: None,
-                result: Some(message::tool_call_result::Result::Subagent(SubagentResult {
-                    payload: transcript(task, &echoes, &mcp, send_input),
-                })),
+                result: Some(message::tool_call_result::Result::Subagent(
+                    SubagentResult {
+                        payload: transcript(task, &echoes, &mcp, send_input),
+                    },
+                )),
             }));
             message
         })
@@ -219,7 +220,12 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         .input
         .as_ref()
         .and_then(|input| input.context.clone())
-        .or_else(|| messages.iter().rev().find_map(|message| message_context(message)));
+        .or_else(|| {
+            messages
+                .iter()
+                .rev()
+                .find_map(|message| message_context(message))
+        });
     // The model gets the newest summary in place of what it summarised.
     let (summarised, messages) = from_last_summary(messages);
     let summarised_any = messages.first().is_some_and(|message| is_summary(message));
@@ -282,7 +288,11 @@ pub fn read_request(request: &Request, ids: &mut dyn IdSource, vision: bool) -> 
         todos,
         // History calls of MCP tools were named with the catalogue above; a
         // CLI sub-task is offered none (they are not CLI agent tools).
-        mcp: if in_subtask { McpCatalogue::default() } else { mcp },
+        mcp: if in_subtask {
+            McpCatalogue::default()
+        } else {
+            mcp
+        },
         history,
         user_sources,
         window_limit,
@@ -318,7 +328,11 @@ enum Target<'a> {
 /// message (the terminal resumes the sub-task while the agent controls the
 /// command, `controller.rs:2999-3011`), else to the root.
 fn target<'a>(request: &Request, tasks: &'a [Task], root_task_id: &str) -> Target<'a> {
-    let inputs = match request.input.as_ref().and_then(|input| input.r#type.as_ref()) {
+    let inputs = match request
+        .input
+        .as_ref()
+        .and_then(|input| input.r#type.as_ref())
+    {
         Some(Type::UserInputs(inputs)) => inputs.inputs.as_slice(),
         Some(Type::ResumeConversation(_)) => {
             let last_call = tasks
@@ -540,7 +554,8 @@ pub const NEW_MESSAGE: &str = "The user's new message:";
 /// a closed sub-task's transcript), not the user's words.
 fn is_record(message: &ChatMessage) -> bool {
     message.role == Role::User
-        && (message.content.starts_with(SUMMARY_NOTE) || message.content.starts_with(TRANSCRIPT_NOTE))
+        && (message.content.starts_with(SUMMARY_NOTE)
+            || message.content.starts_with(TRANSCRIPT_NOTE))
 }
 
 /// Ends every record directly followed by the user's text (a user message
@@ -554,7 +569,9 @@ pub fn lead_into_new_messages(messages: &mut [ChatMessage]) {
         let user_text = next.role == Role::User && !is_record(next) && next.content != CONTINUE;
         let previous = &messages[index - 1];
         if user_text && is_record(previous) && !previous.content.ends_with(NEW_MESSAGE) {
-            messages[index - 1].content.push_str(&format!("\n\n{NEW_MESSAGE}"));
+            messages[index - 1]
+                .content
+                .push_str(&format!("\n\n{NEW_MESSAGE}"));
         }
     }
 }
@@ -580,7 +597,10 @@ fn linearize<'a>(
         .map(|task| (task.id.as_str(), task.messages.iter().collect()))
         .collect();
     for message in closing.iter().chain(echoes) {
-        lists.entry(message.task_id.as_str()).or_default().push(message);
+        lists
+            .entry(message.task_id.as_str())
+            .or_default()
+            .push(message);
     }
     let results: HashMap<&str, &Message> = lists
         .values()
@@ -664,7 +684,11 @@ fn from_last_summary(messages: Vec<&Message>) -> (Vec<&Message>, Vec<&Message>) 
         .strip_prefix(SUMMARY_DATA)
         .and_then(|data| data.strip_prefix(SUMMARY_KEEP_FROM))
         .filter(|id| !id.is_empty())
-        .and_then(|id| messages[..summary].iter().position(|message| message.id == id))
+        .and_then(|id| {
+            messages[..summary]
+                .iter()
+                .position(|message| message.id == id)
+        })
         .unwrap_or(summary);
     let summarised = messages[..keep_from].to_vec();
     let kept = std::iter::once(messages[summary])
@@ -710,7 +734,9 @@ pub fn summary_message(summary: &str) -> ChatMessage {
 /// each time, never stored in the summary.
 pub fn add_current_todos(summary: &mut ChatMessage, todos: &TodoLists) {
     if let Some(listing) = todos.listing() {
-        summary.content.push_str(&format!("\n\n{CURRENT_TODOS}\n{listing}"));
+        summary
+            .content
+            .push_str(&format!("\n\n{CURRENT_TODOS}\n{listing}"));
     }
 }
 
@@ -987,7 +1013,10 @@ fn push_chat_message(
             if !result.payload.trim().is_empty() {
                 chat.push(plain(
                     Role::User,
-                    &format!("{TRANSCRIPT_NOTE}\n{}", attachments::fenced(&result.payload)),
+                    &format!(
+                        "{TRANSCRIPT_NOTE}\n{}",
+                        attachments::fenced(&result.payload)
+                    ),
                 ));
             }
         }
@@ -1079,7 +1108,12 @@ fn report_the_command_that_ran(chat: &mut [ChatMessage], result: &message::ToolC
         .iter_mut()
         .rev()
         .find(|message| message.role == Role::Assistant)
-        .and_then(|assistant| assistant.tool_calls.iter_mut().find(|call| call.id == result.tool_call_id))
+        .and_then(|assistant| {
+            assistant
+                .tool_calls
+                .iter_mut()
+                .find(|call| call.id == result.tool_call_id)
+        })
     else {
         return;
     };

@@ -145,7 +145,10 @@ fn user_message(body: &Body) -> Option<String> {
         .and_then(|text| serde_json::from_str::<SystemContext>(text).ok())
     {
         let name = shell.shell_name.as_deref().map(|name| one_line(name, 40));
-        let os = shell.os.and_then(|os| os.distribution.or(os.category)).map(|os| one_line(&os, 40));
+        let os = shell
+            .os
+            .and_then(|os| os.distribution.or(os.category))
+            .map(|os| one_line(&os, 40));
         match (name, os) {
             (Some(name), Some(os)) => message.push_str(&format!("Shell: {name} on {os}.\n")),
             (Some(name), None) => message.push_str(&format!("Shell: {name}.\n")),

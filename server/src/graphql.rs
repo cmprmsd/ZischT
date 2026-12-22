@@ -6,7 +6,13 @@ use serde_json::{json, Value};
 use crate::config::Config;
 use crate::cost::ModelPrices;
 
-const MODEL_CATEGORIES: [&str; 5] = ["agentMode", "planning", "coding", "cliAgent", "computerUseAgent"];
+const MODEL_CATEGORIES: [&str; 5] = [
+    "agentMode",
+    "planning",
+    "coding",
+    "cliAgent",
+    "computerUseAgent",
+];
 
 /// The response body for `operation`, or `None` when the server does not answer it.
 ///
@@ -55,7 +61,11 @@ fn request_limit_info() -> Value {
 /// dearest configured model. The terminal shows no bars for the zeros, which
 /// stand for "not rated".
 fn cost_spec(prices: &ModelPrices, dearest: f64) -> Value {
-    let cost = if dearest > 0.0 { prices.blended() / dearest } else { 0.0 };
+    let cost = if dearest > 0.0 {
+        prices.blended() / dearest
+    } else {
+        0.0
+    };
     json!({"cost": cost, "quality": 0.0, "speed": 0.0})
 }
 

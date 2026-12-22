@@ -6,10 +6,14 @@ fn todos(arguments: Value) -> Vec<Todo> {
 
 fn ids(operation: &Operation) -> Vec<String> {
     match operation {
-        Operation::CreateTodoList(create) => create.initial_todos.iter().map(|t| t.id.clone()).collect(),
-        Operation::UpdatePendingTodos(update) => {
-            update.updated_pending_todos.iter().map(|t| t.id.clone()).collect()
+        Operation::CreateTodoList(create) => {
+            create.initial_todos.iter().map(|t| t.id.clone()).collect()
         }
+        Operation::UpdatePendingTodos(update) => update
+            .updated_pending_todos
+            .iter()
+            .map(|t| t.id.clone())
+            .collect(),
         Operation::MarkTodosCompleted(marked) => marked.todo_ids.clone(),
     }
 }
@@ -18,7 +22,10 @@ fn ids(operation: &Operation) -> Vec<String> {
 fn bounds_are_repaired() {
     let item = |title: &str| json!({"title": title, "status": "pending"});
     let many: Vec<Value> = (0..51).map(|n| item(&format!("step {n}"))).collect();
-    assert!(parse(&json!({"todos": many}).to_string()).unwrap_err().message.contains("50"));
+    assert!(parse(&json!({"todos": many}).to_string())
+        .unwrap_err()
+        .message
+        .contains("50"));
     let fifty: Vec<Value> = (0..50).map(|n| item(&format!("step {n}"))).collect();
     assert_eq!(todos(json!({ "todos": fifty })).len(), 50);
 
@@ -27,12 +34,22 @@ fn bounds_are_repaired() {
     assert!(parse(&json!({"todos": [item(&"t".repeat(200))]}).to_string()).is_ok());
     let two_lines = parse(&json!({"todos": [item("a\nb")]}).to_string());
     assert!(two_lines.unwrap_err().message.contains("one line"));
-    let described = json!({"todos": [{"title": "a", "status": "pending", "description": "d".repeat(1_001)}]});
-    assert!(parse(&described.to_string()).unwrap_err().message.contains("1000"));
+    let described =
+        json!({"todos": [{"title": "a", "status": "pending", "description": "d".repeat(1_001)}]});
+    assert!(parse(&described.to_string())
+        .unwrap_err()
+        .message
+        .contains("1000"));
     let status = json!({"todos": [{"title": "a", "status": "done"}]});
-    assert!(parse(&status.to_string()).unwrap_err().message.contains("in_progress"));
+    assert!(parse(&status.to_string())
+        .unwrap_err()
+        .message
+        .contains("in_progress"));
     let twice = json!({"todos": [{"id": "x", "title": "a"}, {"id": "x", "title": "b"}]});
-    assert!(parse(&twice.to_string()).unwrap_err().message.contains("two todos"));
+    assert!(parse(&twice.to_string())
+        .unwrap_err()
+        .message
+        .contains("two todos"));
     assert!(parse("{}").is_err());
 }
 
@@ -99,11 +116,23 @@ fn changed_pending_items_replace_the_pending_list() {
 #[test]
 fn reopening_or_a_new_list_starts_a_new_list() {
     let mut lists = TodoLists::default();
-    lists.update(todos(json!({"todos": [{"title": "a", "status": "completed"}]})));
-    let operations = lists.update(todos(json!({"todos": [{"id": "t1", "title": "a", "status": "pending"}]})));
-    assert!(matches!(operations[0], Operation::CreateTodoList(_)), "{operations:?}");
-    let operations = lists.update(todos(json!({"todos": [{"title": "other", "status": "pending"}]})));
-    assert!(matches!(operations[0], Operation::CreateTodoList(_)), "{operations:?}");
+    lists.update(todos(
+        json!({"todos": [{"title": "a", "status": "completed"}]}),
+    ));
+    let operations = lists.update(todos(
+        json!({"todos": [{"id": "t1", "title": "a", "status": "pending"}]}),
+    ));
+    assert!(
+        matches!(operations[0], Operation::CreateTodoList(_)),
+        "{operations:?}"
+    );
+    let operations = lists.update(todos(
+        json!({"todos": [{"title": "other", "status": "pending"}]}),
+    ));
+    assert!(
+        matches!(operations[0], Operation::CreateTodoList(_)),
+        "{operations:?}"
+    );
     assert_eq!(ids(&operations[0]), ["t2"]);
 }
 
@@ -155,15 +184,28 @@ fn the_listing_is_at_most_4000_characters() {
         .collect();
     lists.update(todos(json!({ "todos": many })));
     let listing = lists.listing().unwrap();
-    assert!(listing.chars().count() <= 4_000, "{}", listing.chars().count());
-    assert!(listing.chars().count() > 3_950, "{}", listing.chars().count());
-    assert!(listing.contains(crate::agent::attachments::TRUNCATED), "{listing}");
+    assert!(
+        listing.chars().count() <= 4_000,
+        "{}",
+        listing.chars().count()
+    );
+    assert!(
+        listing.chars().count() > 3_950,
+        "{}",
+        listing.chars().count()
+    );
+    assert!(
+        listing.contains(crate::agent::attachments::TRUNCATED),
+        "{listing}"
+    );
     // The start and the end are kept.
     assert!(listing.starts_with("- 00-"), "{listing}");
     assert!(listing.contains("49 tttt"), "{listing}");
     // A small list is whole.
     let mut small = TodoLists::default();
-    small.update(todos(json!({"todos": [{"title": "One", "status": "pending"}]})));
+    small.update(todos(
+        json!({"todos": [{"title": "One", "status": "pending"}]}),
+    ));
     assert_eq!(small.listing().unwrap(), "- t1 [in_progress] One");
 }
 

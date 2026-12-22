@@ -103,7 +103,9 @@ pub fn system_message_parts(
     if let Some(context) = context.filter(|context| project_file_count(context) > 0) {
         message.push('\n');
         match project {
-            ProjectFiles::Within(allowance) => message.push_str(&project_section(context, allowance)),
+            ProjectFiles::Within(allowance) => {
+                message.push_str(&project_section(context, allowance))
+            }
             ProjectFiles::LeftOut => message.push_str(PROJECT_LEFT_OUT_FOR_WINDOW),
         }
         message.push('\n');
@@ -227,7 +229,11 @@ fn project_section(context: &InputContext, allowance: usize) -> String {
             left_out.push(path);
             continue;
         }
-        let content = if size > left { cut(content, left) } else { content.to_owned() };
+        let content = if size > left {
+            cut(content, left)
+        } else {
+            content.to_owned()
+        };
         left = left.saturating_sub(size);
         let _ = write!(
             text,

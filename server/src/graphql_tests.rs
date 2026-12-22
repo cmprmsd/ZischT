@@ -102,7 +102,13 @@ fn model_choices_list_every_configured_model() {
             model("melious/glm-5.3", "GLM 5.3", true, 200000),
             model("local/qwen", "qwen", false, 128000)],
         "preferredCodexModelId":null});
-    for category in ["agentMode", "planning", "coding", "cliAgent", "computerUseAgent"] {
+    for category in [
+        "agentMode",
+        "planning",
+        "coding",
+        "cliAgent",
+        "computerUseAgent",
+    ] {
         assert_eq!(choice[category], expected, "{category}");
     }
     assert_eq!(choice.as_object().unwrap().len(), 5);
@@ -148,12 +154,25 @@ price = { input = 1.0, output = 3.0 }
     )
     .unwrap();
     let answer = graphql_answer(&config, "GetFeatureModelChoices").unwrap();
-    let choices = &answer["data"]["user"]["user"]["workspaces"][0]["featureModelChoice"]["agentMode"]["choices"];
-    assert_eq!(choices[0]["description"], json!("$2.00 in / $10.00 out per 1M tokens"));
+    let choices = &answer["data"]["user"]["user"]["workspaces"][0]["featureModelChoice"]
+        ["agentMode"]["choices"];
+    assert_eq!(
+        choices[0]["description"],
+        json!("$2.00 in / $10.00 out per 1M tokens")
+    );
     // Quality and speed are not rated.
-    assert_eq!(choices[0]["spec"], json!({"cost": 1.0, "quality": 0.0, "speed": 0.0}));
-    assert_eq!((&choices[1]["description"], &choices[1]["spec"]), (&Value::Null, &Value::Null));
-    assert_eq!(choices[2]["description"], json!("~$1.07 in / ~$3.21 out per 1M tokens"));
+    assert_eq!(
+        choices[0]["spec"],
+        json!({"cost": 1.0, "quality": 0.0, "speed": 0.0})
+    );
+    assert_eq!(
+        (&choices[1]["description"], &choices[1]["spec"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        choices[2]["description"],
+        json!("~$1.07 in / ~$3.21 out per 1M tokens")
+    );
     // (0.75 * 1.07 + 0.25 * 3.21) / (0.75 * 2 + 0.25 * 10)
     let cost = choices[2]["spec"]["cost"].as_f64().unwrap();
     assert!((cost - 1.605 / 4.0).abs() < 1e-9, "{cost}");

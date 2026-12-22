@@ -411,7 +411,9 @@ impl McpCatalogue {
         let mut narrowed = self.clone();
         narrowed.read_chars = self.read_chars.min(max_chars / 2);
         let read = narrowed.read_spec().map_or(0, |spec| spec_chars(&spec));
-        narrowed.offered = self.offered.min(self.count_within(max_chars.saturating_sub(read)));
+        narrowed.offered = self
+            .offered
+            .min(self.count_within(max_chars.saturating_sub(read)));
         narrowed
     }
 
@@ -512,7 +514,8 @@ impl McpCatalogue {
         if uri.is_empty() {
             return Err(format!(
                 "Invalid arguments for {READ_RESOURCE}: give the uri of a listed resource."
-            ).into());
+            )
+            .into());
         }
         let server_name = arguments.get("server").and_then(Value::as_str);
         let matching: Vec<&Resource> = self.resources.iter().filter(|r| r.uri == uri).collect();
@@ -745,15 +748,15 @@ fn object_arguments(name: &str, arguments: &str) -> Result<Map<String, Value>, C
     if arguments.trim().is_empty() {
         return Ok(Map::new());
     }
-    let value: Value = serde_json::from_str(arguments)
-        .map_err(CallError::bad_json)?;
+    let value: Value = serde_json::from_str(arguments).map_err(CallError::bad_json)?;
     match value {
         Value::Object(map) => Ok(map),
         Value::Null => Ok(Map::new()),
         _ => Err(format!(
             "Invalid arguments for {name}: give a JSON object of named arguments, such as {{}} \
              for none."
-        ).into()),
+        )
+        .into()),
     }
 }
 

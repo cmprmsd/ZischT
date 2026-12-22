@@ -64,9 +64,15 @@ const DEFAULT_PROTOCOL: &str = "2025-11-25";
 pub fn tool_aliases(names: &[&str]) -> Vec<String> {
     let plain = |name: &str| {
         (1..=MAX_LISTED_NAME).contains(&name.len())
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     };
-    let mut used: HashSet<String> = names.iter().filter(|n| plain(n)).map(|n| n.to_string()).collect();
+    let mut used: HashSet<String> = names
+        .iter()
+        .filter(|n| plain(n))
+        .map(|n| n.to_string())
+        .collect();
     names
         .iter()
         .map(|name| {
@@ -75,7 +81,13 @@ pub fn tool_aliases(names: &[&str]) -> Vec<String> {
             }
             let sanitised: String = name
                 .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .collect();
             let hash = super::sha256_hex(name.as_bytes());
             let mut length = ALIAS_HASH;
@@ -121,7 +133,9 @@ impl BridgeCall {
     /// Answers the call with the tool's result; false when its request is
     /// gone (the client closed it).
     pub fn answer(mut self, text: String) -> bool {
-        self.reply.take().is_some_and(|reply| reply.send(Reply::Result(text)).is_ok())
+        self.reply
+            .take()
+            .is_some_and(|reply| reply.send(Reply::Result(text)).is_ok())
     }
 
     /// Answers the call with a JSON-RPC error.
@@ -223,7 +237,9 @@ impl Drop for Session {
 // The secret and the id are not shown.
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Session").field("port", &self.port).finish_non_exhaustive()
+        f.debug_struct("Session")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
     }
 }
 
@@ -257,7 +273,12 @@ impl Bridge {
             }
             tracing::warn!("the tool bridge for claude had stopped; starting it again");
         }
-        let running = start(Arc::clone(&self.sessions), self.max_connections, self.read_timeout).await?;
+        let running = start(
+            Arc::clone(&self.sessions),
+            self.max_connections,
+            self.read_timeout,
+        )
+        .await?;
         let port = running.port;
         *listener = Some(running);
         Ok(port)
@@ -277,10 +298,9 @@ impl Bridge {
     /// Registers a session offering `tools`, starting the listener first if
     /// there is none.
     pub async fn session(&self, tools: &[ToolSpec]) -> Result<Session, ProviderError> {
-        let port = self
-            .running_port()
-            .await
-            .map_err(|error| ProviderError::Server(format!("cannot open the tool bridge for claude: {error}")))?;
+        let port = self.running_port().await.map_err(|error| {
+            ProviderError::Server(format!("cannot open the tool bridge for claude: {error}"))
+        })?;
         let (calls_tx, calls) = mpsc::unbounded_channel();
         let (ended_tx, ended) = watch::channel(());
         let id = random_hex();
@@ -325,7 +345,10 @@ impl Bridge {
 
     /// The listener's port, once started (`None` while it is starting).
     pub fn port(&self) -> Option<u16> {
-        self.listener.try_lock().ok().and_then(|running| running.as_ref().map(|r| r.port))
+        self.listener
+            .try_lock()
+            .ok()
+            .and_then(|running| running.as_ref().map(|r| r.port))
     }
 }
 
@@ -338,7 +361,11 @@ struct Shared {
 }
 
 /// Binds `127.0.0.1:0` and serves the bridge there.
-async fn start(sessions: Sessions, max_connections: usize, read_timeout: Duration) -> std::io::Result<Running> {
+async fn start(
+    sessions: Sessions,
+    max_connections: usize,
+    read_timeout: Duration,
+) -> std::io::Result<Running> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let port = listener.local_addr()?.port();
     let shared = Shared {
@@ -379,7 +406,10 @@ impl Listener for Limited {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Conn, SocketAddr) {
-        let permit = Arc::clone(&self.slots).acquire_owned().await.expect("the semaphore is never closed");
+        let permit = Arc::clone(&self.slots)
+            .acquire_owned()
+            .await
+            .expect("the semaphore is never closed");
         loop {
             match self.inner.accept().await {
                 Ok((stream, addr)) => {
@@ -435,7 +465,11 @@ struct Conn {
 }
 
 impl AsyncRead for Conn {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
         let poll = Pin::new(&mut this.stream).poll_read(cx, buf);
         if poll.is_ready() {
@@ -463,7 +497,11 @@ impl AsyncRead for Conn {
 }
 
 impl AsyncWrite for Conn {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
     }
 
@@ -502,8 +540,14 @@ async fn guard(
     next: Next,
 ) -> Response {
     let _busy = Busy::new(&conn.0);
-    let host = request.headers().get(header::HOST).and_then(|value| value.to_str().ok());
-    let expected = [format!("127.0.0.1:{}", shared.port), format!("localhost:{}", shared.port)];
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let expected = [
+        format!("127.0.0.1:{}", shared.port),
+        format!("localhost:{}", shared.port),
+    ];
     if !host.is_some_and(|host| expected.iter().any(|e| e == host)) {
         tracing::debug!("mcp_bridge status=403 reason=host");
         return StatusCode::FORBIDDEN.into_response();
@@ -567,8 +611,15 @@ async fn handle(
         Method::POST => {}
         Method::DELETE => return StatusCode::OK.into_response(),
         _ => {
-            tracing::debug!("mcp_bridge method={} status=405", log_field(method.as_str()));
-            return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST, DELETE")]).into_response();
+            tracing::debug!(
+                "mcp_bridge method={} status=405",
+                log_field(method.as_str())
+            );
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(header::ALLOW, "POST, DELETE")],
+            )
+                .into_response();
         }
     }
     let too_large = headers
@@ -579,21 +630,31 @@ async fn handle(
     if too_large {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let bytes = match tokio::time::timeout(shared.read_timeout, axum::body::to_bytes(body, MAX_BODY)).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-    };
+    let bytes =
+        match tokio::time::timeout(shared.read_timeout, axum::body::to_bytes(body, MAX_BODY)).await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        };
     let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
         return rpc_error(StatusCode::BAD_REQUEST, Value::Null, -32700, "parse error");
     };
     let Some(object) = request.as_object() else {
-        return rpc_error(StatusCode::BAD_REQUEST, Value::Null, -32600, "invalid request");
+        return rpc_error(
+            StatusCode::BAD_REQUEST,
+            Value::Null,
+            -32600,
+            "invalid request",
+        );
     };
     let rpc_method = object.get("method").and_then(Value::as_str);
     let Some(rpc_id) = object.get("id").cloned() else {
         // A notification, or a response to a request the bridge never makes.
-        tracing::debug!("mcp_bridge notification={}", log_field(rpc_method.unwrap_or("-")));
+        tracing::debug!(
+            "mcp_bridge notification={}",
+            log_field(rpc_method.unwrap_or("-"))
+        );
         return StatusCode::ACCEPTED.into_response();
     };
     let Some(rpc_method) = rpc_method else {
@@ -607,8 +668,14 @@ async fn handle(
                 .and_then(Value::as_str)
                 .unwrap_or(DEFAULT_PROTOCOL)
                 .to_owned();
-            let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("-");
-            let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("-");
+            let client = params
+                .pointer("/clientInfo/name")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let agent = headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("-");
             tracing::debug!(
                 "mcp_bridge method=initialize protocol={} client={} user_agent={}",
                 log_field(&protocol),
@@ -643,8 +710,18 @@ async fn handle(
 
 /// Hands the call to the session and holds the request until the session
 /// ends; then the connection is dropped without an answer.
-async fn hold_call(sessions: &Sessions, id: &str, found: Found, rpc_id: Value, params: &Value) -> Response {
-    let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
+async fn hold_call(
+    sessions: &Sessions,
+    id: &str,
+    found: Found,
+    rpc_id: Value,
+    params: &Value,
+) -> Response {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let arguments = params
         .get("arguments")
         .cloned()
@@ -715,7 +792,10 @@ async fn hold_call(sessions: &Sessions, id: &str, found: Found, rpc_id: Value, p
 }
 
 fn rpc_result(id: Value, result: Value) -> Response {
-    json_response(StatusCode::OK, json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    json_response(
+        StatusCode::OK,
+        json!({"jsonrpc": "2.0", "id": id, "result": result}),
+    )
 }
 
 fn rpc_error(status: StatusCode, id: Value, code: i64, message: &str) -> Response {
@@ -726,7 +806,12 @@ fn rpc_error(status: StatusCode, id: Value, code: i64, message: &str) -> Respons
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
-    (status, [(header::CONTENT_TYPE, "application/json")], body.to_string()).into_response()
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

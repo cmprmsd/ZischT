@@ -8,13 +8,14 @@ use warp_multi_agent_api::client_action::{
     Action, AddMessagesToTask, AppendToMessageContent, CreateTask, UpdateTaskDescription,
     UpdateTaskServerData,
 };
+use warp_multi_agent_api::message::request_metadata::ContextWindow;
+use warp_multi_agent_api::message::summarization::{ConversationSummary, SummaryType};
 use warp_multi_agent_api::message::tool_call::{subagent, Subagent, Tool};
 use warp_multi_agent_api::message::tool_call_result::{self, ServerResult};
 use warp_multi_agent_api::message::update_todos::Operation;
-use warp_multi_agent_api::message::summarization::{ConversationSummary, SummaryType};
-use warp_multi_agent_api::message::request_metadata::ContextWindow;
 use warp_multi_agent_api::message::{
-    self, AgentOutput, ModelUsed, RequestMetadata, Summarization, ToolCall, ToolCallResult, UpdateTodos,
+    self, AgentOutput, ModelUsed, RequestMetadata, Summarization, ToolCall, ToolCallResult,
+    UpdateTodos,
 };
 use warp_multi_agent_api::response_event::stream_finished::{
     ContextWindowExceeded, ConversationUsageMetadata, Done, InternalError, InvalidApiKey,
@@ -255,7 +256,8 @@ pub fn finished_done_with_usage(usage: &ConversationUsage) -> ResponseEvent {
             let row = rows.entry(model.model_id.clone()).or_default();
             row.model_id = model.model_id.clone();
             row.total_tokens = row.total_tokens.saturating_add(model.tokens.total());
-            row.token_usage_by_category = HashMap::from([(PRIMARY_AGENT.to_owned(), row.total_tokens)]);
+            row.token_usage_by_category =
+                HashMap::from([(PRIMARY_AGENT.to_owned(), row.total_tokens)]);
         }
         finished.request_charges = charges([&usage.request]);
         finished.conversation_usage_metadata = Some(ConversationUsageMetadata {

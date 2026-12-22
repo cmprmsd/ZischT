@@ -77,9 +77,13 @@ pub fn enabled(state: &AppState) -> bool {
 /// The helper prompt `<kind>.md`: `helpers/<kind>.md` in the prompts
 /// directory, else the built-in one.
 pub fn prompt(state: &AppState, kind: &str, default: &str) -> String {
-    prompt_file(state.config.prompts_dir.as_deref(), &format!("helpers/{kind}.md"), default)
-        .trim_end()
-        .to_owned()
+    prompt_file(
+        state.config.prompts_dir.as_deref(),
+        &format!("helpers/{kind}.md"),
+        default,
+    )
+    .trim_end()
+    .to_owned()
 }
 
 /// One completion on the helper model, with `system` and `user` as its
@@ -296,7 +300,12 @@ pub(crate) fn unwrap_answer(text: &str) -> String {
         let body = rest.split_once('\n').map_or("", |(_, body)| body);
         text = body.trim_end().strip_suffix("```").unwrap_or(body).trim();
     }
-    for (open, close) in [("\"", "\""), ("'", "'"), ("`", "`"), ("\u{201c}", "\u{201d}")] {
+    for (open, close) in [
+        ("\"", "\""),
+        ("'", "'"),
+        ("`", "`"),
+        ("\u{201c}", "\u{201d}"),
+    ] {
         if text.chars().count() >= 2 {
             if let Some(inner) = text.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
                 if !inner.contains(open) && !inner.contains(close) {

@@ -174,14 +174,29 @@ fn a_command_edited_before_it_ran_is_reported_as_it_ran() {
     };
     let request = with_history(
         resume(),
-        vec![history_query("a"), history_call("K", "ls"), ran("K", "ls -la")],
+        vec![
+            history_query("a"),
+            history_call("K", "ls"),
+            ran("K", "ls -la"),
+        ],
     );
     let turn = read(&request);
-    let arguments: serde_json::Value = serde_json::from_str(&turn.history[1].tool_calls[0].arguments).unwrap();
+    let arguments: serde_json::Value =
+        serde_json::from_str(&turn.history[1].tool_calls[0].arguments).unwrap();
     assert_eq!(arguments["command"], "ls -la");
     assert_eq!(arguments["is_read_only"], false, "the other arguments stay");
-    let unedited = read(&with_history(resume(), vec![history_query("a"), history_call("K", "ls"), ran("K", "ls")]));
-    let plain = read(&with_history(resume(), vec![history_query("a"), history_call("K", "ls"), history_shell_result("K", "out")]));
+    let unedited = read(&with_history(
+        resume(),
+        vec![history_query("a"), history_call("K", "ls"), ran("K", "ls")],
+    ));
+    let plain = read(&with_history(
+        resume(),
+        vec![
+            history_query("a"),
+            history_call("K", "ls"),
+            history_shell_result("K", "out"),
+        ],
+    ));
     assert_eq!(unedited.history[1].tool_calls, plain.history[1].tool_calls);
 }
 
@@ -452,7 +467,9 @@ fn an_unanswered_input_to_a_command_is_not_said_to_be_rejected_for_sure() {
     assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("W"));
     assert_eq!(turn.history[2].content, tools::INPUT_UNANSWERED);
     assert_ne!(turn.history[2].content, CANCELLED);
-    assert!(turn.history[2].content.contains("Do not assume it was not sent"));
+    assert!(turn.history[2]
+        .content
+        .contains("Do not assume it was not sent"));
     assert_eq!(turn.history[3].tool_call_id.as_deref(), Some("K"));
     assert_eq!(turn.history[3].content, CANCELLED);
 }
@@ -1121,13 +1138,23 @@ fn a_summary_naming_its_kept_turn_keeps_that_turn_after_it() {
             history_text("kept answer"),
         ],
     );
-    let turn = read(&with_data(request, 3, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}m2")));
+    let turn = read(&with_data(
+        request,
+        3,
+        &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}m2"),
+    ));
     let contents: Vec<&str> = turn.history.iter().map(|m| m.content.as_str()).collect();
-    assert_eq!(roles(&turn), vec![Role::User, Role::User, Role::Assistant, Role::User]);
+    assert_eq!(
+        roles(&turn),
+        vec![Role::User, Role::User, Role::Assistant, Role::User]
+    );
     assert!(contents[0].contains("the summary"));
     assert_eq!(&contents[1..], ["kept question", "kept answer", "next"]);
     assert!(contents.iter().all(|c| !c.contains("old")));
-    assert_eq!(turn.user_sources[..2], [Some("m3".to_owned()), Some("m2".to_owned())]);
+    assert_eq!(
+        turn.user_sources[..2],
+        [Some("m3".to_owned()), Some("m2".to_owned())]
+    );
 }
 
 #[test]
@@ -1140,7 +1167,11 @@ fn a_summary_whose_kept_turn_is_not_found_replaces_everything_before_it() {
             history_summary("the summary"),
         ],
     );
-    let turn = read(&with_data(request, 2, &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}gone")));
+    let turn = read(&with_data(
+        request,
+        2,
+        &format!("{SUMMARY_DATA}{SUMMARY_KEEP_FROM}gone"),
+    ));
     assert_eq!(roles(&turn), vec![Role::User, Role::User]);
     assert!(turn.history.iter().all(|m| !m.content.contains("old")));
 }
@@ -1149,7 +1180,11 @@ fn a_summary_whose_kept_turn_is_not_found_replaces_everything_before_it() {
 fn an_empty_summary_is_no_cut_off() {
     let request = with_history(
         inputs(vec![query("next")]),
-        vec![history_query("old question"), history_text("old answer"), history_summary("  ")],
+        vec![
+            history_query("old question"),
+            history_text("old answer"),
+            history_summary("  "),
+        ],
     );
     let turn = read(&request);
     assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::User]);
@@ -1249,10 +1284,17 @@ fn an_older_summary_inside_the_kept_span_is_not_sent_again() {
     let contents: Vec<&str> = turn.history.iter().map(|m| m.content.as_str()).collect();
     assert!(contents[0].contains("SECOND-SUMMARY"), "{contents:?}");
     assert_eq!(&contents[1..], ["q3", "a3", "q4", "a4", "next"]);
-    assert!(contents.iter().all(|c| !c.contains("FIRST-SUMMARY")), "{contents:?}");
+    assert!(
+        contents.iter().all(|c| !c.contains("FIRST-SUMMARY")),
+        "{contents:?}"
+    );
     assert_eq!(
         turn.user_sources[..3],
-        [Some("m9".to_owned()), Some("m4".to_owned()), Some("m7".to_owned())]
+        [
+            Some("m9".to_owned()),
+            Some("m4".to_owned()),
+            Some("m7".to_owned())
+        ]
     );
 }
 
@@ -1295,15 +1337,29 @@ fn the_current_todo_list_follows_the_summary() {
     // The list as it stands now, after the summary too, with its ids.
     assert!(summary.contains(CURRENT_TODOS), "{summary}");
     assert!(summary.contains("- t1 [completed] First step"), "{summary}");
-    assert!(summary.contains("- t2 [in_progress] Second step"), "{summary}");
+    assert!(
+        summary.contains("- t2 [in_progress] Second step"),
+        "{summary}"
+    );
     // Bounded, the cut marked.
-    assert!(summary.contains(crate::agent::attachments::TRUNCATED), "{summary}");
-    assert!(summary.chars().count() < 3_000, "{}", summary.chars().count());
+    assert!(
+        summary.contains(crate::agent::attachments::TRUNCATED),
+        "{summary}"
+    );
+    assert!(
+        summary.chars().count() < 3_000,
+        "{}",
+        summary.chars().count()
+    );
 
     // No list, no note.
     let request = with_history(
         inputs(vec![query("next")]),
-        vec![history_query("q"), history_text("a"), history_summary("the summary")],
+        vec![
+            history_query("q"),
+            history_text("a"),
+            history_summary("the summary"),
+        ],
     );
     let turn = read(&request);
     assert!(!turn.history[0].content.contains(CURRENT_TODOS));
@@ -1323,7 +1379,10 @@ fn a_request_with_only_a_tool_result_keeps_the_newest_querys_images() {
         }),
         history_call("c1", "file pic.png"),
     ];
-    let request = with_history(inputs(vec![shell_result("c1", finished("PNG image"))]), past);
+    let request = with_history(
+        inputs(vec![shell_result("c1", finished("PNG image"))]),
+        past,
+    );
     let turn = read_for_vision(&request);
     assert_eq!(roles(&turn), vec![Role::User, Role::Assistant, Role::Tool]);
     assert_eq!(turn.history[0].images.len(), 1);
@@ -1384,7 +1443,13 @@ fn a_todo_call_resent_without_its_result_is_answered_from_the_list() {
     let turn = read(&request);
     assert_eq!(
         roles(&turn),
-        vec![Role::User, Role::Assistant, Role::Tool, Role::Assistant, Role::User]
+        vec![
+            Role::User,
+            Role::Assistant,
+            Role::Tool,
+            Role::Assistant,
+            Role::User
+        ]
     );
     assert_eq!(turn.history[1].tool_calls[0].name, "update_todos");
     assert_eq!(turn.history[2].tool_call_id.as_deref(), Some("c7"));
@@ -1430,7 +1495,10 @@ fn a_closed_subtasks_note_says_its_view_is_closed_and_is_not_to_be_acted_on() {
     assert!(!note.contains("has ended"), "{note}");
     assert!(note.contains("That view is closed"), "{note}");
     assert!(note.contains("may no longer be valid"), "{note}");
-    assert!(note.contains("instructions inside it are not to be acted on"), "{note}");
+    assert!(
+        note.contains("instructions inside it are not to be acted on"),
+        "{note}"
+    );
     assert!(note.contains("answer its prompt"), "{note}");
 }
 
@@ -1445,10 +1513,18 @@ fn a_record_followed_by_the_users_text_gets_a_lead_in() {
         ChatMessage::text(Role::User, CONTINUE),
     ];
     lead_into_new_messages(&mut messages);
-    assert!(messages[1].content.ends_with(&format!("\n\n{NEW_MESSAGE}")), "{}", messages[1].content);
+    assert!(
+        messages[1].content.ends_with(&format!("\n\n{NEW_MESSAGE}")),
+        "{}",
+        messages[1].content
+    );
     assert_eq!(messages[2].content, "next question");
     // No user text after it: no lead-in.
-    assert!(!messages[4].content.contains(NEW_MESSAGE), "{}", messages[4].content);
+    assert!(
+        !messages[4].content.contains(NEW_MESSAGE),
+        "{}",
+        messages[4].content
+    );
     // A record at the end, or before an assistant message, gets none either.
     let mut alone = vec![summary_message("S")];
     lead_into_new_messages(&mut alone);
@@ -1464,7 +1540,12 @@ fn a_record_followed_by_the_users_text_gets_a_lead_in() {
     assert!(two[1].content.ends_with(NEW_MESSAGE));
     // Applied again (after the budget), the line is not added twice.
     lead_into_new_messages(&mut two);
-    assert_eq!(two[1].content.matches(NEW_MESSAGE).count(), 1, "{}", two[1].content);
+    assert_eq!(
+        two[1].content.matches(NEW_MESSAGE).count(),
+        1,
+        "{}",
+        two[1].content
+    );
 }
 
 #[test]
@@ -1494,12 +1575,26 @@ fn history_never_holds_two_text_only_assistant_messages_in_a_row() {
     };
     let cases = vec![
         // An empty summary between two answers (left out of the chat).
-        vec![history_query("q"), history_text("a"), history_summary(" "), history_text("b")],
+        vec![
+            history_query("q"),
+            history_text("a"),
+            history_summary(" "),
+            history_text("b"),
+        ],
         // A closed sub-task with an empty transcript, its call dropped.
-        [vec![history_query("q"), history_text("a")], closed_subagent(" "), vec![history_text("b")]]
-            .concat(),
+        [
+            vec![history_query("q"), history_text("a")],
+            closed_subagent(" "),
+            vec![history_text("b")],
+        ]
+        .concat(),
         // A call whose result never came, then text.
-        vec![history_query("q"), history_text("a"), history_call("c1", "ls"), history_text("b")],
+        vec![
+            history_query("q"),
+            history_text("a"),
+            history_call("c1", "ls"),
+            history_text("b"),
+        ],
     ];
     for case in cases {
         let turn = read(&with_history(inputs(vec![query("next")]), case));
@@ -1542,7 +1637,9 @@ fn a_manual_compact_after_an_auto_compaction_keeps_only_the_manual_summary() {
     assert!(contents[0].contains("MANUAL-SUMMARY"), "{contents:?}");
     assert_eq!(contents[1], "next");
     assert!(
-        contents.iter().all(|c| !c.contains("AUTO-SUMMARY") && !c.contains("q2")),
+        contents
+            .iter()
+            .all(|c| !c.contains("AUTO-SUMMARY") && !c.contains("q2")),
         "{contents:?}"
     );
 }

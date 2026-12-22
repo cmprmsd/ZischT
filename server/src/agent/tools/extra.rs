@@ -258,9 +258,7 @@ fn send_input_call(arguments: Value) -> Result<Tool, CallError> {
         }
         "raw" => (decode_raw(&arguments.input)?, mode::Mode::Raw(())),
         other => {
-            return Err(format!(
-                "mode {other:?} is not known: use line, raw or block."
-            ).into())
+            return Err(format!("mode {other:?} is not known: use line, raw or block.").into())
         }
     };
     if input.len() > MAX_INPUT_BYTES {
@@ -319,7 +317,8 @@ fn decode_raw(input: &str) -> Result<Vec<u8>, CallError> {
              the word {name:?} itself, use line mode, or in raw mode escape its first letter: \
              \\x{first:02x}{}.",
             &name[1..]
-        ).into());
+        )
+        .into());
     }
     require_given(!input.is_empty(), "input is empty: give the bytes to send.")?;
     let bytes = input.as_bytes();
@@ -879,12 +878,10 @@ fn ask_user_call(arguments: Value) -> Result<Tool, CallError> {
     )?;
     let mut questions = Vec::with_capacity(count);
     for (index, argument) in arguments.questions.into_iter().enumerate() {
-        questions.push(
-            question(index, argument).map_err(|err| CallError {
-                message: format!("Question {}: {}", index + 1, err.message),
-                ..err
-            })?,
-        );
+        questions.push(question(index, argument).map_err(|err| CallError {
+            message: format!("Question {}: {}", index + 1, err.message),
+            ..err
+        })?);
     }
     Ok(Tool::AskUserQuestion(AskUserQuestion { questions }))
 }

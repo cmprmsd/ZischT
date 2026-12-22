@@ -44,7 +44,11 @@ pub fn link(previous: &Hash, message: &ChatMessage) -> Hash {
     let calls = message.tool_calls.len().to_le_bytes();
     parts.push(&calls);
     for call in &message.tool_calls {
-        parts.extend([call.id.as_bytes(), call.name.as_bytes(), call.arguments.as_bytes()]);
+        parts.extend([
+            call.id.as_bytes(),
+            call.name.as_bytes(),
+            call.arguments.as_bytes(),
+        ]);
     }
     let answers: &[u8] = message.tool_call_id.as_deref().map_or(b"-", |_| b"+");
     parts.push(answers);
@@ -73,7 +77,13 @@ pub fn chain(messages: &[&ChatMessage]) -> Vec<Hash> {
 pub fn tools_hash(tools: &[ToolSpec]) -> Hash {
     let texts: Vec<String> = tools
         .iter()
-        .flat_map(|tool| [tool.name.clone(), tool.description.clone(), tool.parameters.to_string()])
+        .flat_map(|tool| {
+            [
+                tool.name.clone(),
+                tool.description.clone(),
+                tool.parameters.to_string(),
+            ]
+        })
         .collect();
     let parts: Vec<&[u8]> = texts.iter().map(|text| text.as_bytes()).collect();
     digest(&parts)
@@ -93,7 +103,10 @@ pub struct SystemParts {
 /// system message, heading included), never searched for: a heading of the
 /// same name elsewhere (a rules file, an operator prompt) stays part of the
 /// stable text. A range that does not fit is taken as none.
-pub fn system_parts(messages: &[ChatMessage], environment: Option<&std::ops::Range<usize>>) -> SystemParts {
+pub fn system_parts(
+    messages: &[ChatMessage],
+    environment: Option<&std::ops::Range<usize>>,
+) -> SystemParts {
     let texts: Vec<&str> = messages
         .iter()
         .filter(|message| message.role == Role::System)
@@ -176,7 +189,11 @@ impl<'a> RequestFacts<'a> {
     /// The facts of `request`; `None` without a conversation (no session).
     pub fn of(request: &'a crate::provider::ChatRequest) -> Option<RequestFacts<'a>> {
         let id = request.continuity.conversation.as_deref()?;
-        let conversation: Vec<&ChatMessage> = request.messages.iter().filter(|m| m.role != Role::System).collect();
+        let conversation: Vec<&ChatMessage> = request
+            .messages
+            .iter()
+            .filter(|m| m.role != Role::System)
+            .collect();
         let chain = chain(&conversation);
         Some(RequestFacts {
             conversation_id: id,
@@ -190,7 +207,10 @@ impl<'a> RequestFacts<'a> {
 
     /// The facts of a session that has been given this whole request.
     pub fn seen(&self) -> (usize, Hash) {
-        (self.conversation.len(), *self.chain.last().expect("never empty"))
+        (
+            self.conversation.len(),
+            *self.chain.last().expect("never empty"),
+        )
     }
 
     /// The facts of a session given this whole request, in `state`.
@@ -267,13 +287,17 @@ pub fn match_request(facts: &Facts, request: &RequestFacts) -> Result<Continue, 
     if facts.system != request.system.stable {
         return Err(Miss::System);
     }
-    if facts.seen_count > request.conversation.len() || request.chain[facts.seen_count] != facts.seen {
+    if facts.seen_count > request.conversation.len()
+        || request.chain[facts.seen_count] != facts.seen
+    {
         return Err(Miss::History);
     }
     let rest = &request.conversation[facts.seen_count..];
     match &facts.state {
         State::Streaming => Err(Miss::Busy),
-        State::Pending(calls) => pending_rest(calls, rest).then_some(Continue::ToolResults).ok_or(Miss::Shape),
+        State::Pending(calls) => pending_rest(calls, rest)
+            .then_some(Continue::ToolResults)
+            .ok_or(Miss::Shape),
         State::Idle(answer) => match idle_rest(rest) {
             Some(given) if answer_hash(given) == *answer => Ok(Continue::UserTurn),
             // The history's answer is not the one this process gave.
@@ -301,7 +325,8 @@ fn pending_rest(calls: &[ToolCallRequest], rest: &[&ChatMessage]) -> bool {
         || assistant.tool_calls.iter().zip(calls).any(|(made, asked)| {
             made.id != asked.id
                 || (asked.name == SHELL_TOOL
-                    && (made.name != SHELL_TOOL || shell_command(&made.arguments) != shell_command(&asked.arguments)))
+                    && (made.name != SHELL_TOOL
+                        || shell_command(&made.arguments) != shell_command(&asked.arguments)))
         })
         || results.len() != calls.len()
     {

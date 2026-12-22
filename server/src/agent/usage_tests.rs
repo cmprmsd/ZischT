@@ -89,7 +89,12 @@ fn prices() -> ModelPrices {
     }
 }
 
-fn used(model: &str, prices: Option<ModelPrices>, prompt_tokens: u32, cache_read_tokens: u32) -> ModelUsage {
+fn used(
+    model: &str,
+    prices: Option<ModelPrices>,
+    prompt_tokens: u32,
+    cache_read_tokens: u32,
+) -> ModelUsage {
     let mut tally = Tally::new(model.into(), prices);
     tally.answer(CallUsage {
         prompt_tokens,
@@ -125,7 +130,10 @@ fn totals_add_up_across_calls_and_models_and_survive_the_way_through_the_termina
     assert_eq!(totals.earlier_tokens(), 0);
     assert_eq!(totals.models.len(), 2);
     let a = &totals.models[0];
-    assert_eq!((a.tokens.input, a.tokens.output, a.tokens.cache_read), (1060, 20, 40));
+    assert_eq!(
+        (a.tokens.input, a.tokens.output, a.tokens.cache_read),
+        (1060, 20, 40)
+    );
     // 1060 * 1 + 20 * 2 + 40 * 0.5
     assert_eq!(a.cost.unwrap().total(), 1120);
     // Not known is not zero.
@@ -143,12 +151,21 @@ fn the_total_of_an_older_server_is_kept_without_a_split() {
     assert_eq!((totals.tokens, totals.earlier_tokens()), (1234, 1234));
     totals.add(&used("p/a", Some(prices()), 90, 0));
     let totals = stored(&totals.server_data());
-    assert_eq!((totals.tokens, totals.earlier_tokens(), totals.models.len()), (1334, 1234, 1));
+    assert_eq!(
+        (totals.tokens, totals.earlier_tokens(), totals.models.len()),
+        (1334, 1234, 1)
+    );
 }
 
 #[test]
 fn unreadable_server_data_counts_as_none() {
-    for data in ["", "something", "zischt-server:tokens=x", "zischt-server:usage2=", "zischt-server:usage2={\"t\":1}"] {
+    for data in [
+        "",
+        "something",
+        "zischt-server:tokens=x",
+        "zischt-server:usage2=",
+        "zischt-server:usage2={\"t\":1}",
+    ] {
         assert_eq!(stored(data), Totals::default(), "{data}");
     }
 }
@@ -157,7 +174,10 @@ fn unreadable_server_data_counts_as_none() {
 fn unreadable_server_data_is_logged_by_kind_and_length_only() {
     for (data, line) in [
         ("SECRET", "usage_data_unreadable kind=unknown length=6"),
-        ("zischt-server:tokens=SECRET", "usage_data_unreadable kind=tokens length=27"),
+        (
+            "zischt-server:tokens=SECRET",
+            "usage_data_unreadable kind=tokens length=27",
+        ),
         (
             r#"zischt-server:usage2={"t":1,"m":[["p/a","SECRET",null]]}"#,
             "usage_data_unreadable kind=usage2 length=56",
@@ -167,11 +187,18 @@ fn unreadable_server_data_is_logged_by_kind_and_length_only() {
         assert_eq!(stored(data), Totals::default());
         let text = logs.text();
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("WARN") && text.trim_end().ends_with(line), "{text}");
+        assert!(
+            text.contains("WARN") && text.trim_end().ends_with(line),
+            "{text}"
+        );
         assert!(!text.contains("SECRET") && !text.contains("p/a"), "{text}");
     }
     let (logs, _guard) = capture(tracing::Level::TRACE);
-    for data in ["", "zischt-server:tokens=1234", r#"zischt-server:usage2={"t":0,"m":[]}"#] {
+    for data in [
+        "",
+        "zischt-server:tokens=1234",
+        r#"zischt-server:usage2={"t":0,"m":[]}"#,
+    ] {
         stored(data);
     }
     assert_eq!(logs.text(), "");
@@ -192,15 +219,35 @@ fn a_model_priced_only_later_keeps_both_parts() {
 fn further_models_share_a_row() {
     let mut totals = Totals::default();
     for index in 0..40 {
-        totals.add(&used(&format!("p/{index}"), (index % 2 == 0).then(prices), 90, 0));
+        totals.add(&used(
+            &format!("p/{index}"),
+            (index % 2 == 0).then(prices),
+            90,
+            0,
+        ));
     }
     let totals = stored(&totals.server_data());
     // One row for those with prices and one for those without.
     assert_eq!(totals.models.len(), MAX_MODEL_ROWS + 2);
     assert_eq!((totals.tokens, totals.earlier_tokens()), (4000, 0));
-    let others: Vec<_> = totals.models.iter().filter(|row| row.model_id == OTHER_MODELS).collect();
-    assert_eq!(others.iter().map(|row| row.tokens.total()).collect::<Vec<_>>(), [1200, 1200]);
-    let cost: u64 = totals.models.iter().filter_map(|row| row.cost).map(|cost| cost.total()).sum();
+    let others: Vec<_> = totals
+        .models
+        .iter()
+        .filter(|row| row.model_id == OTHER_MODELS)
+        .collect();
+    assert_eq!(
+        others
+            .iter()
+            .map(|row| row.tokens.total())
+            .collect::<Vec<_>>(),
+        [1200, 1200]
+    );
+    let cost: u64 = totals
+        .models
+        .iter()
+        .filter_map(|row| row.cost)
+        .map(|cost| cost.total())
+        .sum();
     assert_eq!(cost, 20 * 110);
 }
 
@@ -213,7 +260,10 @@ fn the_running_total_comes_from_the_root_tasks_server_data() {
     };
     let request = Request {
         task_context: Some(TaskContext {
-            tasks: vec![task("S", "zischt-server:tokens=7"), task("R", "zischt-server:tokens=1234")],
+            tasks: vec![
+                task("S", "zischt-server:tokens=7"),
+                task("R", "zischt-server:tokens=1234"),
+            ],
         }),
         ..Default::default()
     };
@@ -251,13 +301,20 @@ fn record_of(request_id: &str, task_id: &str, used: &ModelUsage) -> Message {
 fn without_a_stored_total_the_kept_requests_are_added_up() {
     // 1234567 + 20 + 28 = $1.234615: the cents on the wire are exact enough.
     let first = used("p/a", Some(prices()), 1_234_623, 56);
-    let (second, unpriced) = (used("p/a", Some(prices()), 100, 0), used("p/b", None, 50, 0));
+    let (second, unpriced) = (
+        used("p/a", Some(prices()), 100, 0),
+        used("p/b", None, 50, 0),
+    );
     let mut request = Request {
         task_context: Some(TaskContext {
             tasks: vec![
                 Task {
                     id: "R".into(),
-                    messages: vec![record("R", &first), Default::default(), record("R", &unpriced)],
+                    messages: vec![
+                        record("R", &first),
+                        Default::default(),
+                        record("R", &unpriced),
+                    ],
                     ..Default::default()
                 },
                 Task {
@@ -278,7 +335,8 @@ fn without_a_stored_total_the_kept_requests_are_added_up() {
     assert_eq!(expected.models[1].cost, None);
 
     // A stored total stands: after a rewind it is more than what is left.
-    request.task_context.as_mut().unwrap().tasks[0].server_data = "zischt-server:tokens=9999999".into();
+    request.task_context.as_mut().unwrap().tasks[0].server_data =
+        "zischt-server:tokens=9999999".into();
     assert_eq!(previous_totals(&request, "R").tokens, 9_999_999);
 }
 
@@ -286,7 +344,9 @@ fn answer(request_id: &str, task_id: &str, text: &str) -> Message {
     Message {
         request_id: request_id.into(),
         task_id: task_id.into(),
-        message: Some(Payload::AgentOutput(message::AgentOutput { text: text.into() })),
+        message: Some(Payload::AgentOutput(message::AgentOutput {
+            text: text.into(),
+        })),
         ..Default::default()
     }
 }
@@ -331,8 +391,15 @@ fn with_tasks(tasks: Vec<Task>) -> Request {
 fn a_closed_subtask_stays_in_the_rebuilt_total() {
     use crate::agent::history::{read_request, UuidIds};
     let priced = used("p/a", Some(prices()), 100, 0);
-    let (typed, unpriced) = (used("p/a", Some(prices()), 1000, 40), used("p/b", None, 50, 0));
-    let root = vec![record_of("first", "R", &priced), answer("first", "R", "one"), subagent_call()];
+    let (typed, unpriced) = (
+        used("p/a", Some(prices()), 1000, 40),
+        used("p/b", None, 50, 0),
+    );
+    let root = vec![
+        record_of("first", "R", &priced),
+        answer("first", "R", "one"),
+        subagent_call(),
+    ];
     let subtask = task(
         "S",
         vec![
@@ -369,7 +436,10 @@ fn a_closed_subtask_stays_in_the_rebuilt_total() {
     // Closed by an older server: something is missing, and it shows.
     closed_root.last_mut().unwrap().server_message_data.clear();
     let totals = previous_totals(&with_tasks(vec![task("R", closed_root)]), "R");
-    assert_eq!((totals.tokens, totals.earlier_tokens()), (priced.tokens.total() + 1, 1));
+    assert_eq!(
+        (totals.tokens, totals.earlier_tokens()),
+        (priced.tokens.total() + 1, 1)
+    );
 }
 
 /// An answer without a record cannot be priced; the total says so with
@@ -379,7 +449,11 @@ fn an_answer_without_a_record_makes_the_rebuilt_total_incomplete() {
     let priced = used("p/a", Some(prices()), 100, 0);
     let mut notice = answer("failed", "R", "The provider failed.");
     notice.server_message_data = SERVER_NOTICE.into();
-    let mut messages = vec![record_of("new", "R", &priced), answer("new", "R", "text"), notice];
+    let mut messages = vec![
+        record_of("new", "R", &priced),
+        answer("new", "R", "text"),
+        notice,
+    ];
     let complete = previous_totals(&with_tasks(vec![task("R", messages.clone())]), "R");
     assert_eq!((complete.tokens, complete.earlier_tokens()), (110, 0));
 
@@ -391,7 +465,10 @@ fn an_answer_without_a_record_makes_the_rebuilt_total_incomplete() {
 
     // It is still incomplete when a sub-task with such an answer is closed.
     let data = closed_usage_data(&task("S", messages));
-    assert_eq!(Totals::from_json(data.strip_prefix(CLOSED_USAGE_DATA).unwrap()), Some(totals.clone()));
+    assert_eq!(
+        Totals::from_json(data.strip_prefix(CLOSED_USAGE_DATA).unwrap()),
+        Some(totals.clone())
+    );
 
     let usage = ConversationUsage {
         context_window: 1000,
@@ -401,7 +478,10 @@ fn an_answer_without_a_record_makes_the_rebuilt_total_incomplete() {
         totals,
         summarized: false,
     };
-    let event = format!("{:?}", crate::agent::events::finished_done_with_usage(&usage));
+    let event = format!(
+        "{:?}",
+        crate::agent::events::finished_done_with_usage(&usage)
+    );
     assert!(event.contains(EARLIER_USAGE), "{event}");
 }
 
@@ -426,7 +506,10 @@ fn a_senseless_record_does_no_harm() {
         ..Default::default()
     }]);
     let cost = totals.models[0].cost.unwrap();
-    assert_eq!((totals.tokens, cost.input, cost.output, cost.cache_read), (u64::MAX, 0, 0, u64::MAX));
+    assert_eq!(
+        (totals.tokens, cost.input, cost.output, cost.cache_read),
+        (u64::MAX, 0, 0, u64::MAX)
+    );
 }
 
 #[test]

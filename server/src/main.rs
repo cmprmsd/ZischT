@@ -9,10 +9,10 @@ use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
 use zischt_server::config::{locate_command, Config, ProviderKind};
-use zischt_server::provider::claude_code;
 use zischt_server::drive::hub::Hub;
 use zischt_server::drive::DriveStore;
 use zischt_server::http::{router, AppState, Capture, CAPTURE_DIR_VAR};
+use zischt_server::provider::claude_code;
 use zischt_server::provider::Providers;
 
 #[derive(Parser)]
@@ -30,9 +30,7 @@ fn default_config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
-        })
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"));
     base.join("zischt-server").join("config.toml")
 }
@@ -55,7 +53,10 @@ async fn main() -> ExitCode {
             config.model_ids().len(),
             config.default_model
         );
-        println!("drive database: {}", config.drive.resolved_database().display());
+        println!(
+            "drive database: {}",
+            config.drive.resolved_database().display()
+        );
         for provider in &config.providers {
             if provider.kind != ProviderKind::ClaudeCode {
                 continue;
@@ -75,7 +76,10 @@ async fn main() -> ExitCode {
                 ),
             }
             if provider.session_idle.is_zero() {
-                println!("provider {:?}: live sessions off (one claude process per model call)", provider.name);
+                println!(
+                    "provider {:?}: live sessions off (one claude process per model call)",
+                    provider.name
+                );
             } else {
                 println!(
                     "provider {:?}: live sessions kept up to {} s between calls",
@@ -93,7 +97,11 @@ async fn main() -> ExitCode {
                     "model {}/{}: {}",
                     provider.name,
                     model.id,
-                    if known { "prices set" } else { "no prices (tokens are shown, no cost)" }
+                    if known {
+                        "prices set"
+                    } else {
+                        "no prices (tokens are shown, no cost)"
+                    }
                 );
             }
         }
@@ -137,7 +145,10 @@ async fn main() -> ExitCode {
     let drive = match DriveStore::open(&database) {
         Ok(store) => store,
         Err(err) => {
-            eprintln!("cannot open the drive database {}: {err}", database.display());
+            eprintln!(
+                "cannot open the drive database {}: {err}",
+                database.display()
+            );
             return ExitCode::from(2);
         }
     };
@@ -161,12 +172,19 @@ async fn main() -> ExitCode {
             }
         }
     };
-    if config.providers.iter().any(|p| p.kind == ProviderKind::ClaudeCode) {
+    if config
+        .providers
+        .iter()
+        .any(|p| p.kind == ProviderKind::ClaudeCode)
+    {
         // Per-call directories of a server that ended without removing them.
         let base = claude_code::private_base(|name| std::env::var_os(name));
         let removed = claude_code::sweep_stale(&base, std::time::SystemTime::now());
         if removed > 0 {
-            tracing::info!("removed {removed} stale claude call directories from {}", base.display());
+            tracing::info!(
+                "removed {removed} stale claude call directories from {}",
+                base.display()
+            );
         }
     }
     let providers = Providers::from_config(&config);
@@ -191,13 +209,18 @@ async fn main() -> ExitCode {
             tracing::info!("shutting down");
             // Websockets first: each subscription gets `complete` and a Close 1000,
             // so that terminals reconnect with a fresh retry budget.
-            if tokio::time::timeout(WEBSOCKET_SHUTDOWN, hub.shutdown()).await.is_err() {
+            if tokio::time::timeout(WEBSOCKET_SHUTDOWN, hub.shutdown())
+                .await
+                .is_err()
+            {
                 tracing::warn!("websocket connections still open after {WEBSOCKET_SHUTDOWN:?}; stopping anyway");
             }
             draining.notify_one();
         }
     };
-    let serve = axum::serve(listener, app).with_graceful_shutdown(stop).into_future();
+    let serve = axum::serve(listener, app)
+        .with_graceful_shutdown(stop)
+        .into_future();
     let drain_limit = async {
         draining.notified().await;
         tokio::time::sleep(HTTP_DRAIN).await;

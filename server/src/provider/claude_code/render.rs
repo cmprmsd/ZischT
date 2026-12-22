@@ -42,13 +42,18 @@ pub fn user_line(messages: &[ChatMessage], vision: bool) -> String {
 /// verbatim, else the transcript), then, for a `vision` model, the images
 /// of the newest user message.
 pub fn content_blocks(messages: &[ChatMessage], vision: bool) -> Vec<Value> {
-    let conversation: Vec<&ChatMessage> =
-        messages.iter().filter(|message| message.role != Role::System).collect();
+    let conversation: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|message| message.role != Role::System)
+        .collect();
     let text = match conversation.as_slice() {
         [only] if only.role == Role::User => only.content.clone(),
         _ => transcript(&conversation),
     };
-    let newest_user = conversation.iter().rev().find(|message| message.role == Role::User);
+    let newest_user = conversation
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::User);
     let images = match newest_user {
         Some(message) if vision => message.images.as_slice(),
         _ => &[],
@@ -77,7 +82,9 @@ pub fn content_blocks(messages: &[ChatMessage], vision: bool) -> Vec<Value> {
 /// backticks, so tildes in a body cannot close it.)
 pub fn transcript(conversation: &[&ChatMessage]) -> String {
     let mut out = String::from(PREFACE);
-    let newest_user = conversation.iter().rposition(|message| message.role == Role::User);
+    let newest_user = conversation
+        .iter()
+        .rposition(|message| message.role == Role::User);
     for (position, message) in conversation.iter().enumerate() {
         match message.role {
             Role::System => {}
@@ -86,8 +93,14 @@ pub fn transcript(conversation: &[&ChatMessage]) -> String {
                 out.push_str(&fenced(or_empty(&message.content)));
                 let images = message.images.len();
                 if images > 0 && Some(position) != newest_user {
-                    let noun = if images == 1 { "image was" } else { "images were" };
-                    out.push_str(&format!("\n\n({images} {noun} attached here; not shown again.)"));
+                    let noun = if images == 1 {
+                        "image was"
+                    } else {
+                        "images were"
+                    };
+                    out.push_str(&format!(
+                        "\n\n({images} {noun} attached here; not shown again.)"
+                    ));
                 }
             }
             Role::Assistant => {
@@ -144,7 +157,13 @@ fn label(text: &str) -> String {
     let label: String = text
         .chars()
         .take(LABEL_CHARS)
-        .map(|c| if c.is_alphanumeric() || "_-.:".contains(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || "_-.:".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if label.is_empty() {
         "none".to_owned()

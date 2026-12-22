@@ -38,7 +38,10 @@ impl Timestamp {
         if b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') {
             return None;
         }
-        if !matches!(b.get(10), Some(b'T' | b't' | b' ')) || b.get(13) != Some(&b':') || b.get(16) != Some(&b':') {
+        if !matches!(b.get(10), Some(b'T' | b't' | b' '))
+            || b.get(13) != Some(&b':')
+            || b.get(16) != Some(&b':')
+        {
             return None;
         }
         if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
@@ -74,7 +77,11 @@ impl Timestamp {
                 }
                 i += 6;
                 let total = oh * 3600 + om * 60;
-                if *sign == b'+' { total } else { -total }
+                if *sign == b'+' {
+                    total
+                } else {
+                    -total
+                }
             }
             _ => return None,
         };
@@ -115,7 +122,9 @@ pub struct Clock {
 
 impl Clock {
     pub fn new(floor: Timestamp) -> Clock {
-        Clock { last: AtomicI64::new(floor.0) }
+        Clock {
+            last: AtomicI64::new(floor.0),
+        }
     }
 
     pub fn next(&self) -> Timestamp {
@@ -126,7 +135,10 @@ impl Clock {
         let mut last = self.last.load(Ordering::SeqCst);
         let issued = loop {
             let candidate = now.max(last + 1);
-            match self.last.compare_exchange(last, candidate, Ordering::SeqCst, Ordering::SeqCst) {
+            match self
+                .last
+                .compare_exchange(last, candidate, Ordering::SeqCst, Ordering::SeqCst)
+            {
                 Ok(_) => break candidate,
                 Err(actual) => last = actual,
             }

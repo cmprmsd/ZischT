@@ -54,7 +54,11 @@ fn metadata_answer(title: &str, description: &str, command: &str, parameters: Ve
 /// The answer to `GenerateMetadataForCommand` with these variables.
 pub async fn answer(state: &AppState, variables: &Value) -> Value {
     // The terminal sends the editor's text trimmed.
-    let command = variables["input"]["command"].as_str().unwrap_or("").trim().to_owned();
+    let command = variables["input"]["command"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
     let neutral = || metadata_answer("", "", &command, Vec::new());
     if !super::enabled(state) {
         return neutral();
@@ -80,7 +84,10 @@ pub async fn answer(state: &AppState, variables: &Value) -> Value {
         return neutral();
     };
     let title = one_line(answer["title"].as_str().unwrap_or(""), TITLE_CHARS);
-    let description = one_line(answer["description"].as_str().unwrap_or(""), DESCRIPTION_CHARS);
+    let description = one_line(
+        answer["description"].as_str().unwrap_or(""),
+        DESCRIPTION_CHARS,
+    );
     let (parameterized, parameters) = match parameters(&command, &answer) {
         Some(found) => found,
         None => {
@@ -100,7 +107,10 @@ fn parameters(command: &str, answer: &Value) -> Option<(String, Vec<Value>)> {
         .or_else(|| answer["parameterizedCommand"].as_str())?
         .trim();
     // What the editor would show must be what it holds.
-    if parameterized.chars().any(|c| super::is_hidden_format(c) || (c.is_control() && c != '\n' && c != '\t')) {
+    if parameterized
+        .chars()
+        .any(|c| super::is_hidden_format(c) || (c.is_control() && c != '\n' && c != '\t'))
+    {
         return None;
     }
     let items = match &answer["parameters"] {
@@ -119,7 +129,9 @@ fn parameters(command: &str, answer: &Value) -> Option<(String, Vec<Value>)> {
         let value = item["value"].as_str()?;
         let valid = !name.is_empty()
             && name.chars().count() <= NAME_CHARS
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             && !names.contains(&name);
         let placeholder = format!("{{{{{name}}}}}");
         if !valid

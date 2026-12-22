@@ -39,7 +39,11 @@ fn create_cli_task_adds_the_subagent_call_to_the_parent_then_creates_the_sub_tas
     let Some(response_event::Type::ClientActions(batch)) = &event.r#type else {
         panic!("not client_actions: {event:?}")
     };
-    let actions: Vec<&Action> = batch.actions.iter().filter_map(|a| a.action.as_ref()).collect();
+    let actions: Vec<&Action> = batch
+        .actions
+        .iter()
+        .filter_map(|a| a.action.as_ref())
+        .collect();
     assert_eq!(actions.len(), 2);
     let Action::AddMessagesToTask(add) = actions[0] else {
         panic!("first is not add_messages_to_task: {actions:?}")
@@ -47,7 +51,10 @@ fn create_cli_task_adds_the_subagent_call_to_the_parent_then_creates_the_sub_tas
     assert_eq!(add.task_id, "R");
     assert_eq!(add.messages.len(), 1);
     let call = &add.messages[0];
-    assert_eq!((call.task_id.as_str(), call.request_id.as_str()), ("R", "Q"));
+    assert_eq!(
+        (call.task_id.as_str(), call.request_id.as_str()),
+        ("R", "Q")
+    );
     let Some(message::Message::ToolCall(ToolCall {
         tool_call_id,
         tool: Some(Tool::Subagent(subagent)),

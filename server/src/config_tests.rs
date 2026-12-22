@@ -40,7 +40,15 @@ fn an_empty_token_counts_as_missing() {
 
 #[test]
 fn a_token_must_be_visible_ascii_without_surrounding_space() {
-    for token in ["  ", " s3cr", "s3cr ", "s3cr\\t", "s3 cr", "s3cör", "s3cr\\u0007"] {
+    for token in [
+        "  ",
+        " s3cr",
+        "s3cr ",
+        "s3cr\\t",
+        "s3 cr",
+        "s3cör",
+        "s3cr\\u0007",
+    ] {
         let text = with_top(&format!("token = \"{token}\""));
         let err = Config::from_toml(&text).map(|_| ()).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{token:?}: {err}");
@@ -54,8 +62,16 @@ fn a_token_must_be_visible_ascii_without_surrounding_space() {
 
 #[test]
 fn blank_api_key_settings_are_rejected() {
-    for line in ["api_key = \"\"", "api_key = \"  \"", "api_key_env = \"\"", "api_key_env = \" \""] {
-        let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
+    for line in [
+        "api_key = \"\"",
+        "api_key = \"  \"",
+        "api_key_env = \"\"",
+        "api_key_env = \" \"",
+    ] {
+        let text = MINIMAL.replace(
+            "[[providers.models]]",
+            &format!("{line}\n[[providers.models]]"),
+        );
         let err = Config::from_toml(&text).map(|_| ()).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{line}: {err}");
     }
@@ -70,7 +86,10 @@ fn a_key_from_the_environment_is_trimmed_and_an_empty_one_is_missing() {
     );
     let config = Config::from_toml(&text).unwrap();
     std::env::set_var(var, "  key-1\n");
-    assert_eq!(config.providers[0].resolved_api_key().unwrap().as_deref(), Some("key-1"));
+    assert_eq!(
+        config.providers[0].resolved_api_key().unwrap().as_deref(),
+        Some("key-1")
+    );
     std::env::set_var(var, " \n");
     let err = config.providers[0].resolved_api_key().unwrap_err();
     assert!(matches!(err, ConfigError::MissingEnv(_)), "{err}");
@@ -79,13 +98,22 @@ fn a_key_from_the_environment_is_trimmed_and_an_empty_one_is_missing() {
 #[test]
 fn a_parse_error_names_line_and_column_but_not_the_text() {
     let text = format!("{MINIMAL}api_key = \"sk-very-secret-123\n");
-    let shown = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    let shown = Config::from_toml(&text)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(!shown.contains("sk-very-secret"), "{shown}");
     assert!(shown.contains("line 8"), "{shown}");
     assert!(shown.contains("column"), "{shown}");
     // A value of the wrong type is not quoted either.
-    let text = MINIMAL.replace("id = \"glm-5.3\"", "id = \"glm-5.3\"\ncontext_window = \"sk-very-secret-456\"");
-    let shown = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    let text = MINIMAL.replace(
+        "id = \"glm-5.3\"",
+        "id = \"glm-5.3\"\ncontext_window = \"sk-very-secret-456\"",
+    );
+    let shown = Config::from_toml(&text)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(!shown.contains("sk-very-secret"), "{shown}");
     assert!(shown.contains("line 8"), "{shown}");
     assert!(shown.contains("expected u32"), "{shown}");
@@ -94,7 +122,10 @@ fn a_parse_error_names_line_and_column_but_not_the_text() {
 #[test]
 fn the_idle_limit_defaults_to_120_seconds_and_is_at_least_5() {
     let config = Config::from_toml(MINIMAL).unwrap();
-    assert_eq!(config.providers[0].idle_timeout, std::time::Duration::from_secs(120));
+    assert_eq!(
+        config.providers[0].idle_timeout,
+        std::time::Duration::from_secs(120)
+    );
     let with = |secs: &str| {
         MINIMAL.replace(
             "[[providers.models]]",
@@ -102,7 +133,10 @@ fn the_idle_limit_defaults_to_120_seconds_and_is_at_least_5() {
         )
     };
     let config = Config::from_toml(&with("600")).unwrap();
-    assert_eq!(config.providers[0].idle_timeout, std::time::Duration::from_secs(600));
+    assert_eq!(
+        config.providers[0].idle_timeout,
+        std::time::Duration::from_secs(600)
+    );
     Config::from_toml(&with("5")).unwrap();
     let err = Config::from_toml(&with("4")).map(|_| ()).unwrap_err();
     assert!(err.to_string().contains("idle_timeout_secs"), "{err}");
@@ -148,7 +182,10 @@ id = "org/model"
 "#;
     let config = Config::from_toml(text).unwrap();
     let (provider, model) = config.resolve_model("a/org/model");
-    assert_eq!((provider.name.as_str(), model.id.as_str()), ("a", "org/model"));
+    assert_eq!(
+        (provider.name.as_str(), model.id.as_str()),
+        ("a", "org/model")
+    );
 }
 
 #[test]
@@ -163,8 +200,10 @@ fn base_url_must_be_http_or_https() {
     let missing = MINIMAL.replace("base_url = \"https://api.melious.ai/v1\"\n", "");
     assert!(Config::from_toml(&missing).is_err());
     // Scripted providers make no HTTP calls, so they need no base_url.
-    let scripted = MINIMAL
-        .replace("base_url = \"https://api.melious.ai/v1\"\n", "kind = \"scripted\"\n");
+    let scripted = MINIMAL.replace(
+        "base_url = \"https://api.melious.ai/v1\"\n",
+        "kind = \"scripted\"\n",
+    );
     let config = Config::from_toml(&scripted).unwrap();
     assert_eq!(config.providers[0].kind, ProviderKind::Scripted);
     assert_eq!(config.providers[0].base_url, "");
@@ -172,13 +211,15 @@ fn base_url_must_be_http_or_https() {
 
 #[test]
 fn resolve_model_falls_back_to_default() {
-    let text = format!(
-        "{MINIMAL}\n[[providers.models]]\nid = \"other\"\n"
-    );
+    let text = format!("{MINIMAL}\n[[providers.models]]\nid = \"other\"\n");
     let config = Config::from_toml(&text).unwrap();
     for wire in ["auto", "", "cli-agent-auto", "unknown/x"] {
         let (provider, model) = config.resolve_model(wire);
-        assert_eq!((provider.name.as_str(), model.id.as_str()), ("melious", "glm-5.3"), "{wire}");
+        assert_eq!(
+            (provider.name.as_str(), model.id.as_str()),
+            ("melious", "glm-5.3"),
+            "{wire}"
+        );
     }
     let (_, model) = config.resolve_model("melious/other");
     assert_eq!(model.id, "other");
@@ -212,7 +253,10 @@ fn literal_api_key_resolves_and_none_is_none() {
         "api_key = \"k\"\n[[providers.models]]",
     );
     let config = Config::from_toml(&text).unwrap();
-    assert_eq!(config.providers[0].resolved_api_key().unwrap().as_deref(), Some("k"));
+    assert_eq!(
+        config.providers[0].resolved_api_key().unwrap().as_deref(),
+        Some("k")
+    );
     let config = Config::from_toml(MINIMAL).unwrap();
     assert_eq!(config.providers[0].resolved_api_key().unwrap(), None);
 }
@@ -246,9 +290,9 @@ fn example_with_every_setting() -> String {
         .map(|line| match line.strip_prefix("# ") {
             Some(rest)
                 if rest.starts_with('[')
-                    || rest
-                        .split_once(" = ")
-                        .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')) =>
+                    || rest.split_once(" = ").is_some_and(|(name, _)| {
+                        !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    }) =>
             {
                 rest
             }
@@ -267,12 +311,21 @@ fn every_setting_of_the_example_is_one_the_loader_takes() {
     let claude = &config.providers[2];
     assert_eq!(claude.kind, ProviderKind::ClaudeCode);
     assert_eq!((claude.env.len(), claude.max_processes), (1, 4));
-    assert_eq!(claude.config_dir.as_deref(), Some(Path::new("/home/me/.local/state/zischt-server/claude")));
+    assert_eq!(
+        claude.config_dir.as_deref(),
+        Some(Path::new("/home/me/.local/state/zischt-server/claude"))
+    );
     assert_eq!(config.token.as_deref(), Some("change-me"));
     assert!(config.prompts_dir.is_some());
     assert!(config.drive.database.is_some());
     assert!(config.agent.auto_compact);
-    assert_eq!(config.helpers, HelpersConfig { model: Some("melious/model-two".into()), ..HelpersConfig::default() });
+    assert_eq!(
+        config.helpers,
+        HelpersConfig {
+            model: Some("melious/model-two".into()),
+            ..HelpersConfig::default()
+        }
+    );
     // The defaults the example states are the loader's.
     let plain = Config::from_toml(MINIMAL).unwrap();
     assert_eq!(plain.helpers, HelpersConfig::default());
@@ -323,15 +376,29 @@ fn the_example_names_every_setting() {
         format!("{MINIMAL}[providers.models.price]\n{UNKNOWN}\n"),
         format!("{MINIMAL}[providers.models.price_long]\n{UNKNOWN}\n"),
     ];
-    let tables = ["drive", "agent", "helpers", "providers", "models", "price", "price_long"];
-    let mut names: Vec<String> = sections.iter().flat_map(|document| settings_of(document)).collect();
+    let tables = [
+        "drive",
+        "agent",
+        "helpers",
+        "providers",
+        "models",
+        "price",
+        "price_long",
+    ];
+    let mut names: Vec<String> = sections
+        .iter()
+        .flat_map(|document| settings_of(document))
+        .collect();
     names.retain(|name| !tables.contains(&name.as_str()));
     names.sort();
     names.dedup();
     // Fewer would mean the field lists were not read.
     assert!(names.len() >= 28, "{names:?}");
     for name in &names {
-        assert!(text.contains(&format!("{name} = ")), "{name} is not in the example");
+        assert!(
+            text.contains(&format!("{name} = ")),
+            "{name} is not in the example"
+        );
     }
 }
 
@@ -340,11 +407,17 @@ fn drive_database_defaults_to_the_state_directory() {
     let drive = DriveConfig::default();
     let env = |vars: &'static [(&'static str, &'static str)]| {
         move |name: &str| {
-            vars.iter().find(|(k, _)| *k == name).map(|(_, v)| std::ffi::OsString::from(v))
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| std::ffi::OsString::from(v))
         }
     };
     assert_eq!(
-        drive.resolved_database_with(env(&[("STATE_DIRECTORY", "/var/lib/x"), ("XDG_STATE_HOME", "/s"), ("HOME", "/h")])),
+        drive.resolved_database_with(env(&[
+            ("STATE_DIRECTORY", "/var/lib/x"),
+            ("XDG_STATE_HOME", "/s"),
+            ("HOME", "/h")
+        ])),
         PathBuf::from("/var/lib/x/drive.sqlite")
     );
     assert_eq!(
@@ -361,9 +434,17 @@ fn drive_database_defaults_to_the_state_directory() {
 
 #[test]
 fn drive_database_can_be_set() {
-    let config = Config::from_toml(&format!("{MINIMAL}\n[drive]\ndatabase = \"/data/d.sqlite\"\n")).unwrap();
-    assert_eq!(config.drive.resolved_database(), PathBuf::from("/data/d.sqlite"));
-    let err = Config::from_toml(&format!("{MINIMAL}\n[drive]\nbogus = 1\n")).map(|_| ()).unwrap_err();
+    let config = Config::from_toml(&format!(
+        "{MINIMAL}\n[drive]\ndatabase = \"/data/d.sqlite\"\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        config.drive.resolved_database(),
+        PathBuf::from("/data/d.sqlite")
+    );
+    let err = Config::from_toml(&format!("{MINIMAL}\n[drive]\nbogus = 1\n"))
+        .map(|_| ())
+        .unwrap_err();
     assert!(matches!(err, ConfigError::Parse(_)), "{err}");
 }
 
@@ -384,7 +465,10 @@ fn helpers_are_on_with_the_default_model_unless_configured() {
     assert!(config.helpers.enabled);
     assert_eq!(config.helpers.model, None);
     let (provider, model) = config.helper_model();
-    assert_eq!((provider.name.as_str(), model.id.as_str()), ("melious", "glm-5.3"));
+    assert_eq!(
+        (provider.name.as_str(), model.id.as_str()),
+        ("melious", "glm-5.3")
+    );
 
     assert!(!config.helpers.automatic && !config.helpers.pr_text);
     let on = format!("{MINIMAL}\n[helpers]\nautomatic = true\npr_text = true\n");
@@ -394,14 +478,22 @@ fn helpers_are_on_with_the_default_model_unless_configured() {
     let off = format!("{MINIMAL}\n[helpers]\nenabled = false\n");
     assert!(!Config::from_toml(&off).unwrap().helpers.enabled);
 
-    let two = format!("{MINIMAL}[[providers.models]]\nid = \"small\"\n[helpers]\nmodel = \"melious/small\"\n");
+    let two = format!(
+        "{MINIMAL}[[providers.models]]\nid = \"small\"\n[helpers]\nmodel = \"melious/small\"\n"
+    );
     let config = Config::from_toml(&two).unwrap();
     assert_eq!(config.helper_model().1.id, "small");
 
     let unknown = format!("{MINIMAL}\n[helpers]\nmodel = \"melious/nope\"\n");
-    assert!(matches!(Config::from_toml(&unknown), Err(ConfigError::Invalid(_))));
+    assert!(matches!(
+        Config::from_toml(&unknown),
+        Err(ConfigError::Invalid(_))
+    ));
     let typo = format!("{MINIMAL}\n[helpers]\nenable = false\n");
-    assert!(matches!(Config::from_toml(&typo), Err(ConfigError::Parse(_))));
+    assert!(matches!(
+        Config::from_toml(&typo),
+        Err(ConfigError::Parse(_))
+    ));
 }
 
 #[test]
@@ -430,11 +522,20 @@ fn max_tokens_field_is_one_of_two_names() {
 #[test]
 fn a_context_window_below_the_minimum_is_a_startup_error_naming_the_model() {
     let with = |window: u32| {
-        MINIMAL.replace("id = \"glm-5.3\"", &format!("id = \"glm-5.3\"\ncontext_window = {window}"))
+        MINIMAL.replace(
+            "id = \"glm-5.3\"",
+            &format!("id = \"glm-5.3\"\ncontext_window = {window}"),
+        )
     };
-    let error = Config::from_toml(&with(2_047)).map(|_| ()).unwrap_err().to_string();
+    let error = Config::from_toml(&with(2_047))
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("\"glm-5.3\""), "{error}");
-    assert!(error.contains("context_window must be at least 2048"), "{error}");
+    assert!(
+        error.contains("context_window must be at least 2048"),
+        "{error}"
+    );
     let config = Config::from_toml(&with(2_048)).unwrap();
     assert_eq!(config.providers[0].models[0].context_window, 2_048);
 }
@@ -450,7 +551,10 @@ id = "sonnet"
 
 /// `CLAUDE` with `lines` added to the provider table.
 fn claude_with(lines: &str) -> String {
-    CLAUDE.replace("[[providers.models]]", &format!("{lines}\n[[providers.models]]"))
+    CLAUDE.replace(
+        "[[providers.models]]",
+        &format!("{lines}\n[[providers.models]]"),
+    )
 }
 
 #[test]
@@ -484,7 +588,10 @@ fn a_claude_code_provider_takes_command_env_and_max_processes() {
         provider.config_dir.as_deref(),
         Some(Path::new("/home/me/.local/state/zischt-server/claude"))
     );
-    let text = CLAUDE.replace("id = \"sonnet\"", "id = \"sonnet\"\nvision = true\ncontext_window = 150000");
+    let text = CLAUDE.replace(
+        "id = \"sonnet\"",
+        "id = \"sonnet\"\nvision = true\ncontext_window = 150000",
+    );
     let model = &Config::from_toml(&text).unwrap().providers[0].models[0];
     assert!(model.vision);
     assert_eq!(model.context_window, 150_000);
@@ -497,12 +604,24 @@ fn settings_of_an_http_provider_are_errors_for_claude_code() {
         ("api_key = \"sk-not-shown-123\"", "api_key"),
         ("api_key_env = \"SOME_KEY\"", "api_key_env"),
     ] {
-        let err = Config::from_toml(&claude_with(line)).map(|_| ()).unwrap_err().to_string();
-        assert!(err.contains(setting) && err.contains("claude-code"), "{line}: {err}");
+        let err = Config::from_toml(&claude_with(line))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(setting) && err.contains("claude-code"),
+            "{line}: {err}"
+        );
         assert!(!err.contains("sk-not-shown"), "{err}");
     }
-    let text = CLAUDE.replace("id = \"sonnet\"", "id = \"sonnet\"\nmax_tokens_field = \"max_tokens\"");
-    let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+    let text = CLAUDE.replace(
+        "id = \"sonnet\"",
+        "id = \"sonnet\"\nmax_tokens_field = \"max_tokens\"",
+    );
+    let err = Config::from_toml(&text)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("max_tokens_field"), "{err}");
 }
 
@@ -515,24 +634,45 @@ fn claude_code_settings_are_errors_for_other_kinds() {
         ("config_dir = \"/tmp/c\"", "config_dir"),
         ("session_idle_secs = 5", "session_idle_secs"),
     ] {
-        let text = MINIMAL.replace("[[providers.models]]", &format!("{line}\n[[providers.models]]"));
-        let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
-        assert!(err.contains(setting) && err.contains("claude-code"), "{line}: {err}");
+        let text = MINIMAL.replace(
+            "[[providers.models]]",
+            &format!("{line}\n[[providers.models]]"),
+        );
+        let err = Config::from_toml(&text)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(setting) && err.contains("claude-code"),
+            "{line}: {err}"
+        );
     }
 }
 
 #[test]
 fn env_entries_must_be_variable_names_and_not_repeat() {
-    for bad in ["\"\"", "\" \"", "\"1ABC\"", "\"A-B\"", "\"A=B\"", "\"KEY=sk-secret-9\""] {
+    for bad in [
+        "\"\"",
+        "\" \"",
+        "\"1ABC\"",
+        "\"A-B\"",
+        "\"A=B\"",
+        "\"KEY=sk-secret-9\"",
+    ] {
         let err = Config::from_toml(&claude_with(&format!("env = [{bad}]")))
             .map(|_| ())
             .unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err}");
         assert!(err.to_string().contains("env"), "{err}");
     }
-    let err = Config::from_toml(&claude_with("env = [\"A_1\", \"A_1\"]")).map(|_| ()).unwrap_err();
+    let err = Config::from_toml(&claude_with("env = [\"A_1\", \"A_1\"]"))
+        .map(|_| ())
+        .unwrap_err();
     assert!(matches!(err, ConfigError::Duplicate(_)), "{err}");
-    Config::from_toml(&claude_with("env = [\"_A1\", \"a_b\", \"ANTHROPIC_API_KEY\"]")).unwrap();
+    Config::from_toml(&claude_with(
+        "env = [\"_A1\", \"a_b\", \"ANTHROPIC_API_KEY\"]",
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -561,7 +701,14 @@ fn max_processes_is_between_1_and_32() {
 
 #[test]
 fn a_blank_or_padded_command_is_rejected() {
-    for bad in ["\"\"", "\"  \"", "\" claude\"", "\"claude \"", "\"bin/claude\"", "\"./claude\""] {
+    for bad in [
+        "\"\"",
+        "\"  \"",
+        "\" claude\"",
+        "\"claude \"",
+        "\"bin/claude\"",
+        "\"./claude\"",
+    ] {
         let err = Config::from_toml(&claude_with(&format!("command = {bad}")))
             .map(|_| ())
             .unwrap_err()
@@ -591,11 +738,17 @@ fn a_command_is_located_in_path_or_taken_as_a_path() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = std::env::join_paths(["/nonexistent-dir", dir.to_str().unwrap()]).unwrap();
-    assert_eq!(locate_command("fake-claude", Some(&path)), Some(program.clone()));
+    assert_eq!(
+        locate_command("fake-claude", Some(&path)),
+        Some(program.clone())
+    );
     assert_eq!(locate_command("not-executable", Some(&path)), None);
     assert_eq!(locate_command("missing", Some(&path)), None);
     assert_eq!(locate_command("fake-claude", None), None);
-    assert_eq!(locate_command(program.to_str().unwrap(), None), Some(program.clone()));
+    assert_eq!(
+        locate_command(program.to_str().unwrap(), None),
+        Some(program.clone())
+    );
     assert_eq!(locate_command(plain.to_str().unwrap(), Some(&path)), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -604,10 +757,15 @@ fn a_command_is_located_in_path_or_taken_as_a_path() {
 fn a_claude_code_model_id_must_be_one_plain_argument() {
     for bad in ["-p", "--model", "son net", "sonnet\\n"] {
         let text = CLAUDE.replace("id = \"sonnet\"", &format!("id = \"{bad}\""));
-        let err = Config::from_toml(&text).map(|_| ()).unwrap_err().to_string();
+        let err = Config::from_toml(&text)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("must not start with '-'"), "{bad}: {err}");
     }
-    let text = CLAUDE.replace("cc/sonnet", "cc/claude-sonnet-4-5[1m]").replace("id = \"sonnet\"", "id = \"claude-sonnet-4-5[1m]\"");
+    let text = CLAUDE
+        .replace("cc/sonnet", "cc/claude-sonnet-4-5[1m]")
+        .replace("id = \"sonnet\"", "id = \"claude-sonnet-4-5[1m]\"");
     Config::from_toml(&text).unwrap();
     // Other kinds keep any id.
     let text = MINIMAL.replace("glm-5.3", "-odd id");
@@ -621,12 +779,17 @@ fn config_dir_is_absolute_not_the_root_and_not_also_in_env() {
             .map(|_| ())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("config_dir must be an absolute path"), "{bad}: {err}");
+        assert!(
+            err.contains("config_dir must be an absolute path"),
+            "{bad}: {err}"
+        );
     }
-    let err = Config::from_toml(&claude_with("config_dir = \"/x/c\"\nenv = [\"CLAUDE_CONFIG_DIR\"]"))
-        .map(|_| ())
-        .unwrap_err()
-        .to_string();
+    let err = Config::from_toml(&claude_with(
+        "config_dir = \"/x/c\"\nenv = [\"CLAUDE_CONFIG_DIR\"]",
+    ))
+    .map(|_| ())
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("CLAUDE_CONFIG_DIR"), "{err}");
     // Without config_dir, env may pass the variable through.
     Config::from_toml(&claude_with("env = [\"CLAUDE_CONFIG_DIR\"]")).unwrap();
@@ -638,18 +801,31 @@ fn helpers_on_a_claude_code_model_are_named_for_the_warning() {
     assert_eq!(config.claude_code_helpers().as_deref(), Some("cc/sonnet"));
     let off = format!("{CLAUDE}\n[helpers]\nenabled = false\n");
     assert_eq!(Config::from_toml(&off).unwrap().claude_code_helpers(), None);
-    assert_eq!(Config::from_toml(MINIMAL).unwrap().claude_code_helpers(), None);
+    assert_eq!(
+        Config::from_toml(MINIMAL).unwrap().claude_code_helpers(),
+        None
+    );
 }
 
 #[test]
 fn session_idle_secs_is_0_to_86400_and_0_switches_sessions_off() {
     for (value, secs) in [("0", 0), ("1", 1), ("86400", 86_400)] {
-        let config = Config::from_toml(&claude_with(&format!("session_idle_secs = {value}"))).unwrap();
+        let config =
+            Config::from_toml(&claude_with(&format!("session_idle_secs = {value}"))).unwrap();
         assert_eq!(config.providers[0].session_idle, Duration::from_secs(secs));
     }
-    let err = Config::from_toml(&claude_with("session_idle_secs = 86401")).map(|_| ()).unwrap_err().to_string();
-    assert!(err.contains("session_idle_secs must be at most 86400"), "{err}");
-    assert_eq!(Config::from_toml(MINIMAL).unwrap().providers[0].session_idle, Duration::ZERO);
+    let err = Config::from_toml(&claude_with("session_idle_secs = 86401"))
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("session_idle_secs must be at most 86400"),
+        "{err}"
+    );
+    assert_eq!(
+        Config::from_toml(MINIMAL).unwrap().providers[0].session_idle,
+        Duration::ZERO
+    );
 }
 
 // ---- Prices ----
@@ -664,7 +840,10 @@ fn error_of(result: Result<Config, ConfigError>) -> String {
 
 #[test]
 fn a_model_has_no_prices_by_default_and_cache_prices_default_to_input() {
-    assert_eq!(Config::from_toml(MINIMAL).unwrap().providers[0].models[0].prices, None);
+    assert_eq!(
+        Config::from_toml(MINIMAL).unwrap().providers[0].models[0].prices,
+        None
+    );
     let config = priced("[providers.models.price]\ninput = 1\noutput = 3.5\n").unwrap();
     let prices = config.providers[0].models[0].prices.unwrap();
     assert_eq!(
@@ -682,9 +861,14 @@ fn a_model_has_no_prices_by_default_and_cache_prices_default_to_input() {
         }
     );
     // A one-hour write defaults to a write.
-    let config = priced("price = { input = 1.0, output = 2.0, cache_read = 0.0, cache_write = 1.25 }\n").unwrap();
+    let config =
+        priced("price = { input = 1.0, output = 2.0, cache_read = 0.0, cache_write = 1.25 }\n")
+            .unwrap();
     let base = config.providers[0].models[0].prices.unwrap().base;
-    assert_eq!((base.cache_read, base.cache_write, base.cache_write_1h), (0, 1_250_000, 1_250_000));
+    assert_eq!(
+        (base.cache_read, base.cache_write, base.cache_write_1h),
+        (0, 1_250_000, 1_250_000)
+    );
 }
 
 #[test]
@@ -692,12 +876,17 @@ fn long_prompt_prices_and_the_rate_are_read() {
     let text = MINIMAL.replace("[[providers.models]]", "price_usd_rate = 1.07\n[[providers.models]]")
         + "[providers.models.price]\ninput = 0.1\noutput = 0.5\n\
            [providers.models.price_long]\nabove_prompt_tokens = 100000\ninput = 0.5\noutput = 2.5\ncache_read = 0.05\n";
-    let prices = Config::from_toml(&text).unwrap().providers[0].models[0].prices.unwrap();
+    let prices = Config::from_toml(&text).unwrap().providers[0].models[0]
+        .prices
+        .unwrap();
     assert_eq!(prices.usd_rate, 1_070_000);
     let (above, long) = prices.long.unwrap();
     assert_eq!(above, 100_000);
     // Its defaults come from its own table.
-    assert_eq!((long.input, long.cache_read, long.cache_write), (500_000, 50_000, 500_000));
+    assert_eq!(
+        (long.input, long.cache_read, long.cache_write),
+        (500_000, 50_000, 500_000)
+    );
 }
 
 #[test]
@@ -723,8 +912,14 @@ fn unusable_prices_are_refused_by_name() {
         assert!(error.contains(part), "{extra}: {error}");
     }
     for rate in ["0", "0.0", "-1.0", "nan", "inf", "0.0000001"] {
-        let text = MINIMAL.replace("[[providers.models]]", &format!("price_usd_rate = {rate}\n[[providers.models]]"));
-        assert!(error_of(Config::from_toml(&text)).contains("price_usd_rate must be"), "{rate}");
+        let text = MINIMAL.replace(
+            "[[providers.models]]",
+            &format!("price_usd_rate = {rate}\n[[providers.models]]"),
+        );
+        assert!(
+            error_of(Config::from_toml(&text)).contains("price_usd_rate must be"),
+            "{rate}"
+        );
     }
 }
 
@@ -738,7 +933,10 @@ fn the_sample_configuration_loads_with_the_researched_prices() {
     assert_eq!(config.token, None);
     // No key is in the file, only the name of the variable.
     assert_eq!(config.providers[0].api_key, None);
-    assert_eq!(config.providers[0].api_key_env.as_deref(), Some("MELIOUS_API_KEY"));
+    assert_eq!(
+        config.providers[0].api_key_env.as_deref(),
+        Some("MELIOUS_API_KEY")
+    );
     assert_eq!(config.providers[1].kind, ProviderKind::ClaudeCode);
 
     let table = |row: Row| PriceTable {
@@ -751,14 +949,54 @@ fn the_sample_configuration_loads_with_the_researched_prices() {
     let haiku_long = Some((100_000, (0.50, 2.50, 0.05, 0.625, 1.0)));
     let expected: [(&str, u64, Row, Option<(u32, Row)>); 8] = [
         // Melious lists no price for cache writes: they cost what input does.
-        ("melious/deepseek-v4.1-flash-1214", 1_070_000, (0.30, 1.20, 0.03, 0.30, 0.30), None),
-        ("melious/glm-5.3", 1_070_000, (1.00, 3.00, 0.20, 1.00, 1.00), None),
-        ("melious/glm-5.3-flash", 1_070_000, (0.15, 0.40, 0.05, 0.15, 0.15), None),
-        ("melious/deepseek-v4.1-flash", 1_070_000, (0.20, 1.00, 0.01, 0.20, 0.20), None),
-        ("claude/claude-opus-5-6", 1_000_000, (4.0, 20.0, 0.20, 5.0, 8.0), None),
-        ("claude/claude-sonnet-5-6", 1_000_000, (2.0, 10.0, 0.10, 2.50, 4.0), None),
-        ("claude/claude-haiku-5-5", 1_000_000, (0.10, 0.50, 0.01, 0.125, 0.20), haiku_long),
-        ("claude/claude-fable-5-2", 1_000_000, (8.0, 40.0, 0.20, 10.0, 16.0), None),
+        (
+            "melious/deepseek-v4.1-flash-1214",
+            1_070_000,
+            (0.30, 1.20, 0.03, 0.30, 0.30),
+            None,
+        ),
+        (
+            "melious/glm-5.3",
+            1_070_000,
+            (1.00, 3.00, 0.20, 1.00, 1.00),
+            None,
+        ),
+        (
+            "melious/glm-5.3-flash",
+            1_070_000,
+            (0.15, 0.40, 0.05, 0.15, 0.15),
+            None,
+        ),
+        (
+            "melious/deepseek-v4.1-flash",
+            1_070_000,
+            (0.20, 1.00, 0.01, 0.20, 0.20),
+            None,
+        ),
+        (
+            "claude/claude-opus-5-6",
+            1_000_000,
+            (4.0, 20.0, 0.20, 5.0, 8.0),
+            None,
+        ),
+        (
+            "claude/claude-sonnet-5-6",
+            1_000_000,
+            (2.0, 10.0, 0.10, 2.50, 4.0),
+            None,
+        ),
+        (
+            "claude/claude-haiku-5-5",
+            1_000_000,
+            (0.10, 0.50, 0.01, 0.125, 0.20),
+            haiku_long,
+        ),
+        (
+            "claude/claude-fable-5-2",
+            1_000_000,
+            (8.0, 40.0, 0.20, 10.0, 16.0),
+            None,
+        ),
     ];
     assert_eq!(config.model_ids(), expected.map(|(id, ..)| id.to_owned()));
     for (id, usd_rate, base, long) in expected {

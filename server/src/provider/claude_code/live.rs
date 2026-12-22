@@ -130,7 +130,9 @@ impl Kept {
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Vec<Slot>> {
-        self.slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn len(&self) -> usize {
@@ -169,8 +171,9 @@ impl Kept {
             return Found::Miss(Miss::Busy);
         };
         let from = slot.facts.seen_count;
-        let environment = session::environment_changed(&slot.environment, &request.system.environment)
-            .then(|| request.system.environment.clone());
+        let environment =
+            session::environment_changed(&slot.environment, &request.system.environment)
+                .then(|| request.system.environment.clone());
         slot.environment = request.system.environment.clone();
         slot.facts = request.facts(State::Streaming);
         slot.last_used = Instant::now();
@@ -232,7 +235,14 @@ impl Kept {
 
 /// Parks the process of session `key` after a call that ended in `state`:
 /// a drain task owns it until a request takes it or it ends.
-pub(super) fn park(kept: Arc<Kept>, key: u64, state: State, proc: Proc, idle: Duration, name: String) {
+pub(super) fn park(
+    kept: Arc<Kept>,
+    key: u64,
+    state: State,
+    proc: Proc,
+    idle: Duration,
+    name: String,
+) {
     let (control, controlled) = mpsc::unbounded_channel();
     {
         let mut slots = kept.slots();
@@ -243,7 +253,14 @@ pub(super) fn park(kept: Arc<Kept>, key: u64, state: State, proc: Proc, idle: Du
             slot.control = Some(control);
         }
     }
-    tokio::spawn(drain(Arc::downgrade(&kept), key, proc, controlled, idle, name));
+    tokio::spawn(drain(
+        Arc::downgrade(&kept),
+        key,
+        proc,
+        controlled,
+        idle,
+        name,
+    ));
 }
 
 /// What woke the drain.
@@ -255,7 +272,14 @@ enum Wake {
     Idle,
 }
 
-async fn drain(kept: Weak<Kept>, key: u64, mut proc: Proc, mut control: mpsc::UnboundedReceiver<Control>, idle: Duration, name: String) {
+async fn drain(
+    kept: Weak<Kept>,
+    key: u64,
+    mut proc: Proc,
+    mut control: mpsc::UnboundedReceiver<Control>,
+    idle: Duration,
+    name: String,
+) {
     let deadline = tokio::time::Instant::now() + idle;
     let reason = loop {
         let wake = tokio::select! {
@@ -284,7 +308,13 @@ async fn drain(kept: Weak<Kept>, key: u64, mut proc: Proc, mut control: mpsc::Un
             }
             Wake::Control(Some(Control::End(reason))) => break reason,
             // The provider is gone (or, never seen, the slot was forgotten).
-            Wake::Control(None) => break if kept.upgrade().is_none() { "shutdown" } else { "forgotten" },
+            Wake::Control(None) => {
+                break if kept.upgrade().is_none() {
+                    "shutdown"
+                } else {
+                    "forgotten"
+                }
+            }
             Wake::Read(Ok(Some(Line::Text(line)))) => {
                 if surprise(&line, &proc.last_message) {
                     break "surprise";
@@ -323,9 +353,14 @@ fn surprise(line: &[u8], last_message: &str) -> bool {
     };
     match value.get("type").and_then(Value::as_str) {
         Some("result") => true,
-        Some("stream_event") => value.pointer("/event/type").and_then(Value::as_str) == Some("message_start"),
+        Some("stream_event") => {
+            value.pointer("/event/type").and_then(Value::as_str) == Some("message_start")
+        }
         Some("assistant") => {
-            let id = value.pointer("/message/id").and_then(Value::as_str).unwrap_or("");
+            let id = value
+                .pointer("/message/id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             last_message.is_empty() || id != last_message
         }
         _ => false,
@@ -335,7 +370,11 @@ fn surprise(line: &[u8], last_message: &str) -> bool {
 /// Ends a parked session's process (the one end routine) and logs it.
 async fn end(mut proc: Proc, reason: &'static str, name: &str) {
     let ending = end_process(&mut proc.child, &mut proc.group, Duration::ZERO).await;
-    tracing::debug!("claude ended provider={} how={}", log_field(name), ending.word());
+    tracing::debug!(
+        "claude ended provider={} how={}",
+        log_field(name),
+        ending.word()
+    );
     log_end(name, reason, &proc);
     if let Some(mut stderr) = proc.stderr.take() {
         if let Ok(Ok(bytes)) = tokio::time::timeout(REAP_WAIT, &mut stderr.0).await {

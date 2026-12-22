@@ -40,13 +40,20 @@ pub async fn answer(state: &AppState, variables: &Value) -> Value {
     if !super::enabled(state) {
         return commands_answer(Vec::new());
     }
-    let Some(request) = variables["input"]["prompt"].as_str().map(str::trim).filter(|p| !p.is_empty()) else {
+    let Some(request) = variables["input"]["prompt"]
+        .as_str()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
         super::bad_request(KIND);
         return commands_answer(Vec::new());
     };
     let user = format!(
         "{}\nAnswer with the JSON array only.",
-        data("What the user wants a shell command for.", &head(request, PROMPT_CHARS))
+        data(
+            "What the user wants a shell command for.",
+            &head(request, PROMPT_CHARS)
+        )
     );
     let system = prompt(state, KIND, DEFAULT_PROMPT);
     let Some(text) = complete(state, KIND, &system, &user, MAX_TOKENS).await else {
@@ -60,7 +67,10 @@ pub async fn answer(state: &AppState, variables: &Value) -> Value {
         .iter()
         .filter_map(|item| {
             let command = command(item["command"].as_str()?)?;
-            let description = one_line(item["description"].as_str().unwrap_or(""), DESCRIPTION_CHARS);
+            let description = one_line(
+                item["description"].as_str().unwrap_or(""),
+                DESCRIPTION_CHARS,
+            );
             Some(json!({"command": command, "description": description, "parameters": []}))
         })
         .take(MAX_COMMANDS)

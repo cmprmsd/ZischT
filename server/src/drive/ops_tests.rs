@@ -6,14 +6,21 @@ use super::*;
 async fn poll(store: &DriveStore, force: bool, notebooks: Value) -> Value {
     let variables = json!({"input": {"folders": [], "forceRefresh": force, "genericStringObjects": [],
                                      "notebooks": notebooks, "workflows": []}});
-    let answer = handle(store, "GetUpdatedCloudObjects", &variables).await.unwrap().unwrap();
+    let answer = handle(store, "GetUpdatedCloudObjects", &variables)
+        .await
+        .unwrap()
+        .unwrap();
     answer.body["data"]["updatedCloudObjects"].clone()
 }
 
 #[tokio::test]
 async fn poll_returns_an_action_history_whose_latest_processed_time_differs() {
     let store = DriveStore::open_in_memory().unwrap();
-    let object = store.insert(NewObject::new(ObjectKind::Workflow, "{}")).await.unwrap().result;
+    let object = store
+        .insert(NewObject::new(ObjectKind::Workflow, "{}"))
+        .await
+        .unwrap()
+        .result;
     let uid = object.uid.clone();
     store
         .run(move |conn, _| {
@@ -68,7 +75,10 @@ fn descendants_are_found_at_any_depth_whatever_the_order() {
         object("x", None),
         object("y", Some("x")),
     ];
-    let found: Vec<String> = descendants_of("a", objects).into_iter().map(|o| o.uid).collect();
+    let found: Vec<String> = descendants_of("a", objects)
+        .into_iter()
+        .map(|o| o.uid)
+        .collect();
     assert_eq!(found, ["c", "b"]);
 }
 
@@ -78,11 +88,17 @@ async fn the_answer_carries_the_committed_changes() {
     let variables = json!({"input": {"aiDocumentId": null, "conversationId": null, "data": "d", "entrypoint": "Unknown",
                                      "initialFolderId": null, "owner": {"uid": "test_user_uid", "type": "User"},
                                      "title": "t"}});
-    let created = handle(&store, "CreateNotebook", &variables).await.unwrap().unwrap();
+    let created = handle(&store, "CreateNotebook", &variables)
+        .await
+        .unwrap()
+        .unwrap();
     let notebook = store.all().await.unwrap().remove(0);
     // Stored held by its creator; the change to push says it is not held.
     assert!(notebook.current_editor);
-    let unheld = StoredObject { current_editor: false, ..notebook.clone() };
+    let unheld = StoredObject {
+        current_editor: false,
+        ..notebook.clone()
+    };
     assert_eq!(created.changes, vec![Change::Content(unheld)]);
 
     let uid = json!({"input": {"uid": notebook.uid}});
@@ -94,8 +110,22 @@ async fn the_answer_carries_the_committed_changes() {
     assert_eq!(deleted.changes, vec![Change::Deleted(notebook.uid.clone())]);
 
     // Reads and refusals change nothing.
-    let polled = handle(&store, "GetUpdatedCloudObjects", &json!({"input": {"forceRefresh": true}})).await.unwrap().unwrap();
+    let polled = handle(
+        &store,
+        "GetUpdatedCloudObjects",
+        &json!({"input": {"forceRefresh": true}}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(polled.changes.is_empty());
-    let refused = handle(&store, "LeaveObject", &json!({"input": {"objectUid": notebook.uid}})).await.unwrap().unwrap();
+    let refused = handle(
+        &store,
+        "LeaveObject",
+        &json!({"input": {"objectUid": notebook.uid}}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(refused.changes.is_empty());
 }

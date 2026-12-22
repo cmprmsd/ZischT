@@ -63,7 +63,8 @@ impl Fixture {
     }
 
     fn captured(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(&self.capture).expect("a capture file")).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(&self.capture).expect("a capture file"))
+            .unwrap()
     }
 
     fn provider(&self) -> ClaudeCodeProvider {
@@ -71,7 +72,11 @@ impl Fixture {
     }
 }
 
-pub(super) fn provider_for(command: &str, env: &[&str], max_processes: usize) -> ClaudeCodeProvider {
+pub(super) fn provider_for(
+    command: &str,
+    env: &[&str],
+    max_processes: usize,
+) -> ClaudeCodeProvider {
     let config = ProviderConfig {
         name: "cc".into(),
         kind: ProviderKind::ClaudeCode,
@@ -145,11 +150,16 @@ fn request(model: &str, tools: Vec<ToolSpec>) -> ChatRequest {
     }
 }
 
-pub(super) async fn collect(provider: &ClaudeCodeProvider, request: ChatRequest) -> Result<Vec<Item>, ProviderError> {
+pub(super) async fn collect(
+    provider: &ClaudeCodeProvider,
+    request: ChatRequest,
+) -> Result<Vec<Item>, ProviderError> {
     let stream = provider.stream(request).await?;
-    Ok(tokio::time::timeout(Duration::from_secs(30), stream.collect::<Vec<_>>())
-        .await
-        .expect("the stream ends"))
+    Ok(
+        tokio::time::timeout(Duration::from_secs(30), stream.collect::<Vec<_>>())
+            .await
+            .expect("the stream ends"),
+    )
 }
 
 pub(super) fn without_usage(items: Vec<Item>) -> Vec<Item> {
@@ -167,7 +177,13 @@ pub(super) fn text(text: &str) -> Item {
 pub(super) fn alive(pid: u64) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => {
-            let state = stat.rsplit(')').next().unwrap_or("").trim_start().chars().next();
+            let state = stat
+                .rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .chars()
+                .next();
             !matches!(state, Some('Z' | 'X'))
         }
         Err(_) => false,
@@ -187,23 +203,61 @@ pub(super) async fn gone_within(pid: u64, limit: Duration) -> bool {
 
 #[test]
 fn argv_is_exact_with_and_without_tools() {
-    let strings = |args: Vec<OsString>| args.into_iter().map(|a| a.into_string().unwrap()).collect::<Vec<_>>();
+    let strings = |args: Vec<OsString>| {
+        args.into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        strings(argv("sonnet", Some(Path::new("/d/mcp.json")), Some(Path::new("/d/system.md")))),
+        strings(argv(
+            "sonnet",
+            Some(Path::new("/d/mcp.json")),
+            Some(Path::new("/d/system.md"))
+        )),
         vec![
-            "-p", "--model", "sonnet", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config",
-            "--mcp-config", "/d/mcp.json", "--allowedTools", "mcp__zischt",
-            "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
-            "--append-system-prompt-file", "/d/system.md",
+            "-p",
+            "--model",
+            "sonnet",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            "/d/mcp.json",
+            "--allowedTools",
+            "mcp__zischt",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--append-system-prompt-file",
+            "/d/system.md",
         ]
     );
     assert_eq!(
         strings(argv("haiku", None, None)),
         vec![
-            "-p", "--model", "haiku", "--input-format", "stream-json", "--output-format", "stream-json",
-            "--verbose", "--include-partial-messages", "--tools", "", "--strict-mcp-config",
-            "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
+            "-p",
+            "--model",
+            "haiku",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--no-session-persistence",
         ]
     );
 }
@@ -219,14 +273,26 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
             _ => None,
         }
     };
-    let env = child_env(&["CLAUDE_CODE_OAUTH_TOKEN".into(), "NOT_SET".into()], None, server);
+    let env = child_env(
+        &["CLAUDE_CODE_OAUTH_TOKEN".into(), "NOT_SET".into()],
+        None,
+        server,
+    );
     let names: Vec<&str> = env.keys().map(String::as_str).collect();
     assert_eq!(
         names,
         vec![
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_OAUTH_TOKEN", "DISABLE_AUTOUPDATER",
-            "DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "HOME", "LANG",
-            "MAX_MCP_OUTPUT_TOKENS", "MCP_TOOL_TIMEOUT", "PATH",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "DISABLE_AUTOUPDATER",
+            "DISABLE_ERROR_REPORTING",
+            "DISABLE_TELEMETRY",
+            "ENABLE_TOOL_SEARCH",
+            "HOME",
+            "LANG",
+            "MAX_MCP_OUTPUT_TOKENS",
+            "MCP_TOOL_TIMEOUT",
+            "PATH",
         ]
     );
     assert_eq!(env["MCP_TOOL_TIMEOUT"], "86400000");
@@ -240,15 +306,32 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
 #[test]
 fn private_directories_go_to_the_runtime_directory_first() {
     let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-        move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| OsString::from(*v))
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(*v))
+        }
     };
     assert_eq!(
-        private_base(lookup(&[("RUNTIME_DIRECTORY", "/run/user/1/zischt-server:/x"), ("XDG_RUNTIME_DIR", "/run/user/1")])),
+        private_base(lookup(&[
+            ("RUNTIME_DIRECTORY", "/run/user/1/zischt-server:/x"),
+            ("XDG_RUNTIME_DIR", "/run/user/1")
+        ])),
         PathBuf::from("/run/user/1/zischt-server")
     );
-    assert_eq!(private_base(lookup(&[("XDG_RUNTIME_DIR", "/run/user/1")])), PathBuf::from("/run/user/1"));
-    assert_eq!(private_base(lookup(&[("XDG_RUNTIME_DIR", "")])), PathBuf::from("/tmp"));
-    assert_eq!(private_base(lookup(&[("TMPDIR", "/var/tmp/x")])), PathBuf::from("/var/tmp/x"));
+    assert_eq!(
+        private_base(lookup(&[("XDG_RUNTIME_DIR", "/run/user/1")])),
+        PathBuf::from("/run/user/1")
+    );
+    assert_eq!(
+        private_base(lookup(&[("XDG_RUNTIME_DIR", "")])),
+        PathBuf::from("/tmp")
+    );
+    assert_eq!(
+        private_base(lookup(&[("TMPDIR", "/var/tmp/x")])),
+        PathBuf::from("/var/tmp/x")
+    );
 }
 
 #[tokio::test]
@@ -256,13 +339,22 @@ async fn lines_are_split_and_blank_and_long_ones_handled() {
     let input: &[u8] = b"{\"a\":1}\n\n  \nxxxxxxxxxxxxxxxxxxxx\nshort\nyyyyyyyyyyyyyyyyyyyyyyyyy";
     let mut lines = Lines::new(input, 10);
     lines.chunk = vec![0; 3];
-    assert_eq!(lines.next().await.unwrap(), Some(Line::Text(b"{\"a\":1}".to_vec())));
+    assert_eq!(
+        lines.next().await.unwrap(),
+        Some(Line::Text(b"{\"a\":1}".to_vec()))
+    );
     assert_eq!(lines.next().await.unwrap(), Some(Line::TooLong));
-    assert_eq!(lines.next().await.unwrap(), Some(Line::Text(b"short".to_vec())));
+    assert_eq!(
+        lines.next().await.unwrap(),
+        Some(Line::Text(b"short".to_vec()))
+    );
     assert_eq!(lines.next().await.unwrap(), Some(Line::TooLong));
     assert_eq!(lines.next().await.unwrap(), None);
     let mut last = Lines::new(&b"tail"[..], 10);
-    assert_eq!(last.next().await.unwrap(), Some(Line::Text(b"tail".to_vec())));
+    assert_eq!(
+        last.next().await.unwrap(),
+        Some(Line::Text(b"tail".to_vec()))
+    );
     assert_eq!(last.next().await.unwrap(), None);
 }
 
@@ -272,29 +364,46 @@ async fn a_text_answer_streams_with_usage_from_a_private_directory_that_is_remov
         {"usage": {"input_tokens": 20, "cache_read_input_tokens": 5, "output_tokens": 9}},
         {"text": "Hello there"}, {"stop": "end_turn"}, {"result": "Hello there"}, {"sleep": 30}
     ]));
-    let items = collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&fixture.provider(), request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(
         items,
         vec![
             text("Hello"),
             text(" there"),
-            Ok(ProviderEvent::Usage(CallUsage { prompt_tokens: 25, completion_tokens: 9, cache_read_tokens: 5, ..Default::default() }))
+            Ok(ProviderEvent::Usage(CallUsage {
+                prompt_tokens: 25,
+                completion_tokens: 9,
+                cache_read_tokens: 5,
+                ..Default::default()
+            }))
         ]
     );
     let captured = fixture.captured();
     let cwd = PathBuf::from(captured["cwd"].as_str().unwrap());
-    assert!(cwd.file_name().unwrap().to_str().unwrap().starts_with("zischt-claude-cwd-"));
+    assert!(cwd
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("zischt-claude-cwd-"));
     assert_eq!(captured["cwd_mode"], "700");
     assert_eq!(captured["files"], json!([]));
     let dir = PathBuf::from(captured["call_dir"].as_str().unwrap());
     let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
-    assert_eq!(call_dir_pid(&name), Some(std::process::id() as i32), "{name}");
+    assert_eq!(
+        call_dir_pid(&name),
+        Some(std::process::id() as i32),
+        "{name}"
+    );
     assert_eq!(captured["call_dir_mode"], "700");
     // A helper-like call: no tools, so no MCP configuration.
     assert_eq!(captured["call_files"], json!([["system.md", "600"]]));
     assert_eq!(captured["append_text"], "SYSTEM-MARK be brief");
     let argv: Vec<String> = serde_json::from_value(captured["argv"].clone()).unwrap();
-    let expected: Vec<String> = argv_strings(&super::argv("haiku", None, Some(&dir.join("system.md"))));
+    let expected: Vec<String> =
+        argv_strings(&super::argv("haiku", None, Some(&dir.join("system.md"))));
     assert_eq!(argv, expected);
     assert!(captured.get("mcp_config").is_none());
     assert_eq!(
@@ -302,7 +411,10 @@ async fn a_text_answer_streams_with_usage_from_a_private_directory_that_is_remov
         json!([{"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "USER-MARK list the files"}]}}])
     );
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(4)).await);
-    assert!(removed_within(&dir, Duration::from_secs(2)).await, "the private directory is removed");
+    assert!(
+        removed_within(&dir, Duration::from_secs(2)).await,
+        "the private directory is removed"
+    );
 }
 
 pub(super) async fn removed_within(path: &Path, limit: Duration) -> bool {
@@ -314,7 +426,9 @@ pub(super) async fn removed_within(path: &Path, limit: Duration) -> bool {
 }
 
 fn argv_strings(args: &[OsString]) -> Vec<String> {
-    args.iter().map(|a| a.to_str().unwrap().to_owned()).collect()
+    args.iter()
+        .map(|a| a.to_str().unwrap().to_owned())
+        .collect()
 }
 
 #[tokio::test]
@@ -328,7 +442,9 @@ async fn one_tool_call_ends_the_call_and_kills_claude() {
         {"sleep": 30}
     ]));
     let started = Instant::now();
-    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    let items = collect(&fixture.provider(), request("sonnet", tools()))
+        .await
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
     let calls: Vec<&ToolCallRequest> = items
         .iter()
@@ -349,16 +465,35 @@ async fn one_tool_call_ends_the_call_and_kills_claude() {
     let captured = fixture.captured();
     // The tools the bridge listed are the request's.
     assert_eq!(captured["tools"][0]["name"], "run_shell_command");
-    assert_eq!(captured["tools"][1]["inputSchema"], json!({"type": "object"}));
+    assert_eq!(
+        captured["tools"][1]["inputSchema"],
+        json!({"type": "object"})
+    );
     assert_eq!(
         captured["handshake"],
-        json!([["server/discover", 200, -32601], ["initialize", 200], ["notifications/initialized", 202], ["GET", 405], ["tools/list", 200]])
+        json!([
+            ["server/discover", 200, -32601],
+            ["initialize", 200],
+            ["notifications/initialized", 202],
+            ["GET", 405],
+            ["tools/list", 200]
+        ])
     );
-    assert_eq!(captured["call_files"], json!([["mcp.json", "600"], ["system.md", "600"]]));
+    assert_eq!(
+        captured["call_files"],
+        json!([["mcp.json", "600"], ["system.md", "600"]])
+    );
     assert_eq!(captured["files"], json!([]));
     let dir = PathBuf::from(captured["call_dir"].as_str().unwrap());
     let argv: Vec<String> = serde_json::from_value(captured["argv"].clone()).unwrap();
-    assert_eq!(argv, argv_strings(&super::argv("sonnet", Some(&dir.join("mcp.json")), Some(&dir.join("system.md")))));
+    assert_eq!(
+        argv,
+        argv_strings(&super::argv(
+            "sonnet",
+            Some(&dir.join("mcp.json")),
+            Some(&dir.join("system.md"))
+        ))
+    );
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
     assert!(removed_within(&dir, Duration::from_secs(2)).await);
     // Ended with SIGTERM, which it handled.
@@ -373,7 +508,9 @@ async fn two_tool_calls_in_one_message_come_in_order() {
         {"stop": "tool_use"},
         {"sleep": 30}
     ]));
-    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    let items = collect(&fixture.provider(), request("sonnet", tools()))
+        .await
+        .unwrap();
     let names: Vec<(String, String)> = items
         .iter()
         .filter_map(|item| match item {
@@ -381,7 +518,13 @@ async fn two_tool_calls_in_one_message_come_in_order() {
             _ => None,
         })
         .collect();
-    assert_eq!(names, vec![("toolu_A".into(), "grep".into()), ("toolu_B".into(), "run_shell_command".into())]);
+    assert_eq!(
+        names,
+        vec![
+            ("toolu_A".into(), "grep".into()),
+            ("toolu_B".into(), "run_shell_command".into())
+        ]
+    );
 }
 
 #[tokio::test]
@@ -391,8 +534,14 @@ async fn a_tool_call_seen_only_by_the_bridge_ends_the_call_after_the_grace() {
         {"sleep": 30}
     ]));
     let started = Instant::now();
-    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    let items = collect(&fixture.provider(), request("sonnet", tools()))
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(
         items,
         vec![Ok(ProviderEvent::ToolCall(ToolCallRequest {
@@ -434,7 +583,10 @@ fn env_source(pairs: Vec<(&'static str, OsString)>) -> EnvSource {
         if name == "PATH" {
             return path.clone();
         }
-        pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+        pairs
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
     })
 }
 
@@ -454,44 +606,77 @@ async fn the_environment_is_exactly_the_allowlist_listed_names_and_fixed_values(
         ("ZISCHT_CC_TEST_UNLISTED", "must-not-pass".into()),
         ("ZISCHT_TOKEN", "must-not-pass".into()),
     ]);
-    let listed = ["ZISCHT_CC_TEST_LISTED", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_SCRIPT", "ZISCHT_CC_TEST_NOT_SET"];
+    let listed = [
+        "ZISCHT_CC_TEST_LISTED",
+        "FAKECLAUDE_CAPTURE",
+        "FAKECLAUDE_SCRIPT",
+        "ZISCHT_CC_TEST_NOT_SET",
+    ];
     let provider = provider_for(fake().to_str().unwrap(), &listed, 4).with_env_source(source);
-    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(without_usage(items), vec![text("ok")]);
-    let captured: Value = serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
+    let captured: Value =
+        serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
     let got: Vec<String> = serde_json::from_value(captured["env_names"].clone()).unwrap();
     assert_eq!(
         got,
         vec![
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING",
-            "DISABLE_TELEMETRY", "ENABLE_TOOL_SEARCH", "FAKECLAUDE_CAPTURE", "FAKECLAUDE_SCRIPT", "HOME", "LANG",
-            "MAX_MCP_OUTPUT_TOKENS", "MCP_TOOL_TIMEOUT", "PATH", "ZISCHT_CC_TEST_LISTED",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "DISABLE_AUTOUPDATER",
+            "DISABLE_ERROR_REPORTING",
+            "DISABLE_TELEMETRY",
+            "ENABLE_TOOL_SEARCH",
+            "FAKECLAUDE_CAPTURE",
+            "FAKECLAUDE_SCRIPT",
+            "HOME",
+            "LANG",
+            "MAX_MCP_OUTPUT_TOKENS",
+            "MCP_TOOL_TIMEOUT",
+            "PATH",
+            "ZISCHT_CC_TEST_LISTED",
         ]
     );
     // The private directories went to the source's RUNTIME_DIRECTORY.
-    assert!(captured["cwd"].as_str().unwrap().starts_with(scratch.0.to_str().unwrap()));
+    assert!(captured["cwd"]
+        .as_str()
+        .unwrap()
+        .starts_with(scratch.0.to_str().unwrap()));
 }
 
 #[tokio::test]
 async fn the_working_directory_is_one_per_provider_and_stays_empty() {
     let runtime = Scratch::new();
     let fixture = Fixture::new(json!([{"result": "ok"}]));
-    let provider = fixture
-        .provider()
-        .with_env_source(env_source(vec![("RUNTIME_DIRECTORY", runtime.0.clone().into())]));
+    let provider = fixture.provider().with_env_source(env_source(vec![(
+        "RUNTIME_DIRECTORY",
+        runtime.0.clone().into(),
+    )]));
     let mut seen = Vec::new();
     for _ in 0..2 {
-        collect(&provider, request("sonnet", tools())).await.unwrap();
+        collect(&provider, request("sonnet", tools()))
+            .await
+            .unwrap();
         let captured = fixture.captured();
         assert_eq!(captured["files"], json!([]));
-        seen.push((captured["cwd"].as_str().unwrap().to_owned(), captured["call_dir"].as_str().unwrap().to_owned()));
+        seen.push((
+            captured["cwd"].as_str().unwrap().to_owned(),
+            captured["call_dir"].as_str().unwrap().to_owned(),
+        ));
     }
     assert_eq!(seen[0].0, seen[1].0, "the same working directory");
-    assert_ne!(seen[0].1, seen[1].1, "a new directory for each call's files");
+    assert_ne!(
+        seen[0].1, seen[1].1,
+        "a new directory for each call's files"
+    );
     let cwd = PathBuf::from(&seen[0].0);
     assert_eq!(cwd.parent(), Some(runtime.0.as_path()));
     assert_eq!(cwd, work_dir(&runtime.0, "cc").unwrap());
-    assert_eq!(std::fs::metadata(&cwd).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(&cwd).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     // After the calls (and their live sessions, which end with the
     // provider) only the working directory is left, empty.
     drop(provider);
@@ -499,7 +684,11 @@ async fn the_working_directory_is_one_per_provider_and_stays_empty() {
         assert!(removed_within(Path::new(dir), Duration::from_secs(4)).await);
     }
     assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
-    let left: Vec<_> = std::fs::read_dir(&runtime.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    let left: Vec<_> = std::fs::read_dir(&runtime.0)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(left, vec![cwd.file_name().unwrap().to_owned()]);
 }
 
@@ -510,12 +699,19 @@ async fn config_dir_is_created_private_and_passed_as_claude_config_dir() {
     let fixture = Fixture::new(json!([{"result": "ok"}]));
     let mut provider = fixture.provider();
     provider.config_dir = Some(dir.clone());
-    collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(fixture.captured()["config_dir"], dir.to_str().unwrap());
-    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     // Without it the variable is not set.
     let fixture = Fixture::new(json!([{"result": "ok"}]));
-    collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
+    collect(&fixture.provider(), request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(fixture.captured()["config_dir"], Value::Null);
 }
 
@@ -528,7 +724,9 @@ fn stale_call_directories_of_ended_servers_are_swept() {
     let dead = base.0.join(format!("zischt-claude-99999999-{hex}"));
     std::fs::create_dir(&dead).unwrap();
     std::fs::write(dead.join("mcp.json"), "{}").unwrap();
-    let mine = base.0.join(format!("zischt-claude-{}-{hex}", std::process::id()));
+    let mine = base
+        .0
+        .join(format!("zischt-claude-{}-{hex}", std::process::id()));
     std::fs::create_dir(&mine).unwrap();
     let alive = base.0.join(format!("zischt-claude-1-{hex}"));
     std::fs::create_dir(&alive).unwrap();
@@ -543,7 +741,13 @@ fn stale_call_directories_of_ended_servers_are_swept() {
     // Changed after this server started: a live server's, left alone.
     assert_eq!(sweep_stale(&base.0, before), 0);
     assert!(dead.exists());
-    assert_eq!(sweep_stale(&base.0, std::time::SystemTime::now() + Duration::from_secs(5)), 1);
+    assert_eq!(
+        sweep_stale(
+            &base.0,
+            std::time::SystemTime::now() + Duration::from_secs(5)
+        ),
+        1
+    );
     assert!(!dead.exists());
     assert!(mine.exists() && alive.exists() && work.exists() && other.exists());
     assert!(std::fs::symlink_metadata(&link).is_ok() && target.0.join("keep").exists());
@@ -551,7 +755,10 @@ fn stale_call_directories_of_ended_servers_are_swept() {
 
 #[test]
 fn sha256_is_the_standard_one() {
-    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }
 
 /// A shell in its own process group.
@@ -573,31 +780,46 @@ fn group_child(script: &str) -> (Child, Group) {
 async fn ending_a_process_terms_first_and_kills_only_what_ignores_it() {
     // Exits by itself within the wait.
     let (mut child, mut group) = group_child("sleep 0.2");
-    assert_eq!(end_process(&mut child, &mut group, Duration::from_secs(2)).await, Ending::Exited);
+    assert_eq!(
+        end_process(&mut child, &mut group, Duration::from_secs(2)).await,
+        Ending::Exited
+    );
     // Handles SIGTERM and exits cleanly: not killed.
     let (mut child, mut group) = group_child("trap 'exit 0' TERM; while :; do sleep 0.05; done");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let started = Instant::now();
-    assert_eq!(end_process(&mut child, &mut group, Duration::ZERO).await, Ending::Terminated);
+    assert_eq!(
+        end_process(&mut child, &mut group, Duration::ZERO).await,
+        Ending::Terminated
+    );
     assert_eq!(child.wait().await.unwrap().code(), Some(0));
     assert!(started.elapsed() < Duration::from_millis(900));
     // Ignores SIGTERM: killed after the grace.
     let (mut child, mut group) = group_child("trap '' TERM; while :; do sleep 0.05; done");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let started = Instant::now();
-    assert_eq!(end_process(&mut child, &mut group, Duration::ZERO).await, Ending::Killed);
+    assert_eq!(
+        end_process(&mut child, &mut group, Duration::ZERO).await,
+        Ending::Killed
+    );
     assert!(started.elapsed() >= TERM_GRACE);
-    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&child.wait().await.unwrap()), Some(libc::SIGKILL));
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&child.wait().await.unwrap()),
+        Some(libc::SIGKILL)
+    );
 }
 
 #[tokio::test]
 async fn the_process_slot_is_freed_only_after_the_reap() {
     // Answers, then ignores SIGTERM: reaped only after the natural wait,
     // the term grace and the kill.
-    let fixture = Fixture::new(json!([{"ignore_term": true}, {"result": "slow to go"}, {"sleep": 30}]));
+    let fixture =
+        Fixture::new(json!([{"ignore_term": true}, {"result": "slow to go"}, {"sleep": 30}]));
     let provider = provider_for(fixture.command.to_str().unwrap(), &[], 1);
     let started = Instant::now();
-    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(without_usage(items), vec![text("slow to go")]);
     let answered = started.elapsed();
     let pid = fixture.captured()["pid"].as_u64().unwrap();
@@ -609,17 +831,25 @@ async fn the_process_slot_is_freed_only_after_the_reap() {
         ..provider
     };
     let before = Instant::now();
-    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     let waited = before.elapsed();
     assert_eq!(without_usage(items), vec![text("ok")]);
     assert!(!alive(pid));
-    assert!(waited + answered >= NATURAL_EXIT + TERM_GRACE - Duration::from_millis(300), "{waited:?} {answered:?}");
+    assert!(
+        waited + answered >= NATURAL_EXIT + TERM_GRACE - Duration::from_millis(300),
+        "{waited:?} {answered:?}"
+    );
 }
 
 #[test]
 fn a_runtime_that_shuts_down_ends_a_running_call() {
     let fixture = Fixture::new(json!([{"spawn_child": true}, {"text": "first"}, {"sleep": 60}]));
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let provider = fixture.provider();
     runtime.block_on(async {
         let mut stream = provider.stream(request("haiku", Vec::new())).await.unwrap();
@@ -630,7 +860,10 @@ fn a_runtime_that_shuts_down_ends_a_running_call() {
     let captured = fixture.captured();
     runtime.shutdown_timeout(Duration::from_secs(1));
     let until = Instant::now() + Duration::from_secs(3);
-    let (pid, child) = (captured["pid"].as_u64().unwrap(), captured["child_pid"].as_u64().unwrap());
+    let (pid, child) = (
+        captured["pid"].as_u64().unwrap(),
+        captured["child_pid"].as_u64().unwrap(),
+    );
     while (alive(pid) || alive(child)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -641,7 +874,8 @@ fn a_runtime_that_shuts_down_ends_a_running_call() {
 async fn output_keeps_the_bridge_grace_open_until_the_stream_shows_the_calls() {
     // The bridge gets a call first; the stream keeps printing for longer
     // than the grace, then shows both calls of the message.
-    let mut steps = vec![json!({"call_tool": "grep", "input": {"queries": ["b"]}, "id": "toolu_M"})];
+    let mut steps =
+        vec![json!({"call_tool": "grep", "input": {"queries": ["b"]}, "id": "toolu_M"})];
     for _ in 0..6 {
         steps.push(json!({"line": {"type": "keep_alive"}}));
         steps.push(json!({"sleep": 0.5}));
@@ -651,7 +885,9 @@ async fn output_keeps_the_bridge_grace_open_until_the_stream_shows_the_calls() {
     steps.push(json!({"stop": "tool_use"}));
     steps.push(json!({"sleep": 30}));
     let fixture = Fixture::new(Value::Array(steps));
-    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    let items = collect(&fixture.provider(), request("sonnet", tools()))
+        .await
+        .unwrap();
     let ids: Vec<String> = items
         .iter()
         .filter_map(|item| match item {
@@ -673,10 +909,15 @@ async fn a_block_still_open_when_the_grace_ends_fails_the_call() {
         {"call_tool": "run_shell_command", "input": {"command": "ls"}, "id": "toolu_other"},
         {"sleep": 30}
     ]));
-    let items = collect(&fixture.provider(), request("sonnet", tools())).await.unwrap();
+    let items = collect(&fixture.provider(), request("sonnet", tools()))
+        .await
+        .unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
     let error = only_error(items);
-    assert!(matches!(&error, ProviderError::Server(m) if m.contains("never completed")), "{error:?}");
+    assert!(
+        matches!(&error, ProviderError::Server(m) if m.contains("never completed")),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -690,7 +931,9 @@ async fn tool_names_the_client_does_not_take_are_listed_as_aliases_and_mapped_ba
     let fixture = Fixture::new(json!([
         {"tool": alias, "input": {"p": 1}, "id": "toolu_odd"}, {"stop": "tool_use"}, {"sleep": 30}
     ]));
-    let items = collect(&fixture.provider(), request("sonnet", vec![odd])).await.unwrap();
+    let items = collect(&fixture.provider(), request("sonnet", vec![odd]))
+        .await
+        .unwrap();
     assert_eq!(fixture.captured()["tools"][0]["name"], alias.as_str());
     let calls: Vec<&ToolCallRequest> = items
         .iter()
@@ -713,34 +956,73 @@ fn only_error(items: Vec<Item>) -> ProviderError {
 #[tokio::test]
 async fn a_missing_command_cannot_start() {
     let provider = provider_for("zischt-no-such-claude", &[], 4);
-    let error = provider.stream(request("haiku", Vec::new())).await.map(|_| ()).unwrap_err();
-    let ProviderError::Server(message) = &error else { panic!("{error:?}") };
-    assert!(message.starts_with("provider \"cc\": cannot start zischt-no-such-claude: No such file or directory"), "{message}");
+    let error = provider
+        .stream(request("haiku", Vec::new()))
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    let ProviderError::Server(message) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(
+        message.starts_with(
+            "provider \"cc\": cannot start zischt-no-such-claude: No such file or directory"
+        ),
+        "{message}"
+    );
 }
 
 #[tokio::test]
 async fn not_logged_in_names_the_fix() {
     let fixture = Fixture::new(json!([{"not_logged_in": true}]));
-    let error = only_error(collect(&fixture.provider(), request("sonnet", tools())).await.unwrap());
-    let ProviderError::Server(message) = &error else { panic!("{error:?}") };
-    assert!(message.contains("Claude Code is not logged in for the server's user; run `claude auth login`"), "{message}");
+    let error = only_error(
+        collect(&fixture.provider(), request("sonnet", tools()))
+            .await
+            .unwrap(),
+    );
+    let ProviderError::Server(message) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(
+        message.contains(
+            "Claude Code is not logged in for the server's user; run `claude auth login`"
+        ),
+        "{message}"
+    );
 }
 
 #[tokio::test]
 async fn an_error_result_is_the_clis_text_cut_to_300_characters() {
     let long = format!("API Error: 529 overloaded {}", "z".repeat(400));
     let fixture = Fixture::new(json!([{"error_result": long}]));
-    let items = collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
-    assert_eq!(items, vec![Err(ProviderError::Other(long.chars().take(300).collect()))]);
+    let items = collect(&fixture.provider(), request("haiku", Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        items,
+        vec![Err(ProviderError::Other(long.chars().take(300).collect()))]
+    );
 }
 
 #[tokio::test]
 async fn an_exit_without_a_result_is_unavailable_and_a_survivor_is_killed() {
-    let fixture = Fixture::new(json!([{"spawn_child": true}, {"text": "partial"}, {"stderr": "STDERR-MARK"}, {"exit": 3}]));
-    let items = collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
-    assert_eq!(items.last(), Some(&Err(ProviderError::Unavailable("claude exited with status 3".into()))));
+    let fixture = Fixture::new(
+        json!([{"spawn_child": true}, {"text": "partial"}, {"stderr": "STDERR-MARK"}, {"exit": 3}]),
+    );
+    let items = collect(&fixture.provider(), request("haiku", Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        items.last(),
+        Some(&Err(ProviderError::Unavailable(
+            "claude exited with status 3".into()
+        )))
+    );
     let child = fixture.captured()["child_pid"].as_u64().unwrap();
-    assert!(gone_within(child, Duration::from_secs(2)).await, "the child that outlived claude is killed");
+    assert!(
+        gone_within(child, Duration::from_secs(2)).await,
+        "the child that outlived claude is killed"
+    );
 }
 
 #[tokio::test]
@@ -748,12 +1030,25 @@ async fn silence_past_the_idle_timeout_is_unavailable() {
     let fixture = Fixture::new(json!([{"spawn_child": true}, {"sleep": 30}]));
     let provider = fixture.provider().with_idle_timeout(Duration::from_secs(1));
     let started = Instant::now();
-    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(6));
-    assert_eq!(items, vec![Err(ProviderError::Unavailable("no output from claude for 1 s".into()))]);
+    assert_eq!(
+        items,
+        vec![Err(ProviderError::Unavailable(
+            "no output from claude for 1 s".into()
+        ))]
+    );
     let captured = fixture.captured();
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
-    assert!(gone_within(captured["child_pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
+    assert!(
+        gone_within(
+            captured["child_pid"].as_u64().unwrap(),
+            Duration::from_secs(2)
+        )
+        .await
+    );
 }
 
 #[tokio::test]
@@ -763,11 +1058,23 @@ async fn lines_that_are_not_json_or_too_long_are_skipped_up_to_fifty() {
         line_bytes: 1000,
         ..Limits::default()
     };
-    let items = collect(&fixture.provider().with_limits(limits), request("haiku", Vec::new())).await.unwrap();
+    let items = collect(
+        &fixture.provider().with_limits(limits),
+        request("haiku", Vec::new()),
+    )
+    .await
+    .unwrap();
     assert_eq!(without_usage(items), vec![text("fine")]);
     let fixture = Fixture::new(json!([{"garbage": 51}, {"result": "late"}]));
-    let error = only_error(collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap());
-    assert!(matches!(&error, ProviderError::Server(m) if m.contains("more than 50")), "{error:?}");
+    let error = only_error(
+        collect(&fixture.provider(), request("haiku", Vec::new()))
+            .await
+            .unwrap(),
+    );
+    assert!(
+        matches!(&error, ProviderError::Server(m) if m.contains("more than 50")),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]
@@ -782,7 +1089,13 @@ async fn dropping_the_stream_kills_the_process_group_and_cleans_up() {
     assert_eq!(provider.bridge.sessions(), 1);
     drop(stream);
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
-    assert!(gone_within(captured["child_pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
+    assert!(
+        gone_within(
+            captured["child_pid"].as_u64().unwrap(),
+            Duration::from_secs(2)
+        )
+        .await
+    );
     let until = Instant::now() + Duration::from_secs(2);
     while (cwd.exists() || provider.bridge.sessions() > 0) && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -794,22 +1107,38 @@ async fn dropping_the_stream_kills_the_process_group_and_cleans_up() {
 #[tokio::test]
 async fn the_process_group_is_killed_after_a_final_answer_too() {
     let fixture = Fixture::new(json!([{"spawn_child": true}, {"result": "done"}, {"sleep": 60}]));
-    let items = collect(&fixture.provider(), request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&fixture.provider(), request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(without_usage(items), vec![text("done")]);
     let captured = fixture.captured();
     // Ended after the stream: a second to exit, then SIGTERM.
     assert!(gone_within(captured["pid"].as_u64().unwrap(), Duration::from_secs(4)).await);
-    assert!(gone_within(captured["child_pid"].as_u64().unwrap(), Duration::from_secs(2)).await);
+    assert!(
+        gone_within(
+            captured["child_pid"].as_u64().unwrap(),
+            Duration::from_secs(2)
+        )
+        .await
+    );
 }
 
 #[tokio::test]
 async fn calls_over_max_processes_wait_then_fail_as_unavailable() {
     let fixture = Fixture::new(json!([{"text": "busy"}, {"sleep": 60}]));
-    let provider = provider_for(fixture.command.to_str().unwrap(), &[], 1).with_idle_timeout(Duration::from_secs(1));
+    let provider = provider_for(fixture.command.to_str().unwrap(), &[], 1)
+        .with_idle_timeout(Duration::from_secs(1));
     let mut first = provider.stream(request("haiku", Vec::new())).await.unwrap();
     assert_eq!(first.next().await, Some(text("bu")));
-    let error = provider.stream(request("haiku", Vec::new())).await.map(|_| ()).unwrap_err();
-    assert_eq!(error, ProviderError::Unavailable("all 1 claude processes of cc stayed busy for 1 s".into()));
+    let error = provider
+        .stream(request("haiku", Vec::new()))
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ProviderError::Unavailable("all 1 claude processes of cc stayed busy for 1 s".into())
+    );
     drop(first);
     // The slot is free again once the first call is gone.
     let quick = Fixture::new(json!([{"result": "ok"}]));
@@ -817,7 +1146,9 @@ async fn calls_over_max_processes_wait_then_fail_as_unavailable() {
         command: quick.command.to_str().unwrap().into(),
         ..provider
     };
-    let items = collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let items = collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     assert_eq!(without_usage(items), vec![text("ok")]);
 }
 
@@ -825,18 +1156,29 @@ async fn calls_over_max_processes_wait_then_fail_as_unavailable() {
 async fn a_working_directory_removed_between_calls_is_made_again() {
     let runtime = Scratch::new();
     let fixture = Fixture::new(json!([{"result": "ok"}]));
-    let provider = fixture
-        .provider()
-        .with_env_source(env_source(vec![("RUNTIME_DIRECTORY", runtime.0.clone().into())]));
-    collect(&provider, request("haiku", Vec::new())).await.unwrap();
+    let provider = fixture.provider().with_env_source(env_source(vec![(
+        "RUNTIME_DIRECTORY",
+        runtime.0.clone().into(),
+    )]));
+    collect(&provider, request("haiku", Vec::new()))
+        .await
+        .unwrap();
     let cwd = work_dir(&runtime.0, "cc").unwrap();
     // Something else empties the runtime directory between two calls.
     std::fs::remove_dir_all(&cwd).unwrap();
-    let items = collect(&provider, request("sonnet", tools())).await.unwrap();
+    let items = collect(&provider, request("sonnet", tools()))
+        .await
+        .unwrap();
     assert_eq!(without_usage(items), vec![text("ok")]);
     assert_eq!(fixture.captured()["cwd"], cwd.to_str().unwrap());
     // And a server starting now leaves it alone.
-    assert_eq!(sweep_stale(&runtime.0, std::time::SystemTime::now() + Duration::from_secs(5)), 0);
+    assert_eq!(
+        sweep_stale(
+            &runtime.0,
+            std::time::SystemTime::now() + Duration::from_secs(5)
+        ),
+        0
+    );
     assert!(cwd.is_dir());
 }
 
@@ -846,12 +1188,34 @@ fn a_start_that_finds_nothing_names_the_program_or_the_directory() {
     let scratch = Scratch::new();
     let enoent = || std::io::Error::from_raw_os_error(libc::ENOENT);
     let program = scratch.0.join("bin/claude.exe");
-    let ProviderError::Server(gone) = provider.spawn_error(&program, &scratch.0, enoent()) else { panic!() };
-    assert!(gone.contains(&format!("{} is gone", program.display())), "{gone}");
+    let ProviderError::Server(gone) = provider.spawn_error(&program, &scratch.0, enoent()) else {
+        panic!()
+    };
+    assert!(
+        gone.contains(&format!("{} is gone", program.display())),
+        "{gone}"
+    );
     std::fs::write(scratch.0.join("claude"), "").unwrap();
     let missing = scratch.0.join("zischt-claude-cwd-x");
-    let ProviderError::Server(dir) = provider.spawn_error(&scratch.0.join("claude"), &missing, enoent()) else { panic!() };
-    assert!(dir.contains(&format!("working directory {} is missing", missing.display())), "{dir}");
-    let ProviderError::Server(other) = provider.spawn_error(&scratch.0.join("claude"), &scratch.0, enoent()) else { panic!() };
-    assert!(other.starts_with("provider \"cc\": cannot start claude: No such file"), "{other}");
+    let ProviderError::Server(dir) =
+        provider.spawn_error(&scratch.0.join("claude"), &missing, enoent())
+    else {
+        panic!()
+    };
+    assert!(
+        dir.contains(&format!(
+            "working directory {} is missing",
+            missing.display()
+        )),
+        "{dir}"
+    );
+    let ProviderError::Server(other) =
+        provider.spawn_error(&scratch.0.join("claude"), &scratch.0, enoent())
+    else {
+        panic!()
+    };
+    assert!(
+        other.starts_with("provider \"cc\": cannot start claude: No such file"),
+        "{other}"
+    );
 }

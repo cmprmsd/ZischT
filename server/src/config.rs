@@ -163,7 +163,12 @@ impl DriveConfig {
         let set = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         // systemd may list several directories separated by ':'; the first is ours.
         if let Some(dir) = set("STATE_DIRECTORY") {
-            let first = dir.to_string_lossy().split(':').next().unwrap_or("").to_owned();
+            let first = dir
+                .to_string_lossy()
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_owned();
             return PathBuf::from(first).join("drive.sqlite");
         }
         let base = set("XDG_STATE_HOME")
@@ -403,7 +408,9 @@ fn model_prices(
 ) -> Result<Option<ModelPrices>, ConfigError> {
     let Some(price) = price else {
         return match price_long {
-            Some(_) => Err(ConfigError::Invalid(format!("{place}: price_long needs a price table too"))),
+            Some(_) => Err(ConfigError::Invalid(format!(
+                "{place}: price_long needs a price table too"
+            ))),
             None => Ok(None),
         };
     };
@@ -416,7 +423,10 @@ fn model_prices(
                 cache_write: long.cache_write,
                 cache_write_1h: long.cache_write_1h,
             };
-            Some((long.above_prompt_tokens, table.table(&format!("{place}, price_long"))?))
+            Some((
+                long.above_prompt_tokens,
+                table.table(&format!("{place}, price_long"))?,
+            ))
         }
         None => None,
     };
@@ -536,7 +546,8 @@ impl Config {
             return None;
         }
         let (provider, model) = self.helper_model();
-        (provider.kind == ProviderKind::ClaudeCode).then(|| format!("{}/{}", provider.name, model.id))
+        (provider.kind == ProviderKind::ClaudeCode)
+            .then(|| format!("{}/{}", provider.name, model.id))
     }
 
     fn find_model(&self, id: &str) -> Option<(&ProviderConfig, &ModelConfig)> {
@@ -558,7 +569,10 @@ impl ProviderConfig {
         let kind = raw.kind.unwrap_or(ProviderKind::OpenAi);
         let claude = kind == ProviderKind::ClaudeCode;
         if claude {
-            let model_field = raw.models.iter().any(|model| model.max_tokens_field.is_some());
+            let model_field = raw
+                .models
+                .iter()
+                .any(|model| model.max_tokens_field.is_some());
             for (setting, set) in [
                 ("base_url", raw.base_url.is_some()),
                 ("api_key", raw.api_key.is_some()),
@@ -684,7 +698,9 @@ impl ProviderConfig {
         }
         let usd_rate = match raw.price_usd_rate {
             None => millionths(1.0),
-            Some(rate) if (0.0..=MAX_PRICE).contains(&rate) && millionths(rate) > 0 => millionths(rate),
+            Some(rate) if (0.0..=MAX_PRICE).contains(&rate) && millionths(rate) > 0 => {
+                millionths(rate)
+            }
             Some(_) => {
                 return Err(ConfigError::Invalid(format!(
                     "provider {name:?}: price_usd_rate must be a number above 0 and at most \
@@ -703,7 +719,10 @@ impl ProviderConfig {
             // holds a space or a control character, would not be one argument.
             if claude
                 && (model.id.starts_with('-')
-                    || model.id.chars().any(|c| c.is_whitespace() || c.is_control()))
+                    || model
+                        .id
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control()))
             {
                 return Err(ConfigError::Invalid(format!(
                     "provider {name:?}: model id {:?} must not start with '-' or contain \
@@ -747,7 +766,11 @@ impl ProviderConfig {
             env,
             max_processes,
             config_dir: raw.config_dir,
-            session_idle: if claude { Duration::from_secs(session_idle_secs) } else { Duration::ZERO },
+            session_idle: if claude {
+                Duration::from_secs(session_idle_secs)
+            } else {
+                Duration::ZERO
+            },
         })
     }
 

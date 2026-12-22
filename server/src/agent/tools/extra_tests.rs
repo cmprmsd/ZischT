@@ -671,7 +671,11 @@ fn option_objects_are_taken_by_their_label() {
     // (A description that fits follows the label: see the next test.)
     assert_eq!(
         labels,
-        ["report-old.txt — Old draft", "report-2023.txt", "Both — Delete both files"]
+        [
+            "report-old.txt — Old draft",
+            "report-2023.txt",
+            "Both — Delete both files"
+        ]
     );
     // The label's own checks still apply.
     let one = |options: Value| ask(json!({"questions": [{"question": "Q?", "options": options}]}));
@@ -706,7 +710,10 @@ fn an_option_objects_description_follows_its_label_when_it_fits() {
         .iter()
         .map(|option| option.label.as_str())
         .collect();
-    assert_eq!(labels, ["report-old.txt — Old draft", "report-2023.txt", "Neither"]);
+    assert_eq!(
+        labels,
+        ["report-old.txt — Old draft", "report-2023.txt", "Neither"]
+    );
 }
 
 /// Hidden format characters (bidi controls, zero-width characters…) are
@@ -769,10 +776,19 @@ fn ask_user_spec_names_its_bounds() {
 fn block_mode_with_control_bytes_is_repaired_not_sent() {
     // A block paste is drawn as plain text on the approval card, so a control
     // byte in it would be sent without the user seeing it.
-    for input in ["a\u{1b}[2Jb", "stop\u{3}", "one\rtwo", "del\u{7f}", "c1\u{9b}31m"] {
+    for input in [
+        "a\u{1b}[2Jb",
+        "stop\u{3}",
+        "one\rtwo",
+        "del\u{7f}",
+        "c1\u{9b}31m",
+    ] {
         let arguments = serde_json::json!({"command_id": "c", "input": input, "mode": "block"});
         let error = send(&arguments.to_string()).unwrap_err();
-        assert!(error.contains("block mode is for pasting plain text"), "{input:?}: {error}");
+        assert!(
+            error.contains("block mode is for pasting plain text"),
+            "{input:?}: {error}"
+        );
         assert!(error.contains("raw mode"), "{input:?}: {error}");
     }
     let plain = write(r#"{"command_id":"c","input":"a\n\tb","mode":"block"}"#);
@@ -796,9 +812,12 @@ fn input_is_at_most_1024_bytes_after_decoding() {
         1024
     );
     let over = format!("{fits}a");
-    let error = send(&json!({"command_id": "c", "input": over, "mode": "block"}).to_string())
-        .unwrap_err();
-    assert!(error.contains("1025 bytes") && error.contains("1024"), "{error}");
+    let error =
+        send(&json!({"command_id": "c", "input": over, "mode": "block"}).to_string()).unwrap_err();
+    assert!(
+        error.contains("1025 bytes") && error.contains("1024"),
+        "{error}"
+    );
     // The description says so.
     let spec = send_input_spec().0;
     assert!(spec.contains("At most 1024 bytes"), "{spec}");

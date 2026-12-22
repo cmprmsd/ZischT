@@ -247,7 +247,11 @@ async fn a_tool_call_without_an_id_gets_a_generated_one() {
 #[tokio::test]
 async fn request_carries_model_messages_tools_and_key() {
     let server = serve(ok(vec![sse(&[text_chunk("x")])])).await;
-    let provider = OpenAiProvider::new(&config(&format!("{}/", server.base_url), Some("secret-key"))).unwrap();
+    let provider = OpenAiProvider::new(&config(
+        &format!("{}/", server.base_url),
+        Some("secret-key"),
+    ))
+    .unwrap();
     let request = ChatRequest {
         model: "glm-5.3".into(),
         messages: vec![
@@ -298,7 +302,10 @@ async fn request_carries_model_messages_tools_and_key() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["max_tokens"], 64);
     let messages = body["messages"].as_array().unwrap();
-    let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
     assert_eq!(roles, ["system", "user", "assistant", "tool"]);
     assert_eq!(messages[0]["content"], "be brief");
     let tool_call = &messages[2]["tool_calls"][0];
@@ -314,7 +321,10 @@ async fn request_carries_model_messages_tools_and_key() {
     assert!(messages[1].get("tool_calls").is_none());
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["function"]["name"], "run_shell_command");
-    assert_eq!(body["tools"][0]["function"]["description"], "Runs a command");
+    assert_eq!(
+        body["tools"][0]["function"]["description"],
+        "Runs a command"
+    );
     assert_eq!(
         body["tools"][0]["function"]["parameters"],
         json!({"type": "object", "properties": {}})
@@ -350,7 +360,10 @@ async fn a_missing_key_variable_fails_the_request_not_the_constructor() {
     let provider = OpenAiProvider::new(&cfg).unwrap();
     match provider.stream(request()).await {
         Err(ProviderError::Server(message)) => {
-            assert!(message.contains("ZISCHT_TEST_OPENAI_KEY_UNSET"), "{message}")
+            assert!(
+                message.contains("ZISCHT_TEST_OPENAI_KEY_UNSET"),
+                "{message}"
+            )
         }
         other => panic!("{:?}", other.map(|_| ())),
     }
@@ -358,7 +371,8 @@ async fn a_missing_key_variable_fails_the_request_not_the_constructor() {
 
 #[tokio::test]
 async fn debug_output_does_not_contain_the_key() {
-    let provider = OpenAiProvider::new(&config("http://127.0.0.1:1/v1", Some("secret-key"))).unwrap();
+    let provider =
+        OpenAiProvider::new(&config("http://127.0.0.1:1/v1", Some("secret-key"))).unwrap();
     assert!(!format!("{provider:?}").contains("secret-key"));
 }
 
@@ -496,7 +510,10 @@ async fn a_data_line_split_across_chunks_is_reassembled() {
 #[tokio::test]
 async fn crlf_line_endings_are_accepted() {
     let body = format!("data: {}\r\n\r\ndata: [DONE]\r\n\r\n", text_chunk("crlf"));
-    assert_eq!(events(ok(vec![body.into_bytes()])).await, vec![text("crlf")]);
+    assert_eq!(
+        events(ok(vec![body.into_bytes()])).await,
+        vec![text("crlf")]
+    );
 }
 
 #[tokio::test]
@@ -515,7 +532,10 @@ async fn comments_and_other_fields_are_ignored() {
         ": keep-alive\n\nevent: message\nid: 7\ndata: {}\n\n: another\ndata: [DONE]\n\n",
         text_chunk("kept")
     );
-    assert_eq!(events(ok(vec![body.into_bytes()])).await, vec![text("kept")]);
+    assert_eq!(
+        events(ok(vec![body.into_bytes()])).await,
+        vec![text("kept")]
+    );
 }
 
 #[tokio::test]
@@ -560,7 +580,10 @@ async fn redirects_are_not_followed() {
     .await;
     let provider = OpenAiProvider::new(&config(&origin.base_url, Some("k"))).unwrap();
     match provider.stream(request()).await {
-        Err(ProviderError::Status { status: 307, message }) => {
+        Err(ProviderError::Status {
+            status: 307,
+            message,
+        }) => {
             assert!(message.starts_with("307"), "{message}")
         }
         other => panic!("{:?}", other.map(|_| ())),
@@ -585,7 +608,9 @@ async fn a_stalled_error_body_does_not_hang_the_request() {
     let result = tokio::time::timeout(Duration::from_secs(5), provider.stream(request()))
         .await
         .expect("the request must give up on its own");
-    assert!(matches!(result, Err(ProviderError::Status { status: 500, message }) if message == "500 Internal Server Error: partial"));
+    assert!(
+        matches!(result, Err(ProviderError::Status { status: 500, message }) if message == "500 Internal Server Error: partial")
+    );
 }
 
 #[tokio::test]
@@ -608,7 +633,10 @@ async fn a_huge_error_body_is_read_only_in_part() {
 
 #[tokio::test]
 async fn error_object_messages_are_cut_to_300_characters() {
-    let body = format!("data: {}\n\n", json!({"error": {"message": "é".repeat(1000)}}));
+    let body = format!(
+        "data: {}\n\n",
+        json!({"error": {"message": "é".repeat(1000)}})
+    );
     let got = events(ok(vec![body.into_bytes()])).await;
     match &got[0] {
         Err(ProviderError::Other(message)) => assert_eq!(message.chars().count(), 300),
@@ -654,7 +682,12 @@ async fn calls_without_an_index_are_told_apart() {
     // By their ids.
     let chunks = [
         fragment(None, Some("a"), Some("grep"), "{\"queries\":[\"x\"]}"),
-        fragment(None, Some("b"), Some("find_files"), "{\"patterns\":[\"*\"]}"),
+        fragment(
+            None,
+            Some("b"),
+            Some("find_files"),
+            "{\"patterns\":[\"*\"]}",
+        ),
     ];
     assert_eq!(
         events(ok(vec![sse(&chunks)])).await,
@@ -702,7 +735,10 @@ async fn a_name_repeated_in_every_fragment_does_not_split_a_call() {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(arguments, ["{\"queries\":[\"x\"]}", "{\"queries\":[\"y\"]}"]);
+    assert_eq!(
+        arguments,
+        ["{\"queries\":[\"x\"]}", "{\"queries\":[\"y\"]}"]
+    );
 }
 
 #[tokio::test]
@@ -740,7 +776,14 @@ const SMALL: StreamLimits = StreamLimits {
 #[tokio::test]
 async fn an_overlong_line_ends_the_stream() {
     let long = format!("data: {}\n\n", text_chunk(&"x".repeat(300)));
-    let got = limited_events(SMALL, vec![format!("data: {}\n\n", text_chunk("ok")).into_bytes(), long.into_bytes()]).await;
+    let got = limited_events(
+        SMALL,
+        vec![
+            format!("data: {}\n\n", text_chunk("ok")).into_bytes(),
+            long.into_bytes(),
+        ],
+    )
+    .await;
     assert_eq!(got[0], text("ok"));
     assert!(
         matches!(got.last(), Some(Err(ProviderError::Server(m))) if m.contains("longer than 200 bytes")),
@@ -894,11 +937,18 @@ async fn usage_is_asked_for_and_reported() {
         got,
         vec![
             text("hi"),
-            Ok(ProviderEvent::Usage(CallUsage { prompt_tokens: 120, completion_tokens: 7, ..Default::default() }))
+            Ok(ProviderEvent::Usage(CallUsage {
+                prompt_tokens: 120,
+                completion_tokens: 7,
+                ..Default::default()
+            }))
         ]
     );
     let recorded = server.recorded.lock().unwrap().clone();
-    assert_eq!(recorded[0].body["stream_options"], json!({"include_usage": true}));
+    assert_eq!(
+        recorded[0].body["stream_options"],
+        json!({"include_usage": true})
+    );
 }
 
 #[test]
@@ -909,14 +959,26 @@ fn the_cached_part_of_the_prompt_is_read_in_both_spellings() {
     };
     for (extra, read) in [
         (json!({"prompt_tokens_details": {"cached_tokens": 96}}), 96),
-        (json!({"prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 56}), 64),
-        (json!({"prompt_tokens_details": {"cached_tokens": 96}, "prompt_cache_hit_tokens": 64}), 96),
-        (json!({"prompt_tokens_details": null, "prompt_cache_hit_tokens": 64}), 64),
+        (
+            json!({"prompt_cache_hit_tokens": 64, "prompt_cache_miss_tokens": 56}),
+            64,
+        ),
+        (
+            json!({"prompt_tokens_details": {"cached_tokens": 96}, "prompt_cache_hit_tokens": 64}),
+            96,
+        ),
+        (
+            json!({"prompt_tokens_details": null, "prompt_cache_hit_tokens": 64}),
+            64,
+        ),
         (json!({"prompt_tokens_details": {"cached_tokens": null}}), 0),
         (json!({}), 0),
     ] {
         let mut usage = json!({"prompt_tokens": 120, "completion_tokens": 7});
-        usage.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         assert_eq!(cached(usage), (120, read), "{extra}");
     }
 }
@@ -965,10 +1027,19 @@ async fn serve_refusing_stream_options() -> (String, Arc<Mutex<Vec<Value>>>) {
 async fn a_provider_refusing_stream_options_is_asked_again_without_and_never_again_with() {
     let (base_url, seen) = serve_refusing_stream_options().await;
     let provider = OpenAiProvider::new(&config(&base_url, None)).unwrap();
-    assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
-    assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
+    assert_eq!(
+        collect(&provider, request()).await.unwrap(),
+        vec![text("ok")]
+    );
+    assert_eq!(
+        collect(&provider, request()).await.unwrap(),
+        vec![text("ok")]
+    );
     let seen = seen.lock().unwrap();
-    let asked: Vec<bool> = seen.iter().map(|body| body.get("stream_options").is_some()).collect();
+    let asked: Vec<bool> = seen
+        .iter()
+        .map(|body| body.get("stream_options").is_some())
+        .collect();
     assert_eq!(asked, vec![true, false, false]);
 }
 
@@ -1014,16 +1085,25 @@ async fn a_rejection_that_does_not_name_the_option_stops_asking_for_a_while_only
     let _guard = tracing::subscriber::set_default(subscriber);
     let provider = OpenAiProvider::new(&config(&format!("http://{addr}/v1"), None)).unwrap();
     for _ in 0..USAGE_REPROBE_AFTER + 2 {
-        assert_eq!(collect(&provider, request()).await.unwrap(), vec![text("ok")]);
+        assert_eq!(
+            collect(&provider, request()).await.unwrap(),
+            vec![text("ok")]
+        );
     }
     let seen = seen.lock().unwrap();
-    let asked: Vec<bool> = seen.iter().map(|body| body.get("stream_options").is_some()).collect();
+    let asked: Vec<bool> = seen
+        .iter()
+        .map(|body| body.get("stream_options").is_some())
+        .collect();
     let mut expected = vec![true, false];
     expected.extend(std::iter::repeat_n(false, USAGE_REPROBE_AFTER as usize));
     expected.push(true);
     assert_eq!(asked, expected);
     let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-    assert!(log.contains("usage is estimated for the next 20 requests"), "{log}");
+    assert!(
+        log.contains("usage is estimated for the next 20 requests"),
+        "{log}"
+    );
     assert!(!log.contains("from now on"), "{log}");
 }
 
@@ -1105,7 +1185,13 @@ async fn consecutive_user_messages_are_merged_for_the_provider() {
     query.images = vec![image("image/png", "AAAA"), image("image/jpeg", "BBBB")];
     let mut more = message(Role::User, "and this");
     more.images = vec![image("image/gif", "CCCC")];
-    let sent = sent_messages(vec![message(Role::System, "rules"), summary.clone(), query, more]).await;
+    let sent = sent_messages(vec![
+        message(Role::System, "rules"),
+        summary.clone(),
+        query,
+        more,
+    ])
+    .await;
     assert_eq!(sent.len(), 2, "{sent:?}");
     let parts = sent[1]["content"].as_array().expect("content parts");
     assert_eq!(parts[0]["type"], "text");
@@ -1161,7 +1247,17 @@ async fn system_assistant_and_tool_messages_are_not_merged() {
     let roles: Vec<&str> = sent.iter().map(|m| m["role"].as_str().unwrap()).collect();
     assert_eq!(
         roles,
-        ["system", "system", "user", "assistant", "tool", "tool", "assistant", "assistant", "user"]
+        [
+            "system",
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "assistant",
+            "assistant",
+            "user"
+        ]
     );
     assert_eq!(sent[4]["tool_call_id"], "c1");
     assert_eq!(sent[5]["tool_call_id"], "c2");
@@ -1198,7 +1294,9 @@ fn provider_with_field(base_url: &str, field: Option<&str>) -> OpenAiProvider {
     let text = format!(
         "default_model = \"p/m\"\n[[providers]]\nname = \"p\"\nbase_url = \"{base_url}\"\n\
          [[providers.models]]\nid = \"m\"\n{}",
-        field.map_or(String::new(), |field| format!("max_tokens_field = \"{field}\"\n"))
+        field.map_or(String::new(), |field| format!(
+            "max_tokens_field = \"{field}\"\n"
+        ))
     );
     let config = crate::config::Config::from_toml(&text).unwrap();
     OpenAiProvider::new(&config.providers[0]).unwrap()
@@ -1251,7 +1349,8 @@ fn what_ties_a_request_to_its_conversation_never_reaches_the_body() {
         },
         ..plain.clone()
     };
-    let body = |request: &ChatRequest| request_body(request, true, MaxTokensField::default()).to_string();
+    let body =
+        |request: &ChatRequest| request_body(request, true, MaxTokensField::default()).to_string();
     assert_eq!(body(&plain), body(&tied));
     assert!(!body(&tied).contains("conversation-and-task"));
 }

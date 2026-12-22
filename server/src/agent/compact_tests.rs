@@ -110,7 +110,9 @@ fn the_summary_limit_scales_with_the_window() {
     // The summariser is told the limit.
     let request = request(&model(5_000), &conversation(), None);
     assert!(
-        request.messages[1].content.starts_with(&format!("{DATA_NOTE} Write at most 3000 characters.")),
+        request.messages[1]
+            .content
+            .starts_with(&format!("{DATA_NOTE} Write at most 3000 characters.")),
         "{}",
         request.messages[1].content
     );

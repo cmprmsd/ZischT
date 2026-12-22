@@ -191,9 +191,12 @@ pub fn transcript(messages: &[ChatMessage]) -> String {
         match message.role {
             // An earlier summary is not cut like a message: summarised
             // again, it would lose its middle.
-            Role::User if message.content.starts_with(history::SUMMARY_NOTE) => parts.push(
-                format!("User:\n{}", attachments::cut(&message.content, SUMMARY_MESSAGE_CHARS)),
-            ),
+            Role::User if message.content.starts_with(history::SUMMARY_NOTE) => {
+                parts.push(format!(
+                    "User:\n{}",
+                    attachments::cut(&message.content, SUMMARY_MESSAGE_CHARS)
+                ))
+            }
             Role::User => parts.push(format!(
                 "User:\n{}{images}",
                 attachments::cut(&message.content, MESSAGE_CHARS)

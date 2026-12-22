@@ -187,19 +187,49 @@ struct Closing {
     reason: &'static str,
 }
 
-const SHUTTING_DOWN: Closing = Closing { code: 1000, reason: "server shutting down" };
-const FELL_BEHIND: Closing = Closing { code: 1000, reason: "fell behind, poll again" };
-const NO_PONG: Closing = Closing { code: 1000, reason: "no pong" };
-const INIT_TIMED_OUT: Closing = Closing { code: 4408, reason: "Connection initialisation timeout" };
-const FORBIDDEN: Closing = Closing { code: 4403, reason: "Forbidden" };
-const INVALID: Closing = Closing { code: 4400, reason: "Invalid message received" };
-const TOO_MANY_INITS: Closing = Closing { code: 4429, reason: "Too many initialisation requests" };
+const SHUTTING_DOWN: Closing = Closing {
+    code: 1000,
+    reason: "server shutting down",
+};
+const FELL_BEHIND: Closing = Closing {
+    code: 1000,
+    reason: "fell behind, poll again",
+};
+const NO_PONG: Closing = Closing {
+    code: 1000,
+    reason: "no pong",
+};
+const INIT_TIMED_OUT: Closing = Closing {
+    code: 4408,
+    reason: "Connection initialisation timeout",
+};
+const FORBIDDEN: Closing = Closing {
+    code: 4403,
+    reason: "Forbidden",
+};
+const INVALID: Closing = Closing {
+    code: 4400,
+    reason: "Invalid message received",
+};
+const TOO_MANY_INITS: Closing = Closing {
+    code: 4429,
+    reason: "Too many initialisation requests",
+};
 /// The connection limit was reached when this socket's `connection_init` arrived:
 /// 1013 "Try Again Later", the websocket counterpart of the upgrade's 503. The
 /// terminal counts both as a failed attempt and retries after 25-40 s (sync §4.8).
-const TOO_MANY_CONNECTIONS: Closing = Closing { code: 1013, reason: "Too many connections" };
-const DUPLICATE_ID: Closing = Closing { code: 4409, reason: "Subscriber already exists" };
-const TOO_MANY_SUBSCRIPTIONS: Closing = Closing { code: 4400, reason: "Too many subscriptions" };
+const TOO_MANY_CONNECTIONS: Closing = Closing {
+    code: 1013,
+    reason: "Too many connections",
+};
+const DUPLICATE_ID: Closing = Closing {
+    code: 4409,
+    reason: "Subscriber already exists",
+};
+const TOO_MANY_SUBSCRIPTIONS: Closing = Closing {
+    code: 4400,
+    reason: "Too many subscriptions",
+};
 
 /// One upgraded socket, from upgrade to close. `waiting` holds its place among the
 /// sockets waiting for `connection_init` until it is acknowledged or ends.
@@ -220,7 +250,11 @@ async fn connection(mut socket: WebSocket, state: AppState, waiting: Waiting) {
     match serve(&mut socket, &state).await {
         Some(closing) => {
             close(&mut socket, closing).await;
-            tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
+            tracing::info!(
+                "drive_ws closed code={} reason={}",
+                closing.code,
+                closing.reason
+            );
         }
         None => tracing::info!("drive_ws closed by the client"),
     }
@@ -232,7 +266,11 @@ async fn connection(mut socket: WebSocket, state: AppState, waiting: Waiting) {
 fn log_end_before_ack(ending: Option<Closing>) {
     match ending {
         Some(closing) if closing == SHUTTING_DOWN => {
-            tracing::info!("drive_ws closed code={} reason={}", closing.code, closing.reason);
+            tracing::info!(
+                "drive_ws closed code={} reason={}",
+                closing.code,
+                closing.reason
+            );
         }
         _ if !ENDED_BEFORE_ACK.due(std::time::Instant::now()) => {}
         Some(closing) => tracing::info!(
@@ -240,7 +278,9 @@ fn log_end_before_ack(ending: Option<Closing>) {
             closing.code,
             closing.reason
         ),
-        None => tracing::info!("drive_ws closed by the client before connection_init (reported at most once a minute)"),
+        None => tracing::info!(
+            "drive_ws closed by the client before connection_init (reported at most once a minute)"
+        ),
     }
 }
 
@@ -253,9 +293,15 @@ async fn release(slot: Slot, state: &AppState) {
     // arrive in between keep their hold.
     if state.hub.open_connections() == 0 {
         let hub = state.hub.clone();
-        match state.drive.clear_holds_if(move || hub.open_connections() == 0).await {
+        match state
+            .drive
+            .clear_holds_if(move || hub.open_connections() == 0)
+            .await
+        {
             Ok(None | Some(0)) => {}
-            Ok(Some(cleared)) => tracing::info!("drive_ws last connection closed; cleared {cleared} edit holds"),
+            Ok(Some(cleared)) => {
+                tracing::info!("drive_ws last connection closed; cleared {cleared} edit holds")
+            }
             Err(_) => tracing::warn!("drive_ws could not clear the edit holds"),
         }
     }
@@ -290,7 +336,9 @@ async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<Slot, Op
         }
         if !authorized(state, incoming.payload.as_ref()) {
             if TOKEN_REJECTIONS.due(std::time::Instant::now()) {
-                tracing::warn!("drive_ws rejected: bad or missing token (reported at most once a minute)");
+                tracing::warn!(
+                    "drive_ws rejected: bad or missing token (reported at most once a minute)"
+                );
             }
             return Err(Some(FORBIDDEN));
         }
@@ -299,11 +347,16 @@ async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<Slot, Op
                 return Err(Some(SHUTTING_DOWN));
             }
             if FULL_REJECTIONS.due(std::time::Instant::now()) {
-                tracing::warn!("drive_ws refused: too many connections (reported at most once a minute)");
+                tracing::warn!(
+                    "drive_ws refused: too many connections (reported at most once a minute)"
+                );
             }
             return Err(Some(TOO_MANY_CONNECTIONS));
         };
-        if send_json(socket, &json!({"type": "connection_ack"})).await.is_err() {
+        if send_json(socket, &json!({"type": "connection_ack"}))
+            .await
+            .is_err()
+        {
             release(slot, state).await;
             return Err(None);
         }
@@ -320,7 +373,10 @@ fn authorized(state: &AppState, payload: Option<&Value>) -> bool {
     };
     let presented = payload
         .and_then(Value::as_object)
-        .and_then(|map| map.iter().find(|(key, _)| key.eq_ignore_ascii_case("authorization")))
+        .and_then(|map| {
+            map.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+        })
         .and_then(|(_, value)| value.as_str())
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or("");
@@ -369,7 +425,9 @@ async fn serve(socket: &mut WebSocket, state: &AppState) -> Option<Closing> {
             message = socket.recv() => Event::Message(message),
         };
         match event {
-            Event::Shutdown => return end_subscriptions(socket, &subscriptions, SHUTTING_DOWN).await,
+            Event::Shutdown => {
+                return end_subscriptions(socket, &subscriptions, SHUTTING_DOWN).await
+            }
             Event::Change(Ok(change)) => {
                 for id in &subscriptions.ids {
                     send_json(socket, &message_json(id, &change)).await.ok()?;
@@ -399,7 +457,9 @@ async fn serve(socket: &mut WebSocket, state: &AppState) -> Option<Closing> {
                 awaiting_pong = false;
                 missed = 0;
                 let flow = match message {
-                    Message::Text(text) => on_text(socket, state, &mut subscriptions, text.as_str()).await,
+                    Message::Text(text) => {
+                        on_text(socket, state, &mut subscriptions, text.as_str()).await
+                    }
                     Message::Binary(_) => Flow::End(Some(INVALID)),
                     _ => Flow::Continue,
                 };
@@ -412,7 +472,9 @@ async fn serve(socket: &mut WebSocket, state: &AppState) -> Option<Closing> {
 }
 
 /// The next change for this connection; never resolves without a subscription.
-async fn next_change(changes: &mut Option<broadcast::Receiver<Change>>) -> Result<Change, RecvError> {
+async fn next_change(
+    changes: &mut Option<broadcast::Receiver<Change>>,
+) -> Result<Change, RecvError> {
     match changes {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
@@ -420,7 +482,12 @@ async fn next_change(changes: &mut Option<broadcast::Receiver<Change>>) -> Resul
 }
 
 /// A text message from an acknowledged client.
-async fn on_text(socket: &mut WebSocket, state: &AppState, subscriptions: &mut Subscriptions, text: &str) -> Flow {
+async fn on_text(
+    socket: &mut WebSocket,
+    state: &AppState,
+    subscriptions: &mut Subscriptions,
+    text: &str,
+) -> Flow {
     let Ok(incoming) = serde_json::from_str::<Incoming>(text) else {
         return Flow::End(Some(INVALID));
     };
@@ -463,12 +530,18 @@ async fn on_subscribe(
     if subscriptions.ids.len() >= MAX_SUBSCRIPTIONS {
         return Flow::End(Some(TOO_MANY_SUBSCRIPTIONS));
     }
-    let operation = incoming.payload.as_ref().and_then(|payload| payload.get("operationName"));
+    let operation = incoming
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("operationName"));
     match operation {
         None | Some(Value::Null) => {}
         Some(Value::String(name)) if name == OPERATION => {}
         Some(other) => {
-            let shown = other.as_str().map(log_field).unwrap_or_else(|| "-".to_owned());
+            let shown = other
+                .as_str()
+                .map(log_field)
+                .unwrap_or_else(|| "-".to_owned());
             tracing::warn!("unhandled method=WS path=/graphql/v2 operation={shown}");
             let error = json!({"id": id, "type": "error", "payload": [{"message": "Unknown subscription."}]});
             return match send_json(socket, &error).await {
@@ -489,7 +562,11 @@ async fn on_subscribe(
 }
 
 /// `complete` for every open subscription, then `closing`; `None` if the peer is gone.
-async fn end_subscriptions(socket: &mut WebSocket, subscriptions: &Subscriptions, closing: Closing) -> Option<Closing> {
+async fn end_subscriptions(
+    socket: &mut WebSocket,
+    subscriptions: &Subscriptions,
+    closing: Closing,
+) -> Option<Closing> {
     for id in &subscriptions.ids {
         send_json(socket, &complete_json(id)).await.ok()?;
     }
@@ -506,7 +583,10 @@ async fn close(socket: &mut WebSocket, closing: Closing) {
     if send(socket, Message::Close(Some(frame))).await.is_err() {
         return;
     }
-    let _ = timeout(CLOSE_GRACE, async { while let Some(Ok(_)) = socket.recv().await {} }).await;
+    let _ = timeout(CLOSE_GRACE, async {
+        while let Some(Ok(_)) = socket.recv().await {}
+    })
+    .await;
 }
 
 async fn send_json(socket: &mut WebSocket, value: &Value) -> Result<(), ()> {

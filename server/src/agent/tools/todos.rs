@@ -112,8 +112,7 @@ struct ItemArgument {
 
 /// The model's arguments -> the list it wants. Err text is for the model.
 pub fn parse(arguments: &str) -> Result<Vec<Todo>, CallError> {
-    let arguments: Value = serde_json::from_str(arguments)
-        .map_err(CallError::bad_json)?;
+    let arguments: Value = serde_json::from_str(arguments).map_err(CallError::bad_json)?;
     let arguments: Arguments = read_arguments(UPDATE_TODOS, arguments)?;
     if arguments.todos.len() > MAX_TODOS {
         return Err(CallError::too_large(format!(
@@ -126,10 +125,17 @@ pub fn parse(arguments: &str) -> Result<Vec<Todo>, CallError> {
     for item in arguments.todos {
         let title = item.title.trim().to_owned();
         if title.is_empty() {
-            return Err(CallError::new(RepairKind::MissingField, "A todo has an empty title."));
+            return Err(CallError::new(
+                RepairKind::MissingField,
+                "A todo has an empty title.",
+            ));
         }
         if title.contains(['\n', '\r']) {
-            return Err("A todo title must be one line: put details into description.".to_owned().into());
+            return Err(
+                "A todo title must be one line: put details into description."
+                    .to_owned()
+                    .into(),
+            );
         }
         let count = title.chars().count();
         if count > TODO_TITLE_CHARS {
@@ -153,7 +159,8 @@ pub fn parse(arguments: &str) -> Result<Vec<Todo>, CallError> {
                 return Err(format!(
                     "status {:?} is not known: use pending, in_progress or completed.",
                     line(other)
-                ).into())
+                )
+                .into())
             }
         };
         let id = match item.id.map(|id| id.trim().to_owned()) {
@@ -283,7 +290,13 @@ impl TodoLists {
         used.extend(given);
         let current: Vec<TodoItem> = self
             .current()
-            .map(|list| list.completed.iter().chain(&list.pending).cloned().collect())
+            .map(|list| {
+                list.completed
+                    .iter()
+                    .chain(&list.pending)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let mut next = 1usize;
         todos
@@ -367,9 +380,11 @@ impl TodoLists {
         list.completed
             .iter()
             .map(|item| (item, "completed"))
-            .chain(list.pending.iter().enumerate().map(|(index, item)| {
-                (item, if index == 0 { "in_progress" } else { "pending" })
-            }))
+            .chain(
+                list.pending.iter().enumerate().map(|(index, item)| {
+                    (item, if index == 0 { "in_progress" } else { "pending" })
+                }),
+            )
             .collect()
     }
 
@@ -435,8 +450,13 @@ fn pending_in_order(items: &[(TodoItem, Status)]) -> Vec<TodoItem> {
     let started = items
         .iter()
         .filter(|(_, status)| *status == Status::InProgress);
-    let waiting = items.iter().filter(|(_, status)| *status == Status::Pending);
-    started.chain(waiting).map(|(item, _)| item.clone()).collect()
+    let waiting = items
+        .iter()
+        .filter(|(_, status)| *status == Status::Pending);
+    started
+        .chain(waiting)
+        .map(|(item, _)| item.clone())
+        .collect()
 }
 
 fn create_operations(items: &[(TodoItem, Status)]) -> Vec<Operation> {

@@ -215,7 +215,9 @@ impl Providers {
                 ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
                 ProviderKind::OpenAi => match openai::OpenAiProvider::new(provider) {
                     Ok(openai) => Arc::new(openai),
-                    Err(error) => Arc::new(Failing(format!("provider {:?}: {error}", provider.name))),
+                    Err(error) => {
+                        Arc::new(Failing(format!("provider {:?}: {error}", provider.name)))
+                    }
                 },
                 ProviderKind::ClaudeCode => Arc::new(claude_code::ClaudeCodeProvider::new(
                     provider,

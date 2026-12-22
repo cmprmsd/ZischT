@@ -225,7 +225,11 @@ fn fit_keeps_a_summary_and_drops_the_turns_after_it_first() {
     ];
     assert_eq!(fit(&mut messages, 1_000), Ok(()));
     let contents: Vec<&str> = messages.iter().map(|m| &m.content[..3]).collect();
-    assert_eq!(contents, vec!["sys", "The", "KEP", "NEW"], "the summary stays, the oldest turn goes");
+    assert_eq!(
+        contents,
+        vec!["sys", "The", "KEP", "NEW"],
+        "the summary stays, the oldest turn goes"
+    );
     // What a new summary would replace still counts from the start: here
     // the summary alone would do.
     let messages = vec![
@@ -263,12 +267,26 @@ fn a_summary_that_has_to_go_goes_before_any_real_turn() {
         ChatMessage::text(Role::Assistant, format!("T1A {}", "b".repeat(150))),
         ChatMessage::text(Role::User, format!("T2Q {}", "n".repeat(1_950))),
     ];
-    let tokens = |range: std::ops::Range<usize>| -> u64 { messages[range].iter().map(estimate).sum() };
-    assert!(tokens(4..5) > 600, "T2 is above three quarters of the budget");
-    assert!(tokens(0..1) + tokens(2..5) <= 800, "T1 and T2 fit without the summary");
-    assert!(tokens(0..2) + tokens(4..5) > 800, "the summary does not fit beside T2");
+    let tokens =
+        |range: std::ops::Range<usize>| -> u64 { messages[range].iter().map(estimate).sum() };
+    assert!(
+        tokens(4..5) > 600,
+        "T2 is above three quarters of the budget"
+    );
+    assert!(
+        tokens(0..1) + tokens(2..5) <= 800,
+        "T1 and T2 fit without the summary"
+    );
+    assert!(
+        tokens(0..2) + tokens(4..5) > 800,
+        "the summary does not fit beside T2"
+    );
     let mut fitted = messages.clone();
     assert_eq!(fit(&mut fitted, 1_000), Ok(()));
     let contents: Vec<&str> = fitted.iter().map(|m| &m.content[..3]).collect();
-    assert_eq!(contents, vec!["sys", "T1Q", "T1A", "T2Q"], "T1 is kept, the summary goes");
+    assert_eq!(
+        contents,
+        vec!["sys", "T1Q", "T1A", "T2Q"],
+        "T1 is kept, the summary goes"
+    );
 }

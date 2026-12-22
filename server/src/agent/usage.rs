@@ -140,8 +140,15 @@ impl Totals {
                     let t = &row.tokens;
                     StoredModel(
                         row.model_id.clone(),
-                        [t.input, t.output, t.cache_read, t.cache_write, t.cache_write_1h],
-                        row.cost.map(|c| [c.input, c.output, c.cache_read, c.cache_write]),
+                        [
+                            t.input,
+                            t.output,
+                            t.cache_read,
+                            t.cache_write,
+                            t.cache_write_1h,
+                        ],
+                        row.cost
+                            .map(|c| [c.input, c.output, c.cache_read, c.cache_write]),
                     )
                 })
                 .collect(),

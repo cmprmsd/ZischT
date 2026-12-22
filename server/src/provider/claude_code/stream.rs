@@ -95,7 +95,9 @@ impl Usage {
     }
 
     fn event(&self) -> Option<ProviderEvent> {
-        let prompt = self.input.unwrap_or(0) + self.cache_read.unwrap_or(0) + self.cache_creation.unwrap_or(0);
+        let prompt = self.input.unwrap_or(0)
+            + self.cache_read.unwrap_or(0)
+            + self.cache_creation.unwrap_or(0);
         let completion = self.output.unwrap_or(0);
         // Nothing counted: the turn estimates instead.
         if prompt == 0 && completion == 0 {
@@ -244,11 +246,13 @@ impl Parser {
         // Only a definite failure fails the call; "pending" and other
         // states may still connect.
         match zischt.get("status").and_then(Value::as_str) {
-            Some(status @ ("failed" | "needs-auth")) => vec![Step::Fail(ProviderError::Server(format!(
+            Some(status @ ("failed" | "needs-auth")) => {
+                vec![Step::Fail(ProviderError::Server(format!(
                 "provider {:?}: claude could not connect to the server's tool bridge (status {})",
                 self.provider,
                 safe_word(status)
-            )))],
+            )))]
+            }
             _ => Vec::new(),
         }
     }
@@ -305,7 +309,10 @@ impl Parser {
                         vec![Step::Event(ProviderEvent::TextDelta(text.to_owned()))]
                     }
                     Some("input_json_delta") => {
-                        let fragment = delta.get("partial_json").and_then(Value::as_str).unwrap_or("");
+                        let fragment = delta
+                            .get("partial_json")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
                         let Some(&position) = self.blocks.get(&index) else {
                             return Vec::new();
                         };
@@ -361,24 +368,42 @@ impl Parser {
         let Some(message) = value.get("message") else {
             return Vec::new();
         };
-        let id = message.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+        let id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
         // The client's own messages ("Not logged in") come with the model
         // "<synthetic>": the `result` line reports them.
         let synthetic = message.get("model").and_then(Value::as_str) == Some("<synthetic>");
         let mut steps = Vec::new();
-        let blocks = message.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        let blocks = message
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
                 Some("text") if !synthetic && !self.partial_text.contains(&id) => {
                     let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                    if !text.is_empty() && self.assistant_text.insert((id.clone(), text.to_owned())) {
+                    if !text.is_empty() && self.assistant_text.insert((id.clone(), text.to_owned()))
+                    {
                         self.emitted_text = true;
                         steps.push(Step::Event(ProviderEvent::TextDelta(text.to_owned())));
                     }
                 }
                 Some("tool_use") => {
-                    let field = |name: &str| block.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
-                    let input = block.get("input").cloned().unwrap_or_else(|| Value::Object(Default::default()));
+                    let field = |name: &str| {
+                        block
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    let input = block
+                        .get("input")
+                        .cloned()
+                        .unwrap_or_else(|| Value::Object(Default::default()));
                     if let Err(error) = self.add_call(field("id"), field("name"), Some(input)) {
                         steps.push(Step::Fail(error));
                         return steps;
@@ -427,7 +452,11 @@ impl Parser {
             .filter(|usd| *usd >= 0.0)
             .map(|usd| (usd * 1e6).round() as u64);
         let text = value.get("result").and_then(Value::as_str).unwrap_or("");
-        if value.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
+        if value
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("");
             return vec![Step::Fail(result_error(&self.provider, text, subtype))];
         }
@@ -443,7 +472,12 @@ impl Parser {
 
     /// Adds a tool call the bridge received (`tools/call`), unless the
     /// stream already has it. `name` is the bridge's, without the prefix.
-    pub fn bridge_call(&mut self, tool_use_id: Option<&str>, name: &str, arguments: Value) -> Result<(), ProviderError> {
+    pub fn bridge_call(
+        &mut self,
+        tool_use_id: Option<&str>,
+        name: &str,
+        arguments: Value,
+    ) -> Result<(), ProviderError> {
         if let Some(id) = tool_use_id {
             if self.calls.iter().any(|call| call.id == id) {
                 return Ok(());
@@ -454,12 +488,18 @@ impl Parser {
         if tool_use_id.is_none() && self.calls.iter().any(|call| call.name == full) {
             return Ok(());
         }
-        self.add_call(tool_use_id.unwrap_or("").to_owned(), full, Some(arguments)).map(|_| ())
+        self.add_call(tool_use_id.unwrap_or("").to_owned(), full, Some(arguments))
+            .map(|_| ())
     }
 
     /// The position of the call `id`, added if new; an `input` replaces
     /// the fragments.
-    fn add_call(&mut self, id: String, name: String, input: Option<Value>) -> Result<usize, ProviderError> {
+    fn add_call(
+        &mut self,
+        id: String,
+        name: String,
+        input: Option<Value>,
+    ) -> Result<usize, ProviderError> {
         if !id.is_empty() {
             if let Some(position) = self.calls.iter().position(|call| call.id == id) {
                 let call = &mut self.calls[position];
@@ -474,7 +514,9 @@ impl Parser {
             }
         }
         if self.calls.len() >= self.limits.tool_calls {
-            return Err(self.limit_error(format!("more than {} tool calls", self.limits.tool_calls)));
+            return Err(
+                self.limit_error(format!("more than {} tool calls", self.limits.tool_calls))
+            );
         }
         let complete = input.is_some();
         self.calls.push(Call {
@@ -488,7 +530,10 @@ impl Parser {
     }
 
     fn limit_error(&self, what: String) -> ProviderError {
-        ProviderError::Server(format!("provider {:?}: claude sent {what}; the response was cut off there.", self.provider))
+        ProviderError::Server(format!(
+            "provider {:?}: claude sent {what}; the response was cut off there.",
+            self.provider
+        ))
     }
 
     pub fn has_tool_calls(&self) -> bool {
@@ -548,7 +593,11 @@ impl Parser {
             } else {
                 call.id
             };
-            out.push(ToolCallRequest { id, name, arguments });
+            out.push(ToolCallRequest {
+                id,
+                name,
+                arguments,
+            });
         }
         Ok(out)
     }
@@ -600,7 +649,11 @@ pub fn result_error(provider: &str, text: &str, subtype: &str) -> ProviderError 
     if text.trim().is_empty() {
         return ProviderError::Server(format!(
             "provider {provider:?}: claude ended with an error ({})",
-            safe_word(if subtype.is_empty() { "no text" } else { subtype })
+            safe_word(if subtype.is_empty() {
+                "no text"
+            } else {
+                subtype
+            })
         ));
     }
     // A rate or usage limit is kept as it is: it says when it resets.

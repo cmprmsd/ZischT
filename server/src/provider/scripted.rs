@@ -17,7 +17,10 @@ impl Provider for ScriptedProvider {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
         let events = match request.messages.last() {
             Some(last) if last.role == Role::Tool => {
-                vec![ProviderEvent::TextDelta(format!("Scripted: the command printed {}", last.content))]
+                vec![ProviderEvent::TextDelta(format!(
+                    "Scripted: the command printed {}",
+                    last.content
+                ))]
             }
             _ => vec![
                 ProviderEvent::TextDelta("Scripted ".to_owned()),
@@ -25,8 +28,9 @@ impl Provider for ScriptedProvider {
                 ProviderEvent::ToolCall(ToolCallRequest {
                     id: format!("call_{}", uuid::Uuid::new_v4().simple()),
                     name: "run_shell_command".to_owned(),
-                    arguments: r#"{"command":"echo zischt-proof","is_read_only":true,"is_risky":false}"#
-                        .to_owned(),
+                    arguments:
+                        r#"{"command":"echo zischt-proof","is_read_only":true,"is_risky":false}"#
+                            .to_owned(),
                 }),
             ],
         };

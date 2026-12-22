@@ -317,7 +317,10 @@ fn non_object_arguments_are_repaired_not_sent() {
             &catalogue,
         )
         .unwrap_err();
-        assert!(error.message.contains("JSON object"), "{arguments}: {error}");
+        assert!(
+            error.message.contains("JSON object"),
+            "{arguments}: {error}"
+        );
         assert!(
             error.message.contains("mcp__mock__proof_token"),
             "{arguments}: {error}"
@@ -588,7 +591,10 @@ fn final_names_are_unique_even_when_a_suffixed_name_equals_a_plain_one() {
         assert!(valid_name(name), "{name}");
     }
     // Every tool is reached through its own name.
-    let mut tools: Vec<String> = targets(&catalogue).into_iter().map(|(_, tool)| tool).collect();
+    let mut tools: Vec<String> = targets(&catalogue)
+        .into_iter()
+        .map(|(_, tool)| tool)
+        .collect();
     tools.sort();
     let mut expected: Vec<String> = crafted_tools().into_iter().map(|tool| tool.name).collect();
     expected.sort();
@@ -668,10 +674,22 @@ fn the_resource_function_counts_against_the_mcp_share() {
             .iter()
             .find(|spec| spec.name == READ_RESOURCE)
             .expect("read_mcp_resource is still offered");
-        assert!(read.description.contains("docs://page-00"), "{}", read.description);
-        assert!(!read.description.contains("docs://page-31"), "{}", read.description);
+        assert!(
+            read.description.contains("docs://page-00"),
+            "{}",
+            read.description
+        );
+        assert!(
+            !read.description.contains("docs://page-31"),
+            "{}",
+            read.description
+        );
         assert!(read.description.contains("… and "), "{}", read.description);
-        assert!(read.description.contains(" more resources"), "{}", read.description);
+        assert!(
+            read.description.contains(" more resources"),
+            "{}",
+            read.description
+        );
     }
     // A share too small for even one listed resource offers no function
     // for them, and fewer tools.
@@ -686,15 +704,30 @@ fn names_still_shared_after_the_last_round_get_a_numeric_index() {
     fn constant(_: &[&str]) -> u32 {
         7
     }
-    let base: Vec<String> = ["mcp__a__t", "mcp__a__t", "mcp__a__t", "mcp__a__t_1", "mcp__b__u"]
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
-    let keys = [("s1", "t"), ("s2", "t"), ("s3", "t"), ("s4", "t_1"), ("s5", "u")];
+    let base: Vec<String> = [
+        "mcp__a__t",
+        "mcp__a__t",
+        "mcp__a__t",
+        "mcp__a__t_1",
+        "mcp__b__u",
+    ]
+    .iter()
+    .map(|name| name.to_string())
+    .collect();
+    let keys = [
+        ("s1", "t"),
+        ("s2", "t"),
+        ("s3", "t"),
+        ("s4", "t_1"),
+        ("s5", "u"),
+    ];
     let names = unique_names_with(&base, &keys, 2, constant);
     let distinct: HashSet<&String> = names.iter().collect();
     assert_eq!(distinct.len(), names.len(), "{names:?}");
-    assert!(names.iter().all(|name| name.len() <= NAME_CHARS), "{names:?}");
+    assert!(
+        names.iter().all(|name| name.len() <= NAME_CHARS),
+        "{names:?}"
+    );
     // Unshared names stay as they were.
     assert_eq!(names[3], "mcp__a__t_1");
     assert_eq!(names[4], "mcp__b__u");
@@ -708,5 +741,9 @@ fn names_still_shared_after_the_last_round_get_a_numeric_index() {
     }
     // Zero rounds: the index alone makes them differ.
     let names = unique_names_with(&base, &keys, 0, constant);
-    assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len(), "{names:?}");
+    assert_eq!(
+        names.iter().collect::<HashSet<_>>().len(),
+        names.len(),
+        "{names:?}"
+    );
 }

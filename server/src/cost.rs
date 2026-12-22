@@ -64,9 +64,15 @@ impl TokenSplit {
     }
 
     pub fn total(&self) -> u64 {
-        [self.input, self.output, self.cache_read, self.cache_write, self.cache_write_1h]
-            .into_iter()
-            .fold(0, u64::saturating_add)
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.cache_write_1h,
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 
     pub fn add(&mut self, other: &TokenSplit) {

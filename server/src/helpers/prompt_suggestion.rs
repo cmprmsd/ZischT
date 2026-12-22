@@ -18,7 +18,9 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{complete, data, dropped, enabled, is_none_answer, one_line, prompt, tail, unwrap_answer};
+use super::{
+    complete, data, dropped, enabled, is_none_answer, one_line, prompt, tail, unwrap_answer,
+};
 use crate::http::AppState;
 
 const KIND: &str = "prompt_suggestion";
@@ -80,7 +82,10 @@ pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> 
     );
     let user = format!(
         "{}\nAnswer with the request only, or NONE.",
-        data("The command that failed and the end of its output.", &material)
+        data(
+            "The command that failed and the end of its output.",
+            &material
+        )
     );
     let system = prompt(&state, KIND, DEFAULT_PROMPT);
     let Some(text) = complete(&state, KIND, &system, &user, MAX_TOKENS).await else {

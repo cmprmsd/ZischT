@@ -53,12 +53,21 @@ fn tools() -> Vec<ToolSpec> {
 
 /// A request as the agent makes it: the system text with its environment
 /// section's position (found here, by the test, as the agent knows it).
-fn chat_request(conversation: &str, model: &str, tools: &[ToolSpec], system_text: &str, messages: &[ChatMessage]) -> ChatRequest {
+fn chat_request(
+    conversation: &str,
+    model: &str,
+    tools: &[ToolSpec],
+    system_text: &str,
+    messages: &[ChatMessage],
+) -> ChatRequest {
     let mut all = vec![ChatMessage::text(Role::System, system_text)];
     all.extend(messages.iter().cloned());
     let environment = system_text.find("\n## Environment\n\n").map(|start| {
         let body = start + "\n## Environment\n\n".len();
-        let end = body + system_text[body..].find("\n## ").map_or(system_text.len() - body, |n| n);
+        let end = body
+            + system_text[body..]
+                .find("\n## ")
+                .map_or(system_text.len() - body, |n| n);
         start..end
     });
     ChatRequest {
@@ -88,7 +97,13 @@ fn pending(ids: &[&str]) -> State {
 }
 
 /// Matches `messages` (system message added) against `facts`.
-fn check(facts: &Facts, model: &str, tools: &[ToolSpec], system_text: &str, messages: &[ChatMessage]) -> Result<Continue, Miss> {
+fn check(
+    facts: &Facts,
+    model: &str,
+    tools: &[ToolSpec],
+    system_text: &str,
+    messages: &[ChatMessage],
+) -> Result<Continue, Miss> {
     let request = chat_request("C", model, tools, system_text, messages);
     match_request(facts, &RequestFacts::of(&request).unwrap())
 }
@@ -98,7 +113,11 @@ fn every_shape_of_a_request_matches_or_misses_as_it_should() {
     let first = vec![user("list the files")];
     let one_round = vec![user("list the files"), calling("Listing.", &["t1"])];
     let after_one = |extra: &[ChatMessage]| {
-        let mut messages = vec![user("list the files"), calling("Listing.", &["t1"]), result("t1", "a b")];
+        let mut messages = vec![
+            user("list the files"),
+            calling("Listing.", &["t1"]),
+            result("t1", "a b"),
+        ];
         messages.extend(extra.iter().cloned());
         messages
     };
@@ -171,7 +190,11 @@ fn every_shape_of_a_request_matches_or_misses_as_it_should() {
         ("idle: a user message without the answer", &idle, "sonnet", &ours, system(ENV), vec![user("list the files"), user("thanks")], Err(Miss::Shape)),
     ];
     for (name, facts, model, tools, system_text, messages, expected) in table {
-        assert_eq!(check(facts, model, tools, &system_text, &messages), expected, "{name}");
+        assert_eq!(
+            check(facts, model, tools, &system_text, &messages),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -228,17 +251,32 @@ fn the_system_text_is_split_where_the_agent_says_and_nowhere_else() {
         system_parts(&request.messages, request.continuity.environment.as_ref())
     };
     let one = parts(&system(ENV));
-    let later = parts(&system("- Working directory: /tmp\n- Current time: 2026-12-21T11:00:00Z\n"));
+    let later = parts(&system(
+        "- Working directory: /tmp\n- Current time: 2026-12-21T11:00:00Z\n",
+    ));
     assert_eq!(one.stable, later.stable);
     assert_eq!(one.environment, ENV);
     assert_ne!(one.environment, later.environment);
-    assert_ne!(one.stable, parts(&system(ENV).replace("none", "some")).stable);
+    assert_ne!(
+        one.stable,
+        parts(&system(ENV).replace("none", "some")).stable
+    );
     // No section: the whole text is stable.
     let messages = [ChatMessage::text(Role::System, &system(ENV))];
     let unmarked = system_parts(&messages, None);
     assert_eq!(unmarked.environment, "");
     assert_ne!(unmarked.stable, one.stable);
-    assert_ne!(unmarked.stable, system_parts(&[ChatMessage::text(Role::System, &system(&ENV.replace("10:00", "10:01")))], None).stable);
+    assert_ne!(
+        unmarked.stable,
+        system_parts(
+            &[ChatMessage::text(
+                Role::System,
+                &system(&ENV.replace("10:00", "10:01"))
+            )],
+            None
+        )
+        .stable
+    );
     // A range that is not the section is taken as none.
     assert_eq!(system_parts(&messages, Some(&(0..5))), unmarked);
     assert_eq!(system_parts(&messages, Some(&(3..100_000))), unmarked);
@@ -247,25 +285,59 @@ fn the_system_text_is_split_where_the_agent_says_and_nowhere_else() {
     let with_prompt = format!("{prompt}{}", system(ENV));
     let mut request = chat_request("C", "sonnet", &tools(), &with_prompt, &[user("x")]);
     let range = request.continuity.environment.clone().unwrap();
-    assert!(range.start > prompt.len(), "the test marks the second heading");
-    request.continuity.environment = Some(with_prompt.rfind("\n## Environment\n\n").unwrap()..range.end);
+    assert!(
+        range.start > prompt.len(),
+        "the test marks the second heading"
+    );
+    request.continuity.environment =
+        Some(with_prompt.rfind("\n## Environment\n\n").unwrap()..range.end);
     let a = system_parts(&request.messages, request.continuity.environment.as_ref());
     let edited = with_prompt.replace("/srv", "/opt");
-    let b = system_parts(&[ChatMessage::text(Role::System, &edited)], request.continuity.environment.as_ref());
+    let b = system_parts(
+        &[ChatMessage::text(Role::System, &edited)],
+        request.continuity.environment.as_ref(),
+    );
     assert_eq!(a.environment, ENV);
-    assert_ne!(a.stable, b.stable, "an edit of the operator's own Environment text is a system change");
+    assert_ne!(
+        a.stable, b.stable,
+        "an edit of the operator's own Environment text is a system change"
+    );
 }
 
 #[test]
 fn a_request_without_a_conversation_has_no_facts_and_another_conversation_never_matches() {
-    let mut request = chat_request("C", "sonnet", &tools(), &system(ENV), &[user("list the files")]);
+    let mut request = chat_request(
+        "C",
+        "sonnet",
+        &tools(),
+        &system(ENV),
+        &[user("list the files")],
+    );
     request.continuity.conversation = None;
     assert!(RequestFacts::of(&request).is_none());
     let facts = session(&[user("list the files")], idle_after("a b"));
-    let other = chat_request("D", "sonnet", &tools(), &system(ENV), &[user("list the files"), answer("a b"), user("more")]);
-    assert_eq!(match_request(&facts, &RequestFacts::of(&other).unwrap()), Err(Miss::None));
-    let same = chat_request("C", "sonnet", &tools(), &system(ENV), &[user("list the files"), answer("a b"), user("more")]);
-    assert_eq!(match_request(&facts, &RequestFacts::of(&same).unwrap()), Ok(Continue::UserTurn));
+    let other = chat_request(
+        "D",
+        "sonnet",
+        &tools(),
+        &system(ENV),
+        &[user("list the files"), answer("a b"), user("more")],
+    );
+    assert_eq!(
+        match_request(&facts, &RequestFacts::of(&other).unwrap()),
+        Err(Miss::None)
+    );
+    let same = chat_request(
+        "C",
+        "sonnet",
+        &tools(),
+        &system(ENV),
+        &[user("list the files"), answer("a b"), user("more")],
+    );
+    assert_eq!(
+        match_request(&facts, &RequestFacts::of(&same).unwrap()),
+        Ok(Continue::UserTurn)
+    );
 }
 
 #[test]
@@ -274,6 +346,9 @@ fn only_a_change_beside_the_time_counts_as_a_new_environment() {
     assert!(!environment_changed(ENV, &later_time));
     assert!(environment_changed(ENV, &ENV.replace("/home/me", "/tmp")));
     let note = environment_note(ENV);
-    assert!(note.starts_with(&format!("\n\n{ENVIRONMENT_NOTE}\n```")), "{note}");
+    assert!(
+        note.starts_with(&format!("\n\n{ENVIRONMENT_NOTE}\n```")),
+        "{note}"
+    );
     assert!(note.contains("- Working directory: /home/me"));
 }

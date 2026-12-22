@@ -8,12 +8,13 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use super::wire::{
-    action_history_json, metadata_json, not_available_error, not_found_error, object_json, response_context,
-    typed_object_json, unique_key_conflict_error, user_facing_error, LOCAL_USER_UID,
+    action_history_json, metadata_json, not_available_error, not_found_error, object_json,
+    response_context, typed_object_json, unique_key_conflict_error, user_facing_error,
+    LOCAL_USER_UID,
 };
 use super::{
-    ActionHistory, Change, DriveError, DriveStore, Mutation, NewObject, ObjectKind, StoredObject, Timestamp,
-    UpdateOutcome,
+    ActionHistory, Change, DriveError, DriveStore, Mutation, NewObject, ObjectKind, StoredObject,
+    Timestamp, UpdateOutcome,
 };
 
 #[derive(Debug)]
@@ -41,7 +42,10 @@ pub struct Answer {
 impl From<Value> for Answer {
     /// An answer that changed nothing.
     fn from(body: Value) -> Answer {
-        Answer { body, changes: Vec::new() }
+        Answer {
+            body,
+            changes: Vec::new(),
+        }
     }
 }
 
@@ -70,7 +74,9 @@ pub async fn handle(store: &DriveStore, operation: &str, variables: &Value) -> O
         "DeleteObject" => delete_object(store, input).await,
         "EmptyTrash" => empty_trash(store, input).await,
         "GrabNotebookEditAccess" => edit_access(store, input, "grabNotebookEditAccess", true).await,
-        "GiveUpNotebookEditAccess" => edit_access(store, input, "giveUpNotebookEditAccess", false).await,
+        "GiveUpNotebookEditAccess" => {
+            edit_access(store, input, "giveUpNotebookEditAccess", false).await
+        }
         "RecordObjectAction" => record_object_action(store, input).await,
         "GetCloudEnvironmentsQuery" => Ok(cloud_environments().into()),
         "GetWorkspacesMetadataForUser" => Ok(workspaces_metadata().into()),
@@ -92,12 +98,18 @@ const SHARING: [(&str, &str); 9] = [
     ("LeaveObject", "leaveObject"),
     ("TransferNotebookOwner", "transferNotebookOwner"),
     ("TransferWorkflowOwner", "transferWorkflowOwner"),
-    ("TransferGenericStringObjectOwner", "transferGenericStringObjectOwner"),
+    (
+        "TransferGenericStringObjectOwner",
+        "transferGenericStringObjectOwner",
+    ),
 ];
 
 /// A mutation's answer: `value` under `root`, with the changes behind it.
 fn answer(root: &str, value: Value, changes: Vec<Change>) -> OpResult {
-    Ok(Answer { body: data(root, value), changes })
+    Ok(Answer {
+        body: data(root, value),
+        changes,
+    })
 }
 
 fn data(root: &str, value: Value) -> Value {
@@ -111,7 +123,10 @@ fn bad(reason: String) -> OpError {
 }
 
 fn required_str<'a>(input: &'a Value, key: &str) -> Result<&'a str, OpError> {
-    input.get(key).and_then(Value::as_str).ok_or_else(|| bad(format!("{key} must be a string")))
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad(format!("{key} must be a string")))
 }
 
 fn optional_str(input: &Value, key: &str) -> Result<Option<String>, OpError> {
@@ -125,12 +140,16 @@ fn optional_str(input: &Value, key: &str) -> Result<Option<String>, OpError> {
 /// The revision an update was based on. A set value that does not parse is still a
 /// set value: it can equal no stored revision, so the update is rejected, not applied.
 fn expected_revision(input: &Value) -> Result<Option<Timestamp>, OpError> {
-    Ok(optional_str(input, "revisionTs")?.map(|text| Timestamp::parse_wire(&text).unwrap_or(Timestamp(i64::MIN))))
+    Ok(optional_str(input, "revisionTs")?
+        .map(|text| Timestamp::parse_wire(&text).unwrap_or(Timestamp(i64::MIN))))
 }
 
 /// A timestamp from a version vector; null and unparseable both mean "matches nothing".
 fn version(entry: &Value, key: &str) -> Option<Timestamp> {
-    entry.get(key).and_then(Value::as_str).and_then(Timestamp::parse_wire)
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(Timestamp::parse_wire)
 }
 
 /// False when `owner` names anything but the local user's personal drive.
@@ -193,7 +212,8 @@ async fn updated_cloud_objects(store: &DriveStore, input: &Value) -> BodyResult 
             Some(_) => return Err(bad(format!("{name} must be a list"))),
         };
         for entry in entries {
-            let uid = required_str(entry, "uid").map_err(|_| bad(format!("{name}[].uid must be a string")))?;
+            let uid = required_str(entry, "uid")
+                .map_err(|_| bad(format!("{name}[].uid must be a string")))?;
             let state = Held {
                 list,
                 revision: version(entry, "revisionTs"),
@@ -222,7 +242,10 @@ async fn updated_cloud_objects(store: &DriveStore, input: &Value) -> BodyResult 
             // Not `permissionsTs`: permissions never change on this server apart from
             // the metadata timestamp, and the terminal lists objects it created in an
             // earlier session with a null one (Task 3 finding 9).
-            Some(state) => state.revision != Some(object.revision) || state.metadata != Some(object.metadata_ts),
+            Some(state) => {
+                state.revision != Some(object.revision)
+                    || state.metadata != Some(object.metadata_ts)
+            }
         };
         if force || changed {
             lists[list_of(object.kind)].push(object_json(object));
@@ -236,7 +259,10 @@ async fn updated_cloud_objects(store: &DriveStore, input: &Value) -> BodyResult 
     }
 
     let stored: HashSet<&str> = objects.iter().map(|o| o.uid.as_str()).collect();
-    let unknown: Vec<String> = order.into_iter().filter(|uid| !stored.contains(uid.as_str())).collect();
+    let unknown: Vec<String> = order
+        .into_iter()
+        .filter(|uid| !stored.contains(uid.as_str()))
+        .collect();
     let tombstoned = store.tombstoned(unknown.clone()).await?;
     let mut deleted: [Vec<Value>; 4] = Default::default();
     for uid in unknown.into_iter().filter(|uid| tombstoned.contains(uid)) {
@@ -272,7 +298,10 @@ async fn updated_cloud_objects(store: &DriveStore, input: &Value) -> BodyResult 
 async fn cloud_object(store: &DriveStore, input: &Value) -> BodyResult {
     let uid = required_str(input, "uid")?;
     let Some(object) = store.get(uid).await? else {
-        return Ok(data("cloudObject", not_found_error("This object does not exist on this server.")));
+        return Ok(data(
+            "cloudObject",
+            not_found_error("This object does not exist on this server."),
+        ));
     };
     let mut uids = vec![object.uid.clone()];
     let value = if object.kind == ObjectKind::Folder {
@@ -286,8 +315,12 @@ async fn cloud_object(store: &DriveStore, input: &Value) -> BodyResult {
     } else {
         typed_object_json(&object)
     };
-    let histories: Vec<Value> =
-        store.action_histories(uids).await?.iter().filter_map(action_history_json).collect();
+    let histories: Vec<Value> = store
+        .action_histories(uids)
+        .await?
+        .iter()
+        .filter_map(action_history_json)
+        .collect();
     Ok(data(
         "cloudObject",
         json!({
@@ -314,7 +347,10 @@ fn descendants_of(folder: &str, objects: Vec<StoredObject>) -> Vec<StoredObject>
             break;
         }
     }
-    objects.into_iter().filter(|o| o.uid != folder && inside.contains(&o.uid)).collect()
+    objects
+        .into_iter()
+        .filter(|o| o.uid != folder && inside.contains(&o.uid))
+        .collect()
 }
 
 // ---------------------------------------------------------------- creates
@@ -327,16 +363,21 @@ async fn create_all(
 ) -> Result<Result<Mutation<Vec<StoredObject>>, Value>, OpError> {
     match store.insert_all(objects).await {
         Ok(created) => Ok(Ok(created)),
-        Err(DriveError::InvalidParent) => {
-            Ok(Err(not_found_error("The folder for this object does not exist on this server.")))
-        }
+        Err(DriveError::InvalidParent) => Ok(Err(not_found_error(
+            "The folder for this object does not exist on this server.",
+        ))),
         Err(DriveError::UniqueKeyConflict) => Ok(Err(unique_key_conflict_error())),
         Err(err) => Err(OpError::Storage(err)),
     }
 }
 
 /// Creates one object and answers under `root` with `output(object)`, or with the refusal.
-async fn create_one(store: &DriveStore, root: &str, new: NewObject, output: impl FnOnce(&StoredObject) -> Value) -> OpResult {
+async fn create_one(
+    store: &DriveStore,
+    root: &str,
+    new: NewObject,
+    output: impl FnOnce(&StoredObject) -> Value,
+) -> OpResult {
     match create_all(store, vec![new]).await? {
         Ok(Mutation { result, changes }) => answer(root, output(&result[0]), changes),
         Err(refusal) => answer(root, refusal, vec![]),
@@ -426,12 +467,19 @@ async fn create_folder(store: &DriveStore, input: &Value) -> OpResult {
 /// A `GenericStringObjectInput` (ops §3.6) and its client id.
 fn generic_string_object(input: &Value) -> Result<(String, NewObject), OpError> {
     let client_id = required_str(input, "clientId")?.to_owned();
-    let mut new = NewObject::new(ObjectKind::GenericStringObject, required_str(input, "serializedModel")?);
+    let mut new = NewObject::new(
+        ObjectKind::GenericStringObject,
+        required_str(input, "serializedModel")?,
+    );
     new.format = Some(required_str(input, "format")?.to_owned());
     new.parent = optional_str(input, "initialFolderId")?;
     new.uniqueness_key = match input.get("uniquenessKey") {
         None | Some(Value::Null) => None,
-        Some(key) => Some(required_str(key, "key").map_err(|_| bad("uniquenessKey.key must be a string".into()))?.to_owned()),
+        Some(key) => Some(
+            required_str(key, "key")
+                .map_err(|_| bad("uniquenessKey.key must be a string".into()))?
+                .to_owned(),
+        ),
     };
     new.client_id = Some(client_id.clone());
     Ok((client_id, new))
@@ -450,13 +498,17 @@ fn created_generic_string_object(client_id: &str, object: &StoredObject) -> Valu
 }
 
 async fn create_generic_string_object(store: &DriveStore, input: &Value) -> OpResult {
-    let object = input.get("genericStringObject").ok_or_else(|| bad("genericStringObject is missing".into()))?;
+    let object = input
+        .get("genericStringObject")
+        .ok_or_else(|| bad("genericStringObject is missing".into()))?;
     let (client_id, new) = generic_string_object(object)?;
     if !owner_is_personal(input) {
         return answer("createGenericStringObject", not_available_error(), vec![]);
     }
-    create_one(store, "createGenericStringObject", new, |object| created_generic_string_object(&client_id, object))
-        .await
+    create_one(store, "createGenericStringObject", new, |object| {
+        created_generic_string_object(&client_id, object)
+    })
+    .await
 }
 
 /// ops §3.6: all or nothing; every client id is echoed exactly, in request order.
@@ -469,13 +521,19 @@ async fn bulk_create_objects(store: &DriveStore, input: &Value) -> OpResult {
         .get("objects")
         .and_then(Value::as_array)
         .ok_or_else(|| bad("genericStringObjects.objects must be a list".into()))?;
-    let parsed = entries.iter().map(generic_string_object).collect::<Result<Vec<_>, _>>()?;
+    let parsed = entries
+        .iter()
+        .map(generic_string_object)
+        .collect::<Result<Vec<_>, _>>()?;
     if !owner_is_personal(batch) {
         return answer("bulkCreateObjects", not_available_error(), vec![]);
     }
     let (client_ids, objects): (Vec<String>, Vec<NewObject>) = parsed.into_iter().unzip();
     match create_all(store, objects).await? {
-        Ok(Mutation { result: created, changes }) => {
+        Ok(Mutation {
+            result: created,
+            changes,
+        }) => {
             let objects: Vec<Value> = client_ids
                 .iter()
                 .zip(&created)
@@ -507,7 +565,13 @@ fn update_success(object: &StoredObject) -> Value {
 }
 
 /// The answer of a revision-checked update (ops §3.3, §3.4, §3.6, §3.7).
-fn update_answer(outcome: &UpdateOutcome, output: &str, rejected: &str, conflicting: &str, missing: &str) -> Value {
+fn update_answer(
+    outcome: &UpdateOutcome,
+    output: &str,
+    rejected: &str,
+    conflicting: &str,
+    missing: &str,
+) -> Value {
     let update = match outcome {
         UpdateOutcome::Updated(object) => update_success(object),
         UpdateOutcome::Rejected(object) => json!({
@@ -525,9 +589,16 @@ async fn update_notebook(store: &DriveStore, input: &Value) -> OpResult {
     let data_text = required_str(input, "data")?.to_owned();
     let title = optional_str(input, "title")?;
     let expected = expected_revision(input)?;
-    let outcome = store.update_content(uid, ObjectKind::Notebook, expected, title, data_text).await?;
-    let output = update_answer(&outcome.result, "UpdateNotebookOutput", "NotebookUpdateRejected",
-                               "conflictingNotebook", "This notebook does not exist on this server.");
+    let outcome = store
+        .update_content(uid, ObjectKind::Notebook, expected, title, data_text)
+        .await?;
+    let output = update_answer(
+        &outcome.result,
+        "UpdateNotebookOutput",
+        "NotebookUpdateRejected",
+        "conflictingNotebook",
+        "This notebook does not exist on this server.",
+    );
     answer("updateNotebook", output, outcome.changes)
 }
 
@@ -535,9 +606,16 @@ async fn update_workflow(store: &DriveStore, input: &Value) -> OpResult {
     let uid = required_str(input, "uid")?;
     let data_text = required_str(input, "data")?.to_owned();
     let expected = expected_revision(input)?;
-    let outcome = store.update_content(uid, ObjectKind::Workflow, expected, None, data_text).await?;
-    let output = update_answer(&outcome.result, "UpdateWorkflowOutput", "WorkflowUpdateRejected",
-                               "conflictingWorkflow", "This workflow does not exist on this server.");
+    let outcome = store
+        .update_content(uid, ObjectKind::Workflow, expected, None, data_text)
+        .await?;
+    let output = update_answer(
+        &outcome.result,
+        "UpdateWorkflowOutput",
+        "WorkflowUpdateRejected",
+        "conflictingWorkflow",
+        "This workflow does not exist on this server.",
+    );
     answer("updateWorkflow", output, outcome.changes)
 }
 
@@ -545,10 +623,16 @@ async fn update_generic_string_object(store: &DriveStore, input: &Value) -> OpRe
     let uid = required_str(input, "uid")?;
     let model = required_str(input, "serializedModel")?.to_owned();
     let expected = expected_revision(input)?;
-    let outcome = store.update_content(uid, ObjectKind::GenericStringObject, expected, None, model).await?;
-    let output = update_answer(&outcome.result, "UpdateGenericStringObjectOutput",
-                               "GenericStringObjectUpdateRejected", "conflictingGenericStringObject",
-                               "This object does not exist on this server.");
+    let outcome = store
+        .update_content(uid, ObjectKind::GenericStringObject, expected, None, model)
+        .await?;
+    let output = update_answer(
+        &outcome.result,
+        "UpdateGenericStringObjectOutput",
+        "GenericStringObjectUpdateRejected",
+        "conflictingGenericStringObject",
+        "This object does not exist on this server.",
+    );
     answer("updateGenericStringObject", output, outcome.changes)
 }
 
@@ -557,7 +641,9 @@ async fn update_generic_string_object(store: &DriveStore, input: &Value) -> OpRe
 async fn update_folder(store: &DriveStore, input: &Value) -> OpResult {
     let uid = required_str(input, "uid")?;
     let name = required_str(input, "name")?.to_owned();
-    let outcome = store.update_content(uid, ObjectKind::Folder, None, Some(name), String::new()).await?;
+    let outcome = store
+        .update_content(uid, ObjectKind::Folder, None, Some(name), String::new())
+        .await?;
     let output = match &outcome.result {
         UpdateOutcome::Updated(folder) => json!({
             "__typename": "UpdateFolderOutput",
@@ -566,7 +652,9 @@ async fn update_folder(store: &DriveStore, input: &Value) -> OpResult {
         }),
         UpdateOutcome::NotFound => not_found_error("This folder does not exist on this server."),
         UpdateOutcome::Rejected(_) => {
-            return Err(OpError::Storage(DriveError::Storage("an update without a revision was rejected".into())))
+            return Err(OpError::Storage(DriveError::Storage(
+                "an update without a revision was rejected".into(),
+            )))
         }
     };
     answer("updateFolder", output, outcome.changes)
@@ -585,7 +673,9 @@ async fn move_object(store: &DriveStore, input: &Value) -> OpResult {
     const ROOT: &str = "moveObject";
     let uid = uid_input(input)?;
     let folder = optional_str(input, "newFolderUid")?;
-    let owner = input.get("newOwner").ok_or_else(|| bad("newOwner is missing".into()))?;
+    let owner = input
+        .get("newOwner")
+        .ok_or_else(|| bad("newOwner is missing".into()))?;
     if owner.get("type").and_then(Value::as_str) != Some("User") {
         return answer(ROOT, not_available_error(), vec![]);
     }
@@ -600,8 +690,12 @@ async fn move_object(store: &DriveStore, input: &Value) -> OpResult {
             return answer(ROOT, output, changes);
         }
         Err(DriveError::NotFound) => not_found_error("This object does not exist on this server."),
-        Err(DriveError::InvalidParent) => not_found_error("The destination folder does not exist on this server."),
-        Err(DriveError::MoveIntoItself) => user_facing_error("A folder cannot be moved into itself."),
+        Err(DriveError::InvalidParent) => {
+            not_found_error("The destination folder does not exist on this server.")
+        }
+        Err(DriveError::MoveIntoItself) => {
+            user_facing_error("A folder cannot be moved into itself.")
+        }
         Err(err) => return Err(err.into()),
     };
     answer(ROOT, refusal, vec![])
@@ -615,9 +709,11 @@ async fn trash_object(store: &DriveStore, input: &Value) -> OpResult {
             json!({"__typename": "TrashObjectOutput", "success": true, "responseContext": response_context()}),
             changes,
         ),
-        Err(DriveError::NotFound) => {
-            answer("trashObject", not_found_error("This object does not exist on this server."), vec![])
-        }
+        Err(DriveError::NotFound) => answer(
+            "trashObject",
+            not_found_error("This object does not exist on this server."),
+            vec![],
+        ),
         Err(err) => Err(err.into()),
     }
 }
@@ -636,9 +732,11 @@ async fn untrash_object(store: &DriveStore, input: &Value) -> OpResult {
             }),
             changes,
         ),
-        Err(DriveError::NotFound) => {
-            answer("untrashObject", not_found_error("This object does not exist on this server."), vec![])
-        }
+        Err(DriveError::NotFound) => answer(
+            "untrashObject",
+            not_found_error("This object does not exist on this server."),
+            vec![],
+        ),
         Err(err) => Err(err.into()),
     }
 }
@@ -658,7 +756,11 @@ async fn delete_object(store: &DriveStore, input: &Value) -> OpResult {
     if uids.is_empty() {
         uids.push(uid.to_owned());
     }
-    answer("deleteObject", deleted_output("DeleteObjectOutput", uids), changes)
+    answer(
+        "deleteObject",
+        deleted_output("DeleteObjectOutput", uids),
+        changes,
+    )
 }
 
 /// ops §4.5.
@@ -668,7 +770,11 @@ async fn empty_trash(store: &DriveStore, input: &Value) -> OpResult {
     }
     let Mutation { result, changes } = store.empty_trash().await?;
     let uids = result.into_iter().map(|(uid, _)| uid).collect();
-    answer("emptyTrash", deleted_output("EmptyTrashOutput", uids), changes)
+    answer(
+        "emptyTrash",
+        deleted_output("EmptyTrashOutput", uids),
+        changes,
+    )
 }
 
 /// ops §4.6: one user, so the lock is always granted; the metadata names the
@@ -694,18 +800,29 @@ async fn empty_trash(store: &DriveStore, input: &Value) -> OpResult {
 async fn edit_access(store: &DriveStore, input: &Value, root: &str, held: bool) -> OpResult {
     let uid = uid_input(input)?;
     let outcome = if held {
-        store.hold(uid).await.map(|Mutation { result, .. }| (result, vec![]))
+        store
+            .hold(uid)
+            .await
+            .map(|Mutation { result, .. }| (result, vec![]))
     } else {
-        store.release(uid).await.map(|Mutation { result: (mut object, still_held), changes }| {
-            if still_held {
-                object.current_editor = false;
-                (object, vec![])
-            } else if changes.is_empty() {
-                (object, vec![])
-            } else {
-                (object.clone(), vec![Change::Content(object.clone()), Change::Metadata(object)])
-            }
-        })
+        store.release(uid).await.map(
+            |Mutation {
+                 result: (mut object, still_held),
+                 changes,
+             }| {
+                if still_held {
+                    object.current_editor = false;
+                    (object, vec![])
+                } else if changes.is_empty() {
+                    (object, vec![])
+                } else {
+                    (
+                        object.clone(),
+                        vec![Change::Content(object.clone()), Change::Metadata(object)],
+                    )
+                }
+            },
+        )
     };
     match outcome {
         Ok((object, changes)) => {
@@ -717,7 +834,11 @@ async fn edit_access(store: &DriveStore, input: &Value, root: &str, held: bool) 
             });
             answer(root, output, changes)
         }
-        Err(DriveError::NotFound) => answer(root, not_found_error("This notebook does not exist on this server."), vec![]),
+        Err(DriveError::NotFound) => answer(
+            root,
+            not_found_error("This notebook does not exist on this server."),
+            vec![],
+        ),
         Err(err) => Err(err.into()),
     }
 }
@@ -735,8 +856,11 @@ async fn record_object_action(store: &DriveStore, input: &Value) -> OpResult {
         .ok_or_else(|| bad("timestamp must be an RFC 3339 time".into()))?;
     match store.record_action(uid, action.to_owned(), ts).await {
         Ok(Mutation { result, changes }) => {
-            let history = action_history_json(&result)
-                .ok_or_else(|| OpError::Storage(DriveError::Storage("a recorded action has no history".into())))?;
+            let history = action_history_json(&result).ok_or_else(|| {
+                OpError::Storage(DriveError::Storage(
+                    "a recorded action has no history".into(),
+                ))
+            })?;
             answer(
                 ROOT,
                 json!({"__typename": "RecordObjectActionOutput", "history": history,
@@ -744,7 +868,11 @@ async fn record_object_action(store: &DriveStore, input: &Value) -> OpResult {
                 changes,
             )
         }
-        Err(DriveError::NotFound) => answer(ROOT, not_found_error("This object does not exist on this server."), vec![]),
+        Err(DriveError::NotFound) => answer(
+            ROOT,
+            not_found_error("This object does not exist on this server."),
+            vec![],
+        ),
         Err(err) => Err(err.into()),
     }
 }

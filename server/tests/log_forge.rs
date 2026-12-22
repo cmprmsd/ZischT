@@ -151,5 +151,8 @@ async fn a_result_id_cannot_forge_a_debug_line() {
         .unwrap_or_else(|| panic!("{log}"));
     assert!(line.contains("K\\nFORGED-LINE"), "{line}");
     assert!(!line.contains(&"x".repeat(101)), "{line}");
-    assert!(!log.lines().any(|line| line.starts_with("FORGED-LINE")), "{log}");
+    assert!(
+        !log.lines().any(|line| line.starts_with("FORGED-LINE")),
+        "{log}"
+    );
 }

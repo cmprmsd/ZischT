@@ -751,7 +751,10 @@ fn every_catalogue_entry_has_its_own_schema_and_parser() {
     let mut schemas = Vec::new();
     for (name, tool_type) in CATALOGUE {
         let spec = spec(name);
-        assert!(!schemas.contains(&spec.parameters), "{name} shares a schema");
+        assert!(
+            !schemas.contains(&spec.parameters),
+            "{name} shares a schema"
+        );
         schemas.push(spec.parameters);
         let tool = parse(name, minimal(name));
         let parsed_type = match tool {
@@ -784,31 +787,71 @@ fn repair_reasons_name_kinds_and_server_functions_only() {
     };
     let all: &[ToolType] = &[];
     assert_eq!(reason("grep", "{not json", all, true), ("bad_json", "grep"));
-    assert_eq!(reason("grep", r#"{}"#, all, true), ("missing_field", "grep"));
-    assert_eq!(reason("grep", r#"{"queries": []}"#, all, true), ("missing_field", "grep"));
-    assert_eq!(reason("grep", r#"{"queries": "x"}"#, all, true), ("bad_value", "grep"));
-    assert_eq!(reason("nope", "{}", all, true), ("unknown_function", "unknown"));
-    assert_eq!(reason("mcp__a__b", "{}", all, true), ("unknown_function", "mcp"));
     assert_eq!(
-        reason("grep", r#"{"queries": ["x"]}"#, &[ToolType::ReadFiles], true),
+        reason("grep", r#"{}"#, all, true),
+        ("missing_field", "grep")
+    );
+    assert_eq!(
+        reason("grep", r#"{"queries": []}"#, all, true),
+        ("missing_field", "grep")
+    );
+    assert_eq!(
+        reason("grep", r#"{"queries": "x"}"#, all, true),
+        ("bad_value", "grep")
+    );
+    assert_eq!(
+        reason("nope", "{}", all, true),
+        ("unknown_function", "unknown")
+    );
+    assert_eq!(
+        reason("mcp__a__b", "{}", all, true),
+        ("unknown_function", "mcp")
+    );
+    assert_eq!(
+        reason(
+            "grep",
+            r#"{"queries": ["x"]}"#,
+            &[ToolType::ReadFiles],
+            true
+        ),
         ("not_offered", "grep")
     );
-    assert_eq!(reason("update_todos", "{}", all, true), ("missing_field", "update_todos"));
+    assert_eq!(
+        reason("update_todos", "{}", all, true),
+        ("missing_field", "update_todos")
+    );
     assert_eq!(
         reason("update_todos", r#"{"todos": [{"title": " "}]}"#, all, true),
         ("missing_field", "update_todos")
     );
     assert_eq!(
-        reason("ask_user", r#"{"questions": [{"question": "q", "options": ["a", ""]}]}"#, &[ToolType::AskUserQuestion], true),
+        reason(
+            "ask_user",
+            r#"{"questions": [{"question": "q", "options": ["a", ""]}]}"#,
+            &[ToolType::AskUserQuestion],
+            true
+        ),
         ("missing_field", "ask_user")
     );
     assert_eq!(
-        reason("create_plan", &format!(r#"{{"title": "{}", "content": "c"}}"#, "t".repeat(500)), all, true),
+        reason(
+            "create_plan",
+            &format!(r#"{{"title": "{}", "content": "c"}}"#, "t".repeat(500)),
+            all,
+            true
+        ),
         ("too_large", "create_plan")
     );
-    let many: Vec<String> = (0..60).map(|i| format!(r#"{{"title": "t{i}", "status": "pending"}}"#)).collect();
+    let many: Vec<String> = (0..60)
+        .map(|i| format!(r#"{{"title": "t{i}", "status": "pending"}}"#))
+        .collect();
     assert_eq!(
-        reason("update_todos", &format!(r#"{{"todos": [{}]}}"#, many.join(",")), all, true),
+        reason(
+            "update_todos",
+            &format!(r#"{{"todos": [{}]}}"#, many.join(",")),
+            all,
+            true
+        ),
         ("too_large", "update_todos")
     );
     let input = "y".repeat(2000);
@@ -835,7 +878,10 @@ fn every_protocol_tool_type_is_offered_or_listed_as_not_offered() {
         seen += 1;
         let offered = all_tools().any(|(_, offered)| offered == tool_type)
             || MCP_TOOL_TYPES.contains(&tool_type);
-        let listed = NOT_OFFERED.iter().filter(|(listed, _)| *listed == tool_type).count();
+        let listed = NOT_OFFERED
+            .iter()
+            .filter(|(listed, _)| *listed == tool_type)
+            .count();
         assert!(
             offered ^ (listed == 1),
             "{} is {} and listed as not offered {listed} times",
@@ -843,7 +889,10 @@ fn every_protocol_tool_type_is_offered_or_listed_as_not_offered() {
             if offered { "offered" } else { "not offered" },
         );
     }
-    assert_eq!(seen, CATALOGUE.len() + extra::EXTRAS.len() + MCP_TOOL_TYPES.len() + NOT_OFFERED.len());
+    assert_eq!(
+        seen,
+        CATALOGUE.len() + extra::EXTRAS.len() + MCP_TOOL_TYPES.len() + NOT_OFFERED.len()
+    );
 }
 
 /// The guide's "smallest practical window" rests on this size: every

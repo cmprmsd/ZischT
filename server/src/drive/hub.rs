@@ -111,7 +111,11 @@ impl Hub {
     /// object again until their next poll.
     pub fn publish(&self, change: Change) {
         let now = Instant::now();
-        let mut deleted = self.inner.deleted.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut deleted = self
+            .inner
+            .deleted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         deleted.forget_old(now);
         match &change {
             Change::Deleted(uid) => {
@@ -148,7 +152,11 @@ impl Hub {
         }
         let due = Instant::now() + delay;
         let hub = self.clone();
-        let mut last = self.inner.last_delayed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut last = self
+            .inner
+            .last_delayed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = last.take();
         *last = Some(tokio::spawn(async move {
             if let Some(previous) = previous {

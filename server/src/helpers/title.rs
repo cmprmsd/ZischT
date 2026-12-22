@@ -31,8 +31,14 @@ pub async fn within(state: &AppState, query: &str, answer: &str) -> Option<Strin
     }
     let user = format!(
         "{}\n{}\nAnswer with the title only.",
-        data("The user's first message.", &head(query.trim(), INPUT_CHARS)),
-        data("The start of the agent's answer.", &head(answer.trim(), INPUT_CHARS)),
+        data(
+            "The user's first message.",
+            &head(query.trim(), INPUT_CHARS)
+        ),
+        data(
+            "The start of the agent's answer.",
+            &head(answer.trim(), INPUT_CHARS)
+        ),
     );
     let system = super::prompt(state, KIND, DEFAULT_PROMPT);
     let call = complete(state, KIND, &system, &user, MAX_TOKENS);

@@ -106,7 +106,10 @@ impl CallError {
     }
 
     pub fn bad_json(error: serde_json::Error) -> CallError {
-        CallError::new(RepairKind::BadJson, format!("Arguments were not valid JSON: {error}"))
+        CallError::new(
+            RepairKind::BadJson,
+            format!("Arguments were not valid JSON: {error}"),
+        )
     }
 
     pub fn too_large(message: impl Into<String>) -> CallError {
@@ -135,26 +138,65 @@ pub const MCP_TOOL_TYPES: [ToolType; 2] = [ToolType::CallMcpTool, ToolType::Read
 /// the reason (docs/server.md, "Tools that stay unavailable", mirrors it).
 /// A test checks that each protocol tool type is offered or listed here.
 pub const NOT_OFFERED: [(ToolType, &str); 21] = [
-    (ToolType::SearchCodebase, "needs Warp's codebase indexing service"),
-    (ToolType::SuggestPlan, "a suggestion card Warp's hosted agent makes; not built"),
-    (ToolType::SuggestCreatePlan, "a suggestion card Warp's hosted agent makes; not built"),
+    (
+        ToolType::SearchCodebase,
+        "needs Warp's codebase indexing service",
+    ),
+    (
+        ToolType::SuggestPlan,
+        "a suggestion card Warp's hosted agent makes; not built",
+    ),
+    (
+        ToolType::SuggestCreatePlan,
+        "a suggestion card Warp's hosted agent makes; not built",
+    ),
     (ToolType::FileGlob, "replaced by FileGlobV2 (find_files)"),
-    (ToolType::SuggestNewConversation, "a suggestion card Warp's hosted agent makes; not built"),
-    (ToolType::SuggestPrompt, "a suggestion card Warp's hosted agent makes; not built"),
-    (ToolType::OpenCodeReview, "opening the code review panel; not built"),
-    (ToolType::InitProject, "the stock terminal's project setup flow; not built"),
-    (ToolType::Subagent, "sub-agents are not built; the server opens CLI sub-tasks itself"),
+    (
+        ToolType::SuggestNewConversation,
+        "a suggestion card Warp's hosted agent makes; not built",
+    ),
+    (
+        ToolType::SuggestPrompt,
+        "a suggestion card Warp's hosted agent makes; not built",
+    ),
+    (
+        ToolType::OpenCodeReview,
+        "opening the code review panel; not built",
+    ),
+    (
+        ToolType::InitProject,
+        "the stock terminal's project setup flow; not built",
+    ),
+    (
+        ToolType::Subagent,
+        "sub-agents are not built; the server opens CLI sub-tasks itself",
+    ),
     (ToolType::UseComputer, "controls the desktop; left out"),
-    (ToolType::InsertReviewComments, "code review comments; not built"),
+    (
+        ToolType::InsertReviewComments,
+        "code review comments; not built",
+    ),
     (ToolType::ReadSkill, "skills are not built"),
-    (ToolType::RequestComputerUse, "controls the desktop; left out"),
-    (ToolType::FetchConversation, "reads conversations from Warp's cloud"),
-    (ToolType::SendMessageToAgent, "agent-to-agent messages; orchestration is not built"),
+    (
+        ToolType::RequestComputerUse,
+        "controls the desktop; left out",
+    ),
+    (
+        ToolType::FetchConversation,
+        "reads conversations from Warp's cloud",
+    ),
+    (
+        ToolType::SendMessageToAgent,
+        "agent-to-agent messages; orchestration is not built",
+    ),
     (
         ToolType::TransferShellCommandControlToUser,
         "handing a running command to the user; the user takes over from the card instead",
     ),
-    (ToolType::UploadFileArtifact, "uploads to Warp's cloud storage"),
+    (
+        ToolType::UploadFileArtifact,
+        "uploads to Warp's cloud storage",
+    ),
     (ToolType::RunAgents, "orchestration is not built"),
     (ToolType::WaitForEvents, "orchestration is not built"),
     (ToolType::StartRecording, "recording needs Warp's cloud"),
@@ -458,7 +500,10 @@ pub fn for_command(call: &ToolCallRequest, command_id: &str) -> ToolCallRequest 
         return call;
     }
     if let Ok(Value::Object(mut arguments)) = serde_json::from_str::<Value>(&call.arguments) {
-        arguments.insert("command_id".to_owned(), Value::String(command_id.to_owned()));
+        arguments.insert(
+            "command_id".to_owned(),
+            Value::String(command_id.to_owned()),
+        );
         call.arguments = Value::Object(arguments).to_string();
     }
     call
@@ -478,7 +523,10 @@ pub fn parse_call(
         if !mcp_names.contains(&call.name.as_str()) {
             return Err(CallError::new(
                 RepairKind::UnknownFunction,
-                format!("There is no tool named {:?}. Available tools: {available}.", call.name),
+                format!(
+                    "There is no tool named {:?}. Available tools: {available}.",
+                    call.name
+                ),
             ));
         }
         mcp.parse(&call.name, &call.arguments)?
@@ -520,17 +568,21 @@ fn builtin_call(
     let Some((name, tool_type)) = all_tools().find(|(name, _)| *name == call.name) else {
         return Err(CallError::new(
             RepairKind::UnknownFunction,
-            format!("There is no tool named {:?}. Available tools: {available}.", call.name),
+            format!(
+                "There is no tool named {:?}. Available tools: {available}.",
+                call.name
+            ),
         ));
     };
     if !is_offered(tool_type, supported) {
         return Err(CallError::new(
             RepairKind::NotOffered,
-            format!("The tool {name} is not available in this session. Available tools: {available}."),
+            format!(
+                "The tool {name} is not available in this session. Available tools: {available}."
+            ),
         ));
     }
-    let arguments: Value = serde_json::from_str(&call.arguments)
-        .map_err(CallError::bad_json)?;
+    let arguments: Value = serde_json::from_str(&call.arguments).map_err(CallError::bad_json)?;
     if let Some(tool) = extra::find(name) {
         return (tool.parse)(arguments);
     }
@@ -637,7 +689,8 @@ fn read_call(arguments: ReadArguments) -> Result<Tool, CallError> {
                         return Err(format!(
                             "For {}, end_line {end} is before start_line {start}.",
                             file.path
-                        ).into())
+                        )
+                        .into())
                     }
                     Some(end) => end.saturating_add(1),
                     None => u32::MAX,

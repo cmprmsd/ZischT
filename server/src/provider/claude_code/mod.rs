@@ -138,7 +138,12 @@ impl ClaudeCodeProvider {
             env: config.env.clone(),
             config_dir: config.config_dir.clone(),
             idle_timeout: config.idle_timeout,
-            vision: config.models.iter().filter(|m| m.vision).map(|m| m.id.clone()).collect(),
+            vision: config
+                .models
+                .iter()
+                .filter(|m| m.vision)
+                .map(|m| m.id.clone())
+                .collect(),
             max_processes: config.max_processes,
             slots: Arc::new(Semaphore::new(config.max_processes)),
             bridge,
@@ -205,7 +210,12 @@ pub fn argv(model: &str, mcp_config: Option<&Path>, system_file: Option<&Path>) 
         args.push("--allowedTools".into());
         args.push("mcp__zischt".into());
     }
-    for arg in ["--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"] {
+    for arg in [
+        "--setting-sources",
+        "",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+    ] {
         args.push(arg.into());
     }
     if let Some(file) = system_file {
@@ -225,7 +235,11 @@ pub fn child_env(
     lookup: impl Fn(&str) -> Option<OsString>,
 ) -> BTreeMap<String, OsString> {
     let mut env = BTreeMap::new();
-    for name in ENV_ALLOWLIST.iter().copied().chain(names.iter().map(String::as_str)) {
+    for name in ENV_ALLOWLIST
+        .iter()
+        .copied()
+        .chain(names.iter().map(String::as_str))
+    {
         if let Some(value) = lookup(name) {
             env.insert(name.to_owned(), value);
         }
@@ -244,15 +258,24 @@ pub fn child_env(
 pub fn private_base(lookup: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let set = |name: &str| lookup(name).filter(|value| !value.is_empty());
     if let Some(dirs) = set("RUNTIME_DIRECTORY") {
-        let first = dirs.to_string_lossy().split(':').next().unwrap_or("").to_owned();
+        let first = dirs
+            .to_string_lossy()
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .to_owned();
         if !first.is_empty() {
             return PathBuf::from(first);
         }
     }
-    set("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        // The variable TMPDIR of the source, as std::env::temp_dir reads it.
-        set("TMPDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
-    })
+    set("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            // The variable TMPDIR of the source, as std::env::temp_dir reads it.
+            set("TMPDIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"))
+        })
 }
 
 /// SHA-256 of `data` as 64 hex digits.
@@ -289,7 +312,10 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 /// The provider's working directory under `base`: fixed per provider name
 /// (`zischt-claude-cwd-<16 hex of the name's SHA-256>`), private, reused.
 pub fn work_dir(base: &Path, provider: &str) -> std::io::Result<PathBuf> {
-    let path = base.join(format!("{WORK_DIR_PREFIX}{}", &sha256_hex(provider.as_bytes())[..16]));
+    let path = base.join(format!(
+        "{WORK_DIR_PREFIX}{}",
+        &sha256_hex(provider.as_bytes())[..16]
+    ));
     private_dir(&path)?;
     Ok(path)
 }
@@ -297,7 +323,10 @@ pub fn work_dir(base: &Path, provider: &str) -> std::io::Result<PathBuf> {
 /// Creates `dir` and its missing parents with mode 0700 (the client's
 /// `config_dir`); an existing directory is left as it is.
 fn config_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
 }
 
 /// The pid in a per-call directory's name, when the name is one.
@@ -344,7 +373,9 @@ pub fn sweep_stale(base: &Path, started: std::time::SystemTime) -> usize {
         let path = entry.path();
         // symlink_metadata: a link is not followed, and not removed.
         let ours = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
-            meta.is_dir() && meta.uid() == own_uid() && meta.modified().is_ok_and(|changed| changed < started)
+            meta.is_dir()
+                && meta.uid() == own_uid()
+                && meta.modified().is_ok_and(|changed| changed < started)
         });
         if ours && std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
@@ -448,12 +479,19 @@ impl Ending {
 /// at the end whatever of the group outlived the leader is killed.
 async fn end_process(child: &mut Child, group: &mut Group, wait_first: Duration) -> Ending {
     let exited = matches!(child.try_wait(), Ok(Some(_)))
-        || (!wait_first.is_zero() && matches!(tokio::time::timeout(wait_first, child.wait()).await, Ok(Ok(_))));
+        || (!wait_first.is_zero()
+            && matches!(
+                tokio::time::timeout(wait_first, child.wait()).await,
+                Ok(Ok(_))
+            ));
     let ending = if exited {
         Ending::Exited
     } else {
         group.signal(libc::SIGTERM);
-        if matches!(tokio::time::timeout(TERM_GRACE, child.wait()).await, Ok(Ok(_))) {
+        if matches!(
+            tokio::time::timeout(TERM_GRACE, child.wait()).await,
+            Ok(Ok(_))
+        ) {
             Ending::Terminated
         } else {
             group.signal(libc::SIGKILL);
@@ -623,7 +661,9 @@ impl ClaudeCodeProvider {
                 return None;
             }
             let wait = (deadline - now).min(Duration::from_millis(250));
-            if let Ok(Ok(permit)) = tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await {
+            if let Ok(Ok(permit)) =
+                tokio::time::timeout(wait, Arc::clone(&self.slots).acquire_owned()).await
+            {
                 return Some(permit);
             }
         }
@@ -649,7 +689,13 @@ impl ClaudeCodeProvider {
 
     /// A live session taken over for `request`: its results put where the
     /// bridge answers the client from, or its new user message written.
-    fn continued(&self, mut proc: Proc, reuse: &live::Reuse, facts: &session::RequestFacts, request: &ChatRequest) -> Run {
+    fn continued(
+        &self,
+        mut proc: Proc,
+        reuse: &live::Reuse,
+        facts: &session::RequestFacts,
+        request: &ChatRequest,
+    ) -> Run {
         let rest = &facts.conversation[reuse.from..];
         let mut note = reuse.environment.as_deref().map(session::environment_note);
         match reuse.kind {
@@ -674,7 +720,8 @@ impl ClaudeCodeProvider {
                 if let Some(note) = note.take() {
                     message.content.push_str(&note);
                 }
-                let line = render::user_line(&[message], self.vision.contains(&request.model)) + "\n";
+                let line =
+                    render::user_line(&[message], self.vision.contains(&request.model)) + "\n";
                 if let Some(input) = &proc.input {
                     let _ = input.send(line);
                 }
@@ -696,13 +743,21 @@ impl ClaudeCodeProvider {
         if error.kind() == std::io::ErrorKind::NotFound {
             if !program.exists() {
                 return self.server_error(
-                    &format!("cannot start {}: {} is gone (replaced or removed since it was found)", self.command, program.display()),
+                    &format!(
+                        "cannot start {}: {} is gone (replaced or removed since it was found)",
+                        self.command,
+                        program.display()
+                    ),
                     error,
                 );
             }
             if !cwd.is_dir() {
                 return self.server_error(
-                    &format!("cannot start {}: its working directory {} is missing", self.command, cwd.display()),
+                    &format!(
+                        "cannot start {}: its working directory {} is missing",
+                        self.command,
+                        cwd.display()
+                    ),
                     error,
                 );
             }
@@ -712,21 +767,32 @@ impl ClaudeCodeProvider {
 
     /// Prepares the call's directories, files and bridge session and starts
     /// `claude`. With `keep_open`, stdin stays open for a live session.
-    async fn start(&self, request: &ChatRequest, permit: OwnedSemaphorePermit, keep_open: bool) -> Result<Run, ProviderError> {
+    async fn start(
+        &self,
+        request: &ChatRequest,
+        permit: OwnedSemaphorePermit,
+        keep_open: bool,
+    ) -> Result<Run, ProviderError> {
         let lookup = |name: &str| (self.env_source)(name);
         let base = private_base(lookup);
-        let cwd = work_dir(&base, &self.name)
-            .map_err(|error| self.server_error("cannot prepare the working directory for claude", error))?;
-        let dir = CallDir::create(&base)
-            .map_err(|error| self.server_error("cannot create a private directory for claude", error))?;
+        let cwd = work_dir(&base, &self.name).map_err(|error| {
+            self.server_error("cannot prepare the working directory for claude", error)
+        })?;
+        let dir = CallDir::create(&base).map_err(|error| {
+            self.server_error("cannot create a private directory for claude", error)
+        })?;
         if let Some(dir) = &self.config_dir {
-            config_dir(dir).map_err(|error| self.server_error("cannot create config_dir", error))?;
+            config_dir(dir)
+                .map_err(|error| self.server_error("cannot create config_dir", error))?;
         }
         let system = render::system_text(&request.messages);
         let system_file = if system.is_empty() {
             None
         } else {
-            Some(dir.write(SYSTEM_FILE, &system).map_err(|e| self.server_error("cannot write the system text", e))?)
+            Some(
+                dir.write(SYSTEM_FILE, &system)
+                    .map_err(|e| self.server_error("cannot write the system text", e))?,
+            )
         };
         let bridge = if request.tools.is_empty() {
             None
@@ -741,15 +807,20 @@ impl ClaudeCodeProvider {
             None => None,
         };
         let env = child_env(&self.env, self.config_dir.as_deref(), lookup);
-        let program = locate_command(&self.command, env.get("PATH").map(OsString::as_os_str)).ok_or_else(|| {
-            self.server_error(
-                &format!("cannot start {}", self.command),
-                std::io::Error::from_raw_os_error(libc::ENOENT),
-            )
-        })?;
+        let program = locate_command(&self.command, env.get("PATH").map(OsString::as_os_str))
+            .ok_or_else(|| {
+                self.server_error(
+                    &format!("cannot start {}", self.command),
+                    std::io::Error::from_raw_os_error(libc::ENOENT),
+                )
+            })?;
         let mut command = Command::new(&program);
         command
-            .args(argv(&request.model, mcp_file.as_deref(), system_file.as_deref()))
+            .args(argv(
+                &request.model,
+                mcp_file.as_deref(),
+                system_file.as_deref(),
+            ))
             .env_clear()
             .envs(&env)
             .current_dir(&cwd)
@@ -758,18 +829,23 @@ impl ClaudeCodeProvider {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = command.spawn().map_err(|error| self.spawn_error(&program, &cwd, error))?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| self.spawn_error(&program, &cwd, error))?;
         let group = Group {
             pgid: child.id().and_then(|pid| i32::try_from(pid).ok()),
         };
-        let line = render::user_line(&request.messages, self.vision.contains(&request.model)) + "\n";
+        let line =
+            render::user_line(&request.messages, self.vision.contains(&request.model)) + "\n";
         let (input, mut lines_in) = mpsc::unbounded_channel::<String>();
         let _ = input.send(line);
         let stdin = child.stdin.take().map(|mut stdin| {
             AbortOnDrop(tokio::spawn(async move {
                 // A claude that exits early closes the pipe: nothing to do.
                 while let Some(line) = lines_in.recv().await {
-                    if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    if stdin.write_all(line.as_bytes()).await.is_err()
+                        || stdin.flush().await.is_err()
+                    {
                         return;
                     }
                 }
@@ -790,8 +866,13 @@ impl ClaudeCodeProvider {
                 total
             }))
         });
-        let stdout = child.stdout.take().ok_or_else(|| ProviderError::Server(format!("provider {:?}: no stdout from claude", self.name)))?;
-        let aliases = bridge.as_ref().map(|s| s.aliases().to_vec()).unwrap_or_default();
+        let stdout = child.stdout.take().ok_or_else(|| {
+            ProviderError::Server(format!("provider {:?}: no stdout from claude", self.name))
+        })?;
+        let aliases = bridge
+            .as_ref()
+            .map(|s| s.aliases().to_vec())
+            .unwrap_or_default();
         Ok(Run {
             parser: Parser::new(&self.name, aliases.clone(), self.limits),
             answer: String::new(),
@@ -878,12 +959,21 @@ impl Proc {
             Some(id) => entry.id == *id,
             None => entry.alias == call.name && entry.arguments == call.arguments,
         };
-        if let Some(position) = self.pending.iter().position(|entry| !entry.arrived && matches(entry)) {
+        if let Some(position) = self
+            .pending
+            .iter()
+            .position(|entry| !entry.arrived && matches(entry))
+        {
             return Claim::Pending(position);
         }
         // Without an id, an identical call is a new one (the model may run
         // the same command again); only an id can be asked for twice.
-        if call.tool_use_id.is_some() && self.pending.iter().any(|entry| entry.arrived && matches(entry)) {
+        if call.tool_use_id.is_some()
+            && self
+                .pending
+                .iter()
+                .any(|entry| entry.arrived && matches(entry))
+        {
             Claim::Again
         } else {
             Claim::Unknown
@@ -894,9 +984,15 @@ impl Proc {
     fn flush(&mut self) {
         let held = std::mem::take(&mut self.held);
         for (position, call) in held {
-            match position.and_then(|p| self.pending.get_mut(p)).and_then(|entry| entry.result.take()) {
+            match position
+                .and_then(|p| self.pending.get_mut(p))
+                .and_then(|entry| entry.result.take())
+            {
                 Some(result) => {
-                    tracing::debug!("claude_session delivered tool_use_id={}", log_field(call.tool_use_id.as_deref().unwrap_or("-")));
+                    tracing::debug!(
+                        "claude_session delivered tool_use_id={}",
+                        log_field(call.tool_use_id.as_deref().unwrap_or("-"))
+                    );
                     call.answer(result);
                 }
                 None => self.held.push((position, call)),
@@ -996,7 +1092,10 @@ impl Run {
         }
         let bad = self.parser.bad_lines();
         if bad > 0 {
-            tracing::debug!("claude skipped_lines provider={} count={bad}", log_field(&self.name));
+            tracing::debug!(
+                "claude skipped_lines provider={} count={bad}",
+                log_field(&self.name)
+            );
         }
         if let (Some(keep), Some(state)) = (&keep, parked) {
             // Parked before the terminal's stream ends, so the next request
@@ -1006,8 +1105,18 @@ impl Run {
             if matches!(state, session::State::Idle(_)) {
                 self.proc.pending.clear();
             }
-            self.proc.pending.iter_mut().for_each(|entry| entry.result = None);
-            live::park(Arc::clone(&keep.kept), keep.key, state, self.proc, keep.idle, self.name);
+            self.proc
+                .pending
+                .iter_mut()
+                .for_each(|entry| entry.result = None);
+            live::park(
+                Arc::clone(&keep.kept),
+                keep.key,
+                state,
+                self.proc,
+                keep.idle,
+                self.name,
+            );
             drop(sender);
             drop(record);
             return;
@@ -1022,16 +1131,27 @@ impl Run {
             keep.kept.mark_ending(keep.key);
             self.proc.calls += 1;
         }
-        let wait_first = if answered && keep.is_none() { NATURAL_EXIT } else { Duration::ZERO };
+        let wait_first = if answered && keep.is_none() {
+            NATURAL_EXIT
+        } else {
+            Duration::ZERO
+        };
         let ending = end_process(&mut self.proc.child, &mut self.proc.group, wait_first).await;
-        tracing::debug!("claude ended provider={} how={}", log_field(&self.name), ending.word());
+        tracing::debug!(
+            "claude ended provider={} how={}",
+            log_field(&self.name),
+            ending.word()
+        );
         if keep.is_some() {
             live::log_end(&self.name, reason, &self.proc);
         }
         if let Some(mut stderr) = self.proc.stderr.take() {
             let bytes = tokio::time::timeout(REAP_WAIT, &mut stderr.0).await;
             if let Ok(Ok(bytes)) = bytes {
-                tracing::debug!("claude stderr provider={} bytes={bytes}", log_field(&self.name));
+                tracing::debug!(
+                    "claude stderr provider={} bytes={bytes}",
+                    log_field(&self.name)
+                );
             }
         }
         if let Some(keep) = keep {
@@ -1065,7 +1185,11 @@ impl Run {
                 )))
             }
             Claim::Unknown => {
-                self.parser.bridge_call(call.tool_use_id.as_deref(), &call.name, call.arguments.clone())?;
+                self.parser.bridge_call(
+                    call.tool_use_id.as_deref(),
+                    &call.name,
+                    call.arguments.clone(),
+                )?;
                 self.proc.held.push((None, call));
                 Ok(true)
             }
@@ -1148,7 +1272,10 @@ impl Run {
         }
     }
 
-    async fn end_with_tool_calls(&mut self, sender: &mpsc::Sender<Item>) -> Result<End, ProviderError> {
+    async fn end_with_tool_calls(
+        &mut self,
+        sender: &mpsc::Sender<Item>,
+    ) -> Result<End, ProviderError> {
         let calls = self.parser.tool_calls()?;
         if calls.is_empty() {
             return Err(ProviderError::Server(format!(
@@ -1176,12 +1303,21 @@ impl Run {
             None => tokio::time::timeout(self.idle_timeout, self.proc.child.wait()).await,
         };
         match status {
-            Ok(Ok(status)) => match (status.code(), std::os::unix::process::ExitStatusExt::signal(&status)) {
-                (Some(code), _) => ProviderError::Unavailable(format!("claude exited with status {code}")),
-                (None, Some(signal)) => ProviderError::Unavailable(format!("claude exited on signal {signal}")),
+            Ok(Ok(status)) => match (
+                status.code(),
+                std::os::unix::process::ExitStatusExt::signal(&status),
+            ) {
+                (Some(code), _) => {
+                    ProviderError::Unavailable(format!("claude exited with status {code}"))
+                }
+                (None, Some(signal)) => {
+                    ProviderError::Unavailable(format!("claude exited on signal {signal}"))
+                }
                 (None, None) => ProviderError::Unavailable("claude exited".to_owned()),
             },
-            Ok(Err(error)) => ProviderError::Unavailable(format!("cannot wait for claude: {}", error.kind())),
+            Ok(Err(error)) => {
+                ProviderError::Unavailable(format!("cannot wait for claude: {}", error.kind()))
+            }
             Err(_) => ProviderError::Unavailable(format!(
                 "claude closed its output but did not exit for {} s",
                 self.idle_timeout.as_secs()

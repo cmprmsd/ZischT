@@ -25,8 +25,14 @@ fn app_with(token: Option<&str>, capture: Option<Capture>) -> (Router, DriveStor
     app_on(token, capture, DriveStore::open_in_memory().unwrap())
 }
 
-fn app_on(token: Option<&str>, capture: Option<Capture>, drive: DriveStore) -> (Router, DriveStore) {
-    let token_line = token.map(|t| format!("token = \"{t}\"\n")).unwrap_or_default();
+fn app_on(
+    token: Option<&str>,
+    capture: Option<Capture>,
+    drive: DriveStore,
+) -> (Router, DriveStore) {
+    let token_line = token
+        .map(|t| format!("token = \"{t}\"\n"))
+        .unwrap_or_default();
     let text = format!(
         "{token_line}default_model = \"local/m\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"m\"\n"
     );
@@ -47,7 +53,12 @@ fn app() -> (Router, DriveStore) {
     app_with_token(None)
 }
 
-async fn post_raw(app: &Router, op: &str, auth: Option<&str>, body: String) -> (StatusCode, Vec<u8>) {
+async fn post_raw(
+    app: &Router,
+    op: &str,
+    auth: Option<&str>,
+    body: String,
+) -> (StatusCode, Vec<u8>) {
     let mut builder = Request::builder()
         .method("POST")
         .uri(format!("/graphql/v2?op={op}"))
@@ -55,20 +66,39 @@ async fn post_raw(app: &Router, op: &str, auth: Option<&str>, body: String) -> (
     if let Some(auth) = auth {
         builder = builder.header("authorization", auth);
     }
-    let response = app.clone().oneshot(builder.body(Body::from(body)).unwrap()).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
-    (status, to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec())
+    (
+        status,
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
 }
 
 /// Posts the body the terminal sends and returns the status and the JSON answer.
-async fn call_with(app: &Router, op: &str, auth: Option<&str>, input: Value) -> (StatusCode, Value) {
+async fn call_with(
+    app: &Router,
+    op: &str,
+    auth: Option<&str>,
+    input: Value,
+) -> (StatusCode, Value) {
     let body = json!({
         "query": "query text is never parsed",
         "variables": {"input": input, "requestContext": {"clientContext": {"version": "v0"}, "osContext": {}}},
         "operationName": op,
     });
     let (status, bytes) = post_raw(app, op, auth, body.to_string()).await;
-    let value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
     (status, value)
 }
 
@@ -126,28 +156,44 @@ fn versions(object: &Value) -> Value {
 async fn poll(app: &Router, input: Value) -> Value {
     let answer = call(app, "GetUpdatedCloudObjects", input).await;
     let output = answer["data"]["updatedCloudObjects"].clone();
-    assert_eq!(output["__typename"], json!("UpdatedCloudObjectsOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("UpdatedCloudObjectsOutput"),
+        "{answer}"
+    );
     output
 }
 
 async fn create_notebook(app: &Router, title: &str, data: &str, folder: Option<&str>) -> Value {
     let answer = call(app, "CreateNotebook", notebook_input(title, data, folder)).await;
     let output = &answer["data"]["createNotebook"];
-    assert_eq!(output["__typename"], json!("CreateNotebookOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("CreateNotebookOutput"),
+        "{answer}"
+    );
     output["notebook"].clone()
 }
 
 async fn create_folder(app: &Router, name: &str, folder: Option<&str>) -> Value {
     let answer = call(app, "CreateFolder", folder_input(name, folder)).await;
     let output = &answer["data"]["createFolder"];
-    assert_eq!(output["__typename"], json!("CreateFolderOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("CreateFolderOutput"),
+        "{answer}"
+    );
     output["folder"].clone()
 }
 
 async fn create_workflow(app: &Router, data: &str, folder: Option<&str>) -> Value {
     let answer = call(app, "CreateWorkflow", workflow_input(data, folder)).await;
     let output = &answer["data"]["createWorkflow"];
-    assert_eq!(output["__typename"], json!("CreateWorkflowOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("CreateWorkflowOutput"),
+        "{answer}"
+    );
     output["workflow"].clone()
 }
 
@@ -156,37 +202,67 @@ fn uid_of(object: &Value) -> String {
 }
 
 fn assert_wire_timestamp(value: &Value) {
-    let text = value.as_str().unwrap_or_else(|| panic!("not a timestamp: {value}"));
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("not a timestamp: {value}"));
     let b = text.as_bytes();
     assert_eq!(b.len(), 27, "{text}");
-    assert!(text.ends_with('Z') && b[10] == b'T' && b[19] == b'.', "{text}");
+    assert!(
+        text.ends_with('Z') && b[10] == b'T' && b[19] == b'.',
+        "{text}"
+    );
     assert_eq!(Timestamp::parse_wire(text).unwrap().to_wire(), text);
 }
 
 /// The metadata and permissions fragments for an object of the one local user.
 fn assert_personal_fragments(object: &Value, parent: Option<&str>) {
     let metadata = &object["metadata"];
-    let keys: BTreeSet<&str> = metadata.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: BTreeSet<&str> = metadata
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     let expected: BTreeSet<&str> = [
-        "creatorUid", "currentEditorUid", "isWelcomeObject", "lastEditorUid", "metadataLastUpdatedTs",
-        "parent", "revisionTs", "trashedTs", "uid",
+        "creatorUid",
+        "currentEditorUid",
+        "isWelcomeObject",
+        "lastEditorUid",
+        "metadataLastUpdatedTs",
+        "parent",
+        "revisionTs",
+        "trashedTs",
+        "uid",
     ]
     .into_iter()
     .collect();
     assert_eq!(keys, expected);
-    assert!(is_valid_uid(metadata["uid"].as_str().unwrap()), "{metadata}");
+    assert!(
+        is_valid_uid(metadata["uid"].as_str().unwrap()),
+        "{metadata}"
+    );
     assert_eq!(metadata["creatorUid"], json!(OWNER));
     assert_eq!(metadata["lastEditorUid"], json!(OWNER));
     // A notebook is created held by its creator (Task 6 finding 22); nothing else is held.
-    let expected_editor = if object.get("title").is_some() { json!(OWNER) } else { Value::Null };
+    let expected_editor = if object.get("title").is_some() {
+        json!(OWNER)
+    } else {
+        Value::Null
+    };
     assert_eq!(metadata["currentEditorUid"], expected_editor, "{metadata}");
     assert_eq!(metadata["isWelcomeObject"], json!(false));
     assert_eq!(metadata["trashedTs"], Value::Null);
     assert_wire_timestamp(&metadata["revisionTs"]);
     assert_wire_timestamp(&metadata["metadataLastUpdatedTs"]);
     match parent {
-        None => assert_eq!(metadata["parent"], json!({"__typename": "Space", "uid": OWNER, "type": "User"})),
-        Some(folder) => assert_eq!(metadata["parent"], json!({"__typename": "FolderContainer", "folderUid": folder})),
+        None => assert_eq!(
+            metadata["parent"],
+            json!({"__typename": "Space", "uid": OWNER, "type": "User"})
+        ),
+        Some(folder) => assert_eq!(
+            metadata["parent"],
+            json!({"__typename": "FolderContainer", "folderUid": folder})
+        ),
     }
     let permissions = &object["permissions"];
     assert_wire_timestamp(&permissions["lastUpdatedTs"]);
@@ -198,7 +274,10 @@ fn assert_personal_fragments(object: &Value, parent: Option<&str>) {
 }
 
 fn listed<'a>(output: &'a Value, list: &str) -> Vec<&'a Value> {
-    output[list].as_array().map(|items| items.iter().collect()).unwrap_or_default()
+    output[list]
+        .as_array()
+        .map(|items| items.iter().collect())
+        .unwrap_or_default()
 }
 
 fn no_deletions() -> Value {
@@ -223,7 +302,12 @@ async fn first_poll_of_an_empty_store_matches_the_minimal_answer() {
 #[tokio::test]
 async fn created_notebook_comes_back_in_the_next_poll() {
     let (app, _) = app();
-    let answer = call(&app, "CreateNotebook", notebook_input("My notebook", "# body", None)).await;
+    let answer = call(
+        &app,
+        "CreateNotebook",
+        notebook_input("My notebook", "# body", None),
+    )
+    .await;
     let output = &answer["data"]["createNotebook"];
     assert_eq!(output["__typename"], json!("CreateNotebookOutput"));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
@@ -274,7 +358,10 @@ async fn created_folder_comes_back_in_the_next_poll() {
 
     let polled = poll(&app, poll_input(false, vec![])).await;
     assert_eq!(listed(&polled, "folders"), vec![folder]);
-    assert_eq!(listed(&polled, "folders")[0]["metadata"]["revisionTs"], folder["metadata"]["revisionTs"]);
+    assert_eq!(
+        listed(&polled, "folders")[0]["metadata"]["revisionTs"],
+        folder["metadata"]["revisionTs"]
+    );
     assert_eq!(listed(&polled, "notebooks"), vec![&child]);
 }
 
@@ -282,10 +369,17 @@ async fn created_folder_comes_back_in_the_next_poll() {
 async fn created_generic_string_object_comes_back_in_the_next_poll() {
     let (app, _) = app();
     let model = r#"{"title":"dev","description":null,"vars":[]}"#;
-    let answer =
-        call(&app, "CreateGenericStringObject", gso_input(&client_id(1), "JsonEnvVarCollection", model, None)).await;
+    let answer = call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(&client_id(1), "JsonEnvVarCollection", model, None),
+    )
+    .await;
     let output = &answer["data"]["createGenericStringObject"];
-    assert_eq!(output["__typename"], json!("CreateGenericStringObjectOutput"));
+    assert_eq!(
+        output["__typename"],
+        json!("CreateGenericStringObjectOutput")
+    );
     assert_eq!(output["clientId"], json!(client_id(1)));
     let object = &output["genericStringObject"];
     assert_eq!(object["format"], json!("JsonEnvVarCollection"));
@@ -320,7 +414,11 @@ async fn poll_returns_an_object_when_any_timestamp_differs() {
             let mut entry = versions(&notebook);
             entry[field] = value.clone();
             let polled = poll(&app, poll_input(false, vec![entry])).await;
-            assert_eq!(listed(&polled, "notebooks"), vec![&notebook], "{field} = {value}");
+            assert_eq!(
+                listed(&polled, "notebooks"),
+                vec![&notebook],
+                "{field} = {value}"
+            );
         }
     }
 }
@@ -365,13 +463,25 @@ async fn unknown_uids_without_a_tombstone_are_not_reported_deleted() {
 async fn tombstoned_uid_is_reported_in_the_list_it_was_sent_in() {
     let (app, store) = app();
     let gone = new_uid();
-    store.insert_tombstone(&gone, ObjectKind::Workflow).await.unwrap();
+    store
+        .insert_tombstone(&gone, ObjectKind::Workflow)
+        .await
+        .unwrap();
     let entry = json!({"actionsTs": null, "metadataTs": null, "permissionsTs": null,
                        "revisionTs": "2026-01-01T00:00:00.000000Z", "uid": gone});
     // Listed as a notebook although the tombstone says workflow: the list it came in decides.
-    let polled = poll(&app, poll_input(false, vec![entry.clone(), json!({"actionsTs": null,
+    let polled = poll(
+        &app,
+        poll_input(
+            false,
+            vec![
+                entry.clone(),
+                json!({"actionsTs": null,
         "metadataTs": null, "permissionsTs": null, "revisionTs": "2026-01-01T00:00:00.000000Z",
-        "uid": new_uid()})]))
+        "uid": new_uid()}),
+            ],
+        ),
+    )
     .await;
     assert_eq!(
         polled["deletedObjectUids"],
@@ -392,31 +502,64 @@ async fn stale_revision_is_rejected_with_the_stored_object() {
     let notebook = create_notebook(&app, "Title", "first text", None).await;
     let uid = uid_of(&notebook);
     let stale = "2001-01-01T00:00:00.000000Z";
-    let answer = call(&app, "UpdateNotebook",
-        json!({"data": "second text", "revisionTs": stale, "title": "New", "uid": uid})).await;
+    let answer = call(
+        &app,
+        "UpdateNotebook",
+        json!({"data": "second text", "revisionTs": stale, "title": "New", "uid": uid}),
+    )
+    .await;
     let output = &answer["data"]["updateNotebook"];
-    assert_eq!(output["__typename"], json!("UpdateNotebookOutput"), "{answer}");
-    assert_eq!(output["update"]["__typename"], json!("NotebookUpdateRejected"));
+    assert_eq!(
+        output["__typename"],
+        json!("UpdateNotebookOutput"),
+        "{answer}"
+    );
+    assert_eq!(
+        output["update"]["__typename"],
+        json!("NotebookUpdateRejected")
+    );
     assert_eq!(output["update"]["conflictingNotebook"], notebook);
-    assert_eq!(output["update"]["revisionTs"], notebook["metadata"]["revisionTs"]);
+    assert_eq!(
+        output["update"]["revisionTs"],
+        notebook["metadata"]["revisionTs"]
+    );
     let stored = store.get(&uid).await.unwrap().unwrap();
-    assert_eq!((stored.title.as_deref(), stored.data.as_str()), (Some("Title"), "first text"));
+    assert_eq!(
+        (stored.title.as_deref(), stored.data.as_str()),
+        (Some("Title"), "first text")
+    );
 
     let workflow = create_workflow(&app, r#"{"name":"a","command":"a"}"#, None).await;
     let answer = call(&app, "UpdateWorkflow",
         json!({"data": r#"{"name":"b","command":"b"}"#, "revisionTs": stale, "uid": uid_of(&workflow)})).await;
     let update = &answer["data"]["updateWorkflow"]["update"];
-    assert_eq!(update["__typename"], json!("WorkflowUpdateRejected"), "{answer}");
+    assert_eq!(
+        update["__typename"],
+        json!("WorkflowUpdateRejected"),
+        "{answer}"
+    );
     assert_eq!(update["conflictingWorkflow"], workflow);
 
     let model = r#"{"title":"dev","description":null,"vars":[]}"#;
-    let created =
-        call(&app, "CreateGenericStringObject", gso_input(&client_id(1), "JsonEnvVarCollection", model, None)).await;
+    let created = call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(&client_id(1), "JsonEnvVarCollection", model, None),
+    )
+    .await;
     let object = created["data"]["createGenericStringObject"]["genericStringObject"].clone();
-    let answer = call(&app, "UpdateGenericStringObject",
-        json!({"revisionTs": stale, "serializedModel": "{}", "uid": uid_of(&object)})).await;
+    let answer = call(
+        &app,
+        "UpdateGenericStringObject",
+        json!({"revisionTs": stale, "serializedModel": "{}", "uid": uid_of(&object)}),
+    )
+    .await;
     let update = &answer["data"]["updateGenericStringObject"]["update"];
-    assert_eq!(update["__typename"], json!("GenericStringObjectUpdateRejected"), "{answer}");
+    assert_eq!(
+        update["__typename"],
+        json!("GenericStringObjectUpdateRejected"),
+        "{answer}"
+    );
     assert_eq!(update["conflictingGenericStringObject"], object);
     assert_eq!(update["revisionTs"], object["metadata"]["revisionTs"]);
 }
@@ -429,12 +572,20 @@ async fn retried_update_with_identical_content_is_not_a_conflict() {
     let save = json!({"data": "second text", "revisionTs": notebook["metadata"]["revisionTs"], "title": "New",
                       "uid": uid});
     let first = call(&app, "UpdateNotebook", save.clone()).await;
-    assert_eq!(first["data"]["updateNotebook"]["update"]["__typename"], json!("ObjectUpdateSuccess"), "{first}");
+    assert_eq!(
+        first["data"]["updateNotebook"]["update"]["__typename"],
+        json!("ObjectUpdateSuccess"),
+        "{first}"
+    );
     let stored = store.get(&uid).await.unwrap().unwrap();
     // The first answer was lost: the same save comes again with the old revision.
     let retried = call(&app, "UpdateNotebook", save).await;
     let update = &retried["data"]["updateNotebook"]["update"];
-    assert_eq!(update["__typename"], json!("ObjectUpdateSuccess"), "{retried}");
+    assert_eq!(
+        update["__typename"],
+        json!("ObjectUpdateSuccess"),
+        "{retried}"
+    );
     assert_eq!(update["revisionTs"], json!(stored.revision.to_wire()));
     assert_eq!(store.get(&uid).await.unwrap().unwrap(), stored);
 
@@ -443,7 +594,11 @@ async fn retried_update_with_identical_content_is_not_a_conflict() {
                       "uid": uid_of(&workflow)});
     call(&app, "UpdateWorkflow", save.clone()).await;
     let retried = call(&app, "UpdateWorkflow", save).await;
-    assert_eq!(retried["data"]["updateWorkflow"]["update"]["__typename"], json!("ObjectUpdateSuccess"), "{retried}");
+    assert_eq!(
+        retried["data"]["updateWorkflow"]["update"]["__typename"],
+        json!("ObjectUpdateSuccess"),
+        "{retried}"
+    );
 }
 
 #[tokio::test]
@@ -451,37 +606,76 @@ async fn current_or_null_revision_is_accepted_with_a_new_revision() {
     let (app, store) = app();
     let notebook = create_notebook(&app, "Title", "one", None).await;
     let uid = uid_of(&notebook);
-    let answer = call(&app, "UpdateNotebook", json!({"data": "two", "revisionTs": notebook["metadata"]["revisionTs"],
-        "title": "Title 2", "uid": uid})).await;
+    let answer = call(
+        &app,
+        "UpdateNotebook",
+        json!({"data": "two", "revisionTs": notebook["metadata"]["revisionTs"],
+        "title": "Title 2", "uid": uid}),
+    )
+    .await;
     let output = &answer["data"]["updateNotebook"];
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     let update = &output["update"];
-    assert_eq!(update["__typename"], json!("ObjectUpdateSuccess"), "{answer}");
+    assert_eq!(
+        update["__typename"],
+        json!("ObjectUpdateSuccess"),
+        "{answer}"
+    );
     assert_eq!(update["lastEditorUid"], json!(OWNER));
     assert_wire_timestamp(&update["revisionTs"]);
     let stored = store.get(&uid).await.unwrap().unwrap();
     assert_eq!(update["revisionTs"], json!(stored.revision.to_wire()));
     assert!(stored.revision.to_wire() != notebook["metadata"]["revisionTs"].as_str().unwrap());
-    assert_eq!((stored.title.as_deref(), stored.data.as_str()), (Some("Title 2"), "two"));
+    assert_eq!(
+        (stored.title.as_deref(), stored.data.as_str()),
+        (Some("Title 2"), "two")
+    );
 
     // ops §3.6: JsonPreference updates carry no revision and always win.
-    let created = call(&app, "CreateGenericStringObject",
-        gso_input(&client_id(2), "JsonPreference", r#"{"storage_key":"FontSize","value":13.0,"platform":"Global"}"#,
-                  Some("Global_FontSize"))).await;
+    let created = call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(
+            &client_id(2),
+            "JsonPreference",
+            r#"{"storage_key":"FontSize","value":13.0,"platform":"Global"}"#,
+            Some("Global_FontSize"),
+        ),
+    )
+    .await;
     let gso_uid = uid_of(&created["data"]["createGenericStringObject"]["genericStringObject"]);
     let model = r#"{"storage_key":"FontSize","value":14.0,"platform":"Global"}"#;
-    let answer = call(&app, "UpdateGenericStringObject",
-        json!({"revisionTs": null, "serializedModel": model, "uid": gso_uid})).await;
-    assert_eq!(answer["data"]["updateGenericStringObject"]["update"]["__typename"], json!("ObjectUpdateSuccess"));
+    let answer = call(
+        &app,
+        "UpdateGenericStringObject",
+        json!({"revisionTs": null, "serializedModel": model, "uid": gso_uid}),
+    )
+    .await;
+    assert_eq!(
+        answer["data"]["updateGenericStringObject"]["update"]["__typename"],
+        json!("ObjectUpdateSuccess")
+    );
     assert_eq!(store.get(&gso_uid).await.unwrap().unwrap().data, model);
 
     // ops §3.5: folders are renamed without a revision; `update` has no typename.
     let folder = create_folder(&app, "Old", None).await;
-    let answer = call(&app, "UpdateFolder", json!({"name": "New", "uid": uid_of(&folder)})).await;
+    let answer = call(
+        &app,
+        "UpdateFolder",
+        json!({"name": "New", "uid": uid_of(&folder)}),
+    )
+    .await;
     let output = &answer["data"]["updateFolder"];
-    assert_eq!(output["__typename"], json!("UpdateFolderOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("UpdateFolderOutput"),
+        "{answer}"
+    );
     let stored = store.get(&uid_of(&folder)).await.unwrap().unwrap();
-    assert_eq!(output["update"], json!({"lastEditorUid": OWNER, "revisionTs": stored.revision.to_wire()}));
+    assert_eq!(
+        output["update"],
+        json!({"lastEditorUid": OWNER, "revisionTs": stored.revision.to_wire()})
+    );
     assert_eq!(stored.title.as_deref(), Some("New"));
 }
 
@@ -489,11 +683,22 @@ fn assert_user_facing_error(output: &Value) {
     assert_eq!(output["__typename"], json!("UserFacingError"), "{output}");
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     let error = &output["error"];
-    assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()), "{output}");
+    assert!(
+        error["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{output}"
+    );
     assert_eq!(error["__typename"], json!("PlatformError"), "{output}");
     let info = &error["info"];
-    for key in ["errorMessage", "code", "httpStatus", "userFacingMessages", "retryable", "isUserError", "metadata",
-                "metricsCategory"] {
+    for key in [
+        "errorMessage",
+        "code",
+        "httpStatus",
+        "userFacingMessages",
+        "retryable",
+        "isUserError",
+        "metadata",
+        "metricsCategory",
+    ] {
         assert!(!info[key].is_null(), "info.{key} missing: {output}");
     }
 }
@@ -503,11 +708,26 @@ async fn update_of_a_missing_object_is_a_user_facing_error() {
     let (app, store) = app();
     let ts = "2026-01-01T00:00:00.000000Z";
     let cases = [
-        ("UpdateNotebook", "updateNotebook", json!({"data": "x", "revisionTs": ts, "title": "t", "uid": new_uid()})),
-        ("UpdateWorkflow", "updateWorkflow", json!({"data": "{}", "revisionTs": ts, "uid": new_uid()})),
-        ("UpdateFolder", "updateFolder", json!({"name": "n", "uid": new_uid()})),
-        ("UpdateGenericStringObject", "updateGenericStringObject",
-         json!({"revisionTs": null, "serializedModel": "{}", "uid": new_uid()})),
+        (
+            "UpdateNotebook",
+            "updateNotebook",
+            json!({"data": "x", "revisionTs": ts, "title": "t", "uid": new_uid()}),
+        ),
+        (
+            "UpdateWorkflow",
+            "updateWorkflow",
+            json!({"data": "{}", "revisionTs": ts, "uid": new_uid()}),
+        ),
+        (
+            "UpdateFolder",
+            "updateFolder",
+            json!({"name": "n", "uid": new_uid()}),
+        ),
+        (
+            "UpdateGenericStringObject",
+            "updateGenericStringObject",
+            json!({"revisionTs": null, "serializedModel": "{}", "uid": new_uid()}),
+        ),
     ];
     for (op, field, input) in cases {
         let answer = call(&app, op, input).await;
@@ -515,9 +735,17 @@ async fn update_of_a_missing_object_is_a_user_facing_error() {
     }
     // An object of another kind under that uid is just as missing.
     let notebook = create_notebook(&app, "A", "a", None).await;
-    let answer = call(&app, "UpdateWorkflow", json!({"data": "{}", "revisionTs": null, "uid": uid_of(&notebook)})).await;
+    let answer = call(
+        &app,
+        "UpdateWorkflow",
+        json!({"data": "{}", "revisionTs": null, "uid": uid_of(&notebook)}),
+    )
+    .await;
     assert_user_facing_error(&answer["data"]["updateWorkflow"]);
-    assert_eq!(store.get(&uid_of(&notebook)).await.unwrap().unwrap().data, "a");
+    assert_eq!(
+        store.get(&uid_of(&notebook)).await.unwrap().unwrap().data,
+        "a"
+    );
 }
 
 // ---------------------------------------------------------------- creates
@@ -525,18 +753,29 @@ async fn update_of_a_missing_object_is_a_user_facing_error() {
 #[tokio::test]
 async fn repeated_create_with_the_same_client_id_returns_the_first_object() {
     let (app, store) = app();
-    let input = gso_input(&client_id(7), "JsonAIExecutionProfile", r#"{"name":"p"}"#, Some("default"));
+    let input = gso_input(
+        &client_id(7),
+        "JsonAIExecutionProfile",
+        r#"{"name":"p"}"#,
+        Some("default"),
+    );
     let first = call(&app, "CreateGenericStringObject", input.clone()).await;
     let second = call(&app, "CreateGenericStringObject", input).await;
     assert_eq!(first, second);
-    assert_eq!(second["data"]["createGenericStringObject"]["__typename"], json!("CreateGenericStringObjectOutput"));
+    assert_eq!(
+        second["data"]["createGenericStringObject"]["__typename"],
+        json!("CreateGenericStringObjectOutput")
+    );
     assert_eq!(store.all().await.unwrap().len(), 1);
 
     let bulk = json!({"genericStringObjects": {"objects": [
         gso(&client_id(7), "JsonAIExecutionProfile", r#"{"name":"p"}"#, Some("default"))], "owner": owner()}});
     let answer = call(&app, "BulkCreateObjects", bulk).await;
     let objects = &answer["data"]["bulkCreateObjects"]["genericStringObjects"]["objects"];
-    assert_eq!(objects[0]["genericStringObject"], first["data"]["createGenericStringObject"]["genericStringObject"]);
+    assert_eq!(
+        objects[0]["genericStringObject"],
+        first["data"]["createGenericStringObject"]["genericStringObject"]
+    );
     assert_eq!(store.all().await.unwrap().len(), 1);
 }
 
@@ -549,15 +788,30 @@ async fn bulk_create_echoes_every_client_id_exactly() {
         .enumerate()
         .map(|(i, id)| {
             let model = format!(r#"{{"storage_key":"Key{i}","value":{i},"platform":"Global"}}"#);
-            gso(id, "JsonPreference", &model, Some(&format!("Global_Key{i}")))
+            gso(
+                id,
+                "JsonPreference",
+                &model,
+                Some(&format!("Global_Key{i}")),
+            )
         })
         .collect();
-    let answer = call(&app, "BulkCreateObjects",
-        json!({"genericStringObjects": {"objects": objects, "owner": owner()}})).await;
+    let answer = call(
+        &app,
+        "BulkCreateObjects",
+        json!({"genericStringObjects": {"objects": objects, "owner": owner()}}),
+    )
+    .await;
     let output = &answer["data"]["bulkCreateObjects"];
-    assert_eq!(output["__typename"], json!("BulkCreateObjectsOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("BulkCreateObjectsOutput"),
+        "{answer}"
+    );
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
-    let created = output["genericStringObjects"]["objects"].as_array().unwrap();
+    let created = output["genericStringObjects"]["objects"]
+        .as_array()
+        .unwrap();
     assert_eq!(created.len(), 3);
     for (i, (entry, id)) in created.iter().zip(&ids).enumerate() {
         assert_eq!(entry["clientId"], json!(id));
@@ -576,15 +830,37 @@ async fn bulk_create_echoes_every_client_id_exactly() {
 async fn second_object_with_the_same_uniqueness_key_is_a_unique_key_conflict() {
     let (app, store) = app();
     let model = r#"{"storage_key":"FontSize","value":13.0,"platform":"Global"}"#;
-    call(&app, "CreateGenericStringObject", gso_input(&client_id(1), "JsonPreference", model, Some("Global_FontSize")))
-        .await;
-    let answer =
-        call(&app, "CreateGenericStringObject", gso_input(&client_id(2), "JsonPreference", model, Some("Global_FontSize")))
-            .await;
+    call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(
+            &client_id(1),
+            "JsonPreference",
+            model,
+            Some("Global_FontSize"),
+        ),
+    )
+    .await;
+    let answer = call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(
+            &client_id(2),
+            "JsonPreference",
+            model,
+            Some("Global_FontSize"),
+        ),
+    )
+    .await;
     let output = &answer["data"]["createGenericStringObject"];
     assert_eq!(output["__typename"], json!("UserFacingError"), "{answer}");
-    assert_eq!(output["error"]["__typename"], json!("GenericStringObjectUniqueKeyConflict"));
-    assert!(output["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert_eq!(
+        output["error"]["__typename"],
+        json!("GenericStringObjectUniqueKeyConflict")
+    );
+    assert!(output["error"]["message"]
+        .as_str()
+        .is_some_and(|m| !m.is_empty()));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     assert_eq!(store.all().await.unwrap().len(), 1);
 }
@@ -593,18 +869,49 @@ async fn second_object_with_the_same_uniqueness_key_is_a_unique_key_conflict() {
 async fn bulk_create_with_one_conflict_creates_nothing() {
     let (app, store) = app();
     let model = r#"{"storage_key":"FontSize","value":13.0,"platform":"Global"}"#;
-    call(&app, "CreateGenericStringObject", gso_input(&client_id(1), "JsonPreference", model, Some("Global_FontSize")))
-        .await;
+    call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(
+            &client_id(1),
+            "JsonPreference",
+            model,
+            Some("Global_FontSize"),
+        ),
+    )
+    .await;
     let objects = json!([
-        gso(&client_id(2), "JsonPreference", "{\"a\":1}", Some("Global_A")),
-        gso(&client_id(3), "JsonPreference", model, Some("Global_FontSize")),
-        gso(&client_id(4), "JsonPreference", "{\"b\":1}", Some("Global_B")),
+        gso(
+            &client_id(2),
+            "JsonPreference",
+            "{\"a\":1}",
+            Some("Global_A")
+        ),
+        gso(
+            &client_id(3),
+            "JsonPreference",
+            model,
+            Some("Global_FontSize")
+        ),
+        gso(
+            &client_id(4),
+            "JsonPreference",
+            "{\"b\":1}",
+            Some("Global_B")
+        ),
     ]);
-    let answer = call(&app, "BulkCreateObjects",
-        json!({"genericStringObjects": {"objects": objects, "owner": owner()}})).await;
+    let answer = call(
+        &app,
+        "BulkCreateObjects",
+        json!({"genericStringObjects": {"objects": objects, "owner": owner()}}),
+    )
+    .await;
     let output = &answer["data"]["bulkCreateObjects"];
     assert_eq!(output["__typename"], json!("UserFacingError"), "{answer}");
-    assert_eq!(output["error"]["__typename"], json!("GenericStringObjectUniqueKeyConflict"));
+    assert_eq!(
+        output["error"]["__typename"],
+        json!("GenericStringObjectUniqueKeyConflict")
+    );
     assert_eq!(store.all().await.unwrap().len(), 1);
 }
 
@@ -612,7 +919,12 @@ async fn bulk_create_with_one_conflict_creates_nothing() {
 async fn create_in_a_missing_folder_is_a_user_facing_error() {
     let (app, store) = app();
     let missing = new_uid();
-    let answer = call(&app, "CreateNotebook", notebook_input("T", "x", Some(&missing))).await;
+    let answer = call(
+        &app,
+        "CreateNotebook",
+        notebook_input("T", "x", Some(&missing)),
+    )
+    .await;
     assert_user_facing_error(&answer["data"]["createNotebook"]);
     let answer = call(&app, "CreateWorkflow", workflow_input("{}", Some(&missing))).await;
     assert_user_facing_error(&answer["data"]["createWorkflow"]);
@@ -633,7 +945,10 @@ async fn a_team_owner_is_not_available() {
     let answer = call(&app, "CreateNotebook", input).await;
     let output = &answer["data"]["createNotebook"];
     assert_user_facing_error(output);
-    assert_eq!(output["error"]["message"], json!("Not available on this server."));
+    assert_eq!(
+        output["error"]["message"],
+        json!("Not available on this server.")
+    );
     assert!(store.all().await.unwrap().is_empty());
 }
 
@@ -670,9 +985,17 @@ async fn get_cloud_object_returns_a_folder_as_folder_with_descendants() {
     ];
     expected.sort();
     assert_eq!(found, expected);
-    let deep_entry = object["descendants"].as_array().unwrap().iter().find(|d| uid_of(d) == uid_of(&deep)).unwrap();
+    let deep_entry = object["descendants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| uid_of(d) == uid_of(&deep))
+        .unwrap();
     let mut without_typename = deep_entry.clone();
-    without_typename.as_object_mut().unwrap().remove("__typename");
+    without_typename
+        .as_object_mut()
+        .unwrap()
+        .remove("__typename");
     assert_eq!(without_typename, deep);
 
     let answer = call(&app, "GetCloudObject", json!({"uid": uid_of(&deep)})).await;
@@ -695,52 +1018,78 @@ async fn cloud_environments_are_an_empty_list() {
     let (status, bytes) = post_raw(&app, "GetCloudEnvironmentsQuery", None, body.to_string()).await;
     assert_eq!(status, StatusCode::OK);
     let answer: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer, json!({"data":{"getCloudEnvironments":{"__typename":"GetCloudEnvironmentsOutput",
-        "cloudEnvironments":[],"responseContext":{"serverVersion":null}}}}));
+    assert_eq!(
+        answer,
+        json!({"data":{"getCloudEnvironments":{"__typename":"GetCloudEnvironmentsOutput",
+        "cloudEnvironments":[],"responseContext":{"serverVersion":null}}}})
+    );
 }
 
 #[tokio::test]
 async fn workspace_metadata_reports_no_workspace_and_no_team() {
     let (app, _) = app();
     let body = json!({"query": "q", "variables": {"requestContext": {}}, "operationName": "GetWorkspacesMetadataForUser"});
-    let (status, bytes) = post_raw(&app, "GetWorkspacesMetadataForUser", None, body.to_string()).await;
+    let (status, bytes) =
+        post_raw(&app, "GetWorkspacesMetadataForUser", None, body.to_string()).await;
     assert_eq!(status, StatusCode::OK);
     let answer: Value = serde_json::from_slice(&bytes).unwrap();
     let user = &answer["data"]["user"];
     assert_eq!(user["__typename"], json!("UserOutput"));
     assert_eq!(user["user"]["workspaces"], json!([]));
     assert_eq!(user["user"]["discoverableTeams"], json!([]));
-    assert_eq!(user["user"]["aiCreditAvailability"]["available"], json!(true));
+    assert_eq!(
+        user["user"]["aiCreditAvailability"]["available"],
+        json!(true)
+    );
     // Usage in dollars, and nothing to buy.
     assert_eq!(
         user["user"]["billingMetadata"],
         json!({"tier": {"chargeUnit": "CENTS", "purchaseAddOnCreditsPolicy": null}})
     );
-    assert_eq!(answer["data"]["pricingInfo"], json!({"__typename": "PricingInfoUnavailable"}));
+    assert_eq!(
+        answer["data"]["pricingInfo"],
+        json!({"__typename": "PricingInfoUnavailable"})
+    );
     assert!(!answer.to_string().contains("Team\""), "{answer}");
 }
 
 // ---------------------------------------------------------------- trash, move, delete
 
 async fn create_gso(app: &Router, client: &str, key: Option<&str>, folder: Option<&str>) -> Value {
-    let mut input = gso_input(client, "JsonEnvVarCollection", r#"{"title":"dev","description":null,"vars":[]}"#, key);
+    let mut input = gso_input(
+        client,
+        "JsonEnvVarCollection",
+        r#"{"title":"dev","description":null,"vars":[]}"#,
+        key,
+    );
     input["genericStringObject"]["initialFolderId"] = json!(folder);
     let answer = call(app, "CreateGenericStringObject", input).await;
     let output = &answer["data"]["createGenericStringObject"];
-    assert_eq!(output["__typename"], json!("CreateGenericStringObjectOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("CreateGenericStringObjectOutput"),
+        "{answer}"
+    );
     output["genericStringObject"].clone()
 }
 
 async fn trash(app: &Router, uid: &str) {
     let answer = call(app, "TrashObject", json!({"uid": uid})).await;
-    assert_eq!(answer, json!({"data": {"trashObject": {"__typename": "TrashObjectOutput", "success": true,
-        "responseContext": {"serverVersion": null}}}}));
+    assert_eq!(
+        answer,
+        json!({"data": {"trashObject": {"__typename": "TrashObjectOutput", "success": true,
+        "responseContext": {"serverVersion": null}}}})
+    );
 }
 
 async fn untrash(app: &Router, uid: &str) -> Value {
     let answer = call(app, "UntrashObject", json!({"uid": uid})).await;
     let output = &answer["data"]["untrashObject"];
-    assert_eq!(output["__typename"], json!("UntrashObjectOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("UntrashObjectOutput"),
+        "{answer}"
+    );
     assert_eq!(output["success"], json!(true));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     output["metadata"].clone()
@@ -749,10 +1098,19 @@ async fn untrash(app: &Router, uid: &str) -> Value {
 async fn delete(app: &Router, uid: &str) -> Vec<String> {
     let answer = call(app, "DeleteObject", json!({"uid": uid})).await;
     let output = &answer["data"]["deleteObject"];
-    assert_eq!(output["__typename"], json!("DeleteObjectOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("DeleteObjectOutput"),
+        "{answer}"
+    );
     assert_eq!(output["success"], json!(true));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
-    output["deletedUids"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_owned()).collect()
+    output["deletedUids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn move_input(uid: &str, folder: Option<&str>, kind: &str) -> Value {
@@ -786,7 +1144,10 @@ async fn trash_sets_trashed_ts_and_bumps_only_the_metadata_timestamp() {
     assert!(after.metadata_ts > before.metadata_ts);
     let trashed = after.trashed_ts.expect("trashed_ts is set");
     assert!(trashed > before.metadata_ts);
-    assert_eq!((after.title.as_deref(), after.data.as_str(), &after.parent), (Some("T"), "t", &None));
+    assert_eq!(
+        (after.title.as_deref(), after.data.as_str(), &after.parent),
+        (Some("T"), "t", &None)
+    );
 
     let polled = poll(&app, poll_input(false, vec![versions(&notebook)])).await;
     let returned = listed(&polled, "notebooks");
@@ -794,7 +1155,10 @@ async fn trash_sets_trashed_ts_and_bumps_only_the_metadata_timestamp() {
     let metadata = &returned[0]["metadata"];
     assert_eq!(metadata["trashedTs"], json!(trashed.to_wire()));
     assert_eq!(metadata["revisionTs"], notebook["metadata"]["revisionTs"]);
-    assert_eq!(metadata["metadataLastUpdatedTs"], json!(after.metadata_ts.to_wire()));
+    assert_eq!(
+        metadata["metadataLastUpdatedTs"],
+        json!(after.metadata_ts.to_wire())
+    );
 
     // Trashing again changes nothing.
     trash(&app, &uid).await;
@@ -831,7 +1195,10 @@ async fn untrash_clears_it_and_returns_the_metadata() {
     object["metadata"] = metadata.clone();
     assert_personal_fragments(&object, Some(&uid_of(&folder)));
     assert_eq!(metadata["trashedTs"], Value::Null);
-    assert_eq!(metadata["metadataLastUpdatedTs"], json!(restored.metadata_ts.to_wire()));
+    assert_eq!(
+        metadata["metadataLastUpdatedTs"],
+        json!(restored.metadata_ts.to_wire())
+    );
     assert_eq!(metadata, stored_metadata(&app, &uid).await);
 }
 
@@ -842,7 +1209,12 @@ async fn move_changes_parent_and_metadata_timestamp() {
     let notebook = create_notebook(&app, "N", "n", None).await;
     let uid = uid_of(&notebook);
     let before = store.get(&uid).await.unwrap().unwrap();
-    let answer = call(&app, "MoveObject", move_input(&uid, Some(&uid_of(&folder)), "Notebook")).await;
+    let answer = call(
+        &app,
+        "MoveObject",
+        move_input(&uid, Some(&uid_of(&folder)), "Notebook"),
+    )
+    .await;
     let output = &answer["data"]["moveObject"];
     assert_eq!(output["__typename"], json!("MoveObjectOutput"), "{answer}");
     assert_eq!(output["success"], json!(true));
@@ -851,16 +1223,27 @@ async fn move_changes_parent_and_metadata_timestamp() {
     assert_eq!(moved.parent, Some(uid_of(&folder)));
     assert_eq!(moved.revision, before.revision);
     assert!(moved.metadata_ts > before.metadata_ts);
-    assert_eq!(output["metadata"]["parent"], json!({"__typename": "FolderContainer", "folderUid": uid_of(&folder)}));
-    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(moved.metadata_ts.to_wire()));
+    assert_eq!(
+        output["metadata"]["parent"],
+        json!({"__typename": "FolderContainer", "folderUid": uid_of(&folder)})
+    );
+    assert_eq!(
+        output["metadata"]["metadataLastUpdatedTs"],
+        json!(moved.metadata_ts.to_wire())
+    );
 
     // The client does not apply the returned metadata (ops §4.1): the next poll must return it.
     let polled = poll(&app, poll_input(false, vec![versions(&notebook)])).await;
-    assert_eq!(listed(&polled, "notebooks")[0]["metadata"], output["metadata"]);
+    assert_eq!(
+        listed(&polled, "notebooks")[0]["metadata"],
+        output["metadata"]
+    );
 
     let answer = call(&app, "MoveObject", move_input(&uid, None, "Notebook")).await;
-    assert_eq!(answer["data"]["moveObject"]["metadata"]["parent"],
-               json!({"__typename": "Space", "uid": OWNER, "type": "User"}));
+    assert_eq!(
+        answer["data"]["moveObject"]["metadata"]["parent"],
+        json!({"__typename": "Space", "uid": OWNER, "type": "User"})
+    );
     let back = store.get(&uid).await.unwrap().unwrap();
     assert_eq!(back.parent, None);
     assert!(back.metadata_ts > moved.metadata_ts);
@@ -874,7 +1257,12 @@ async fn moving_a_folder_into_its_own_descendant_is_a_user_facing_error() {
     let deep = create_folder(&app, "Deep", Some(&uid_of(&sub))).await;
     let before = store.all().await.unwrap();
     for target in [&deep, &sub, &top] {
-        let answer = call(&app, "MoveObject", move_input(&uid_of(&top), Some(&uid_of(target)), "Folder")).await;
+        let answer = call(
+            &app,
+            "MoveObject",
+            move_input(&uid_of(&top), Some(&uid_of(target)), "Folder"),
+        )
+        .await;
         assert_user_facing_error(&answer["data"]["moveObject"]);
     }
     assert_eq!(store.all().await.unwrap(), before);
@@ -888,7 +1276,12 @@ async fn move_to_a_missing_folder_is_a_user_facing_error() {
     let before = store.all().await.unwrap();
     // A uid nobody has, and a uid that is not a folder.
     for target in [new_uid(), uid_of(&other)] {
-        let answer = call(&app, "MoveObject", move_input(&uid_of(&notebook), Some(&target), "Notebook")).await;
+        let answer = call(
+            &app,
+            "MoveObject",
+            move_input(&uid_of(&notebook), Some(&target), "Notebook"),
+        )
+        .await;
         assert_user_facing_error(&answer["data"]["moveObject"]);
     }
     // Moving an object the store does not have.
@@ -904,7 +1297,8 @@ async fn deleting_a_folder_lists_every_descendant() {
     let sub = create_folder(&app, "Sub", Some(&uid_of(&top))).await;
     let deep = create_folder(&app, "Deep", Some(&uid_of(&sub))).await;
     let notebook = create_notebook(&app, "N", "n", Some(&uid_of(&sub))).await;
-    let workflow = create_workflow(&app, r#"{"name":"w","command":"w"}"#, Some(&uid_of(&top))).await;
+    let workflow =
+        create_workflow(&app, r#"{"name":"w","command":"w"}"#, Some(&uid_of(&top))).await;
     let gso = create_gso(&app, &client_id(1), None, Some(&uid_of(&deep))).await;
     let deep_notebook = create_notebook(&app, "D", "d", Some(&uid_of(&deep))).await;
     let elsewhere = create_notebook(&app, "Elsewhere", "e", None).await;
@@ -913,14 +1307,35 @@ async fn deleting_a_folder_lists_every_descendant() {
     trash(&app, &uid_of(&deep_notebook)).await;
 
     let deleted = delete(&app, &uid_of(&top)).await;
-    let gone = [&top, &sub, &deep, &notebook, &workflow, &gso, &deep_notebook];
+    let gone = [
+        &top,
+        &sub,
+        &deep,
+        &notebook,
+        &workflow,
+        &gso,
+        &deep_notebook,
+    ];
     let expected: Vec<String> = gone.iter().map(|o| uid_of(o)).collect();
     assert_eq!(sorted(deleted), sorted(expected.clone()));
     for uid in &expected {
-        assert_eq!(store.get(uid).await.unwrap(), None, "{uid} is left in the store");
+        assert_eq!(
+            store.get(uid).await.unwrap(),
+            None,
+            "{uid} is left in the store"
+        );
     }
-    let remaining: Vec<String> = store.all().await.unwrap().into_iter().map(|o| o.uid).collect();
-    assert_eq!(sorted(remaining), sorted(vec![uid_of(&elsewhere), uid_of(&outside_folder)]));
+    let remaining: Vec<String> = store
+        .all()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.uid)
+        .collect();
+    assert_eq!(
+        sorted(remaining),
+        sorted(vec![uid_of(&elsewhere), uid_of(&outside_folder)])
+    );
     let tombstoned = store.tombstoned(expected.clone()).await.unwrap();
     assert_eq!(tombstoned.len(), expected.len());
 
@@ -931,11 +1346,22 @@ async fn deleting_a_folder_lists_every_descendant() {
                        "workflows": [versions(&workflow)]});
     let polled = poll(&app, input).await;
     let list = |key: &str| -> Vec<String> {
-        sorted(polled["deletedObjectUids"][key].as_array().map(|a| a.iter().map(|u| u.as_str().unwrap().to_owned()).collect()).unwrap_or_default())
+        sorted(
+            polled["deletedObjectUids"][key]
+                .as_array()
+                .map(|a| a.iter().map(|u| u.as_str().unwrap().to_owned()).collect())
+                .unwrap_or_default(),
+        )
     };
-    assert_eq!(list("folderUids"), sorted(vec![uid_of(&top), uid_of(&sub), uid_of(&deep)]));
+    assert_eq!(
+        list("folderUids"),
+        sorted(vec![uid_of(&top), uid_of(&sub), uid_of(&deep)])
+    );
     assert_eq!(list("genericStringObjectUids"), vec![uid_of(&gso)]);
-    assert_eq!(list("notebookUids"), sorted(vec![uid_of(&notebook), uid_of(&deep_notebook)]));
+    assert_eq!(
+        list("notebookUids"),
+        sorted(vec![uid_of(&notebook), uid_of(&deep_notebook)])
+    );
     assert_eq!(list("workflowUids"), vec![uid_of(&workflow)]);
     for kind in ["folders", "notebooks", "workflows", "genericStringObjects"] {
         assert_eq!(polled[kind], Value::Null, "{kind}: {polled}");
@@ -948,7 +1374,8 @@ async fn empty_trash_deletes_trashed_objects_and_their_descendants_only() {
     // Trashed folder with an untrashed child and grandchild: all three go.
     let trashed_folder = create_folder(&app, "Trashed", None).await;
     let child = create_folder(&app, "Child", Some(&uid_of(&trashed_folder))).await;
-    let grandchild = create_workflow(&app, r#"{"name":"g","command":"g"}"#, Some(&uid_of(&child))).await;
+    let grandchild =
+        create_workflow(&app, r#"{"name":"g","command":"g"}"#, Some(&uid_of(&child))).await;
     trash(&app, &uid_of(&trashed_folder)).await;
     // A trashed notebook at the root goes.
     let trashed_notebook = create_notebook(&app, "Gone", "g", None).await;
@@ -965,14 +1392,42 @@ async fn empty_trash_deletes_trashed_objects_and_their_descendants_only() {
     assert_eq!(output["__typename"], json!("EmptyTrashOutput"), "{answer}");
     assert_eq!(output["success"], json!(true));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
-    let deleted: Vec<String> =
-        output["deletedUids"].as_array().unwrap().iter().map(|u| u.as_str().unwrap().to_owned()).collect();
-    let expected: Vec<String> =
-        [&trashed_folder, &child, &grandchild, &trashed_notebook, &trashed_inside].iter().map(|o| uid_of(o)).collect();
+    let deleted: Vec<String> = output["deletedUids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u.as_str().unwrap().to_owned())
+        .collect();
+    let expected: Vec<String> = [
+        &trashed_folder,
+        &child,
+        &grandchild,
+        &trashed_notebook,
+        &trashed_inside,
+    ]
+    .iter()
+    .map(|o| uid_of(o))
+    .collect();
     assert_eq!(sorted(deleted), sorted(expected.clone()));
-    let remaining: Vec<String> = store.all().await.unwrap().into_iter().map(|o| o.uid).collect();
-    assert_eq!(sorted(remaining), sorted(vec![uid_of(&kept_folder), uid_of(&kept_inside), uid_of(&kept)]));
-    assert_eq!(store.tombstoned(expected.clone()).await.unwrap().len(), expected.len());
+    let remaining: Vec<String> = store
+        .all()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.uid)
+        .collect();
+    assert_eq!(
+        sorted(remaining),
+        sorted(vec![
+            uid_of(&kept_folder),
+            uid_of(&kept_inside),
+            uid_of(&kept)
+        ])
+    );
+    assert_eq!(
+        store.tombstoned(expected.clone()).await.unwrap().len(),
+        expected.len()
+    );
 
     // An empty trash empties to an empty list.
     let answer = call(&app, "EmptyTrash", json!({"owner": owner()})).await;
@@ -1001,10 +1456,22 @@ async fn untrash_under_a_trashed_parent_moves_the_object_to_the_root() {
     trash(&app, &uid_of(&notebook)).await;
     trash(&app, &uid_of(&folder)).await;
     let metadata = untrash(&app, &uid_of(&notebook)).await;
-    assert_eq!(metadata["parent"], json!({"__typename": "Space", "uid": OWNER, "type": "User"}));
-    assert_eq!(store.get(&uid_of(&notebook)).await.unwrap().unwrap().parent, None);
+    assert_eq!(
+        metadata["parent"],
+        json!({"__typename": "Space", "uid": OWNER, "type": "User"})
+    );
+    assert_eq!(
+        store.get(&uid_of(&notebook)).await.unwrap().unwrap().parent,
+        None
+    );
     // The folder itself stays trashed.
-    assert!(store.get(&uid_of(&folder)).await.unwrap().unwrap().trashed_ts.is_some());
+    assert!(store
+        .get(&uid_of(&folder))
+        .await
+        .unwrap()
+        .unwrap()
+        .trashed_ts
+        .is_some());
 }
 
 // ---------------------------------------------------------------- edit access, actions
@@ -1017,13 +1484,20 @@ async fn grab_sets_the_current_editor_and_give_up_clears_it() {
     // Created held by its creator (one hold); the creator's give-up releases it.
     assert_eq!(notebook["metadata"]["currentEditorUid"], json!(OWNER));
     let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
-    assert_eq!(answer["data"]["giveUpNotebookEditAccess"]["metadata"]["currentEditorUid"], Value::Null);
+    assert_eq!(
+        answer["data"]["giveUpNotebookEditAccess"]["metadata"]["currentEditorUid"],
+        Value::Null
+    );
     let before = store.get(&uid).await.unwrap().unwrap();
     assert!(!before.current_editor);
 
     let answer = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
     let output = &answer["data"]["grabNotebookEditAccess"];
-    assert_eq!(output["__typename"], json!("UpdateNotebookEditAccessOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("UpdateNotebookEditAccessOutput"),
+        "{answer}"
+    );
     assert_eq!(output["accepted"], json!(true));
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     assert_eq!(output["metadata"]["currentEditorUid"], json!(OWNER));
@@ -1031,26 +1505,46 @@ async fn grab_sets_the_current_editor_and_give_up_clears_it() {
     assert!(grabbed.current_editor);
     assert_eq!(grabbed.revision, before.revision);
     assert!(grabbed.metadata_ts > before.metadata_ts);
-    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(grabbed.metadata_ts.to_wire()));
-    assert_eq!(output["metadata"]["revisionTs"], notebook["metadata"]["revisionTs"]);
+    assert_eq!(
+        output["metadata"]["metadataLastUpdatedTs"],
+        json!(grabbed.metadata_ts.to_wire())
+    );
+    assert_eq!(
+        output["metadata"]["revisionTs"],
+        notebook["metadata"]["revisionTs"]
+    );
 
     // A second grab (another terminal, or a new session of one, finding 7) changes
     // nothing stored, but is counted (Task 6 finding 22).
     let again = call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
-    assert_eq!(again["data"]["grabNotebookEditAccess"]["metadata"], output["metadata"]);
+    assert_eq!(
+        again["data"]["grabNotebookEditAccess"]["metadata"],
+        output["metadata"]
+    );
     assert_eq!(store.get(&uid).await.unwrap().unwrap(), grabbed);
 
     // The first give-up leaves the other hold: the giver is told it no longer
     // edits, the store keeps the notebook held.
     let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
     let output = &answer["data"]["giveUpNotebookEditAccess"];
-    assert_eq!(output["metadata"]["currentEditorUid"], Value::Null, "{answer}");
-    assert_eq!(output["metadata"]["metadataLastUpdatedTs"], json!(grabbed.metadata_ts.to_wire()));
+    assert_eq!(
+        output["metadata"]["currentEditorUid"],
+        Value::Null,
+        "{answer}"
+    );
+    assert_eq!(
+        output["metadata"]["metadataLastUpdatedTs"],
+        json!(grabbed.metadata_ts.to_wire())
+    );
     assert_eq!(store.get(&uid).await.unwrap().unwrap(), grabbed);
 
     let answer = call(&app, "GiveUpNotebookEditAccess", json!({"uid": uid})).await;
     let output = &answer["data"]["giveUpNotebookEditAccess"];
-    assert_eq!(output["__typename"], json!("UpdateNotebookEditAccessOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("UpdateNotebookEditAccessOutput"),
+        "{answer}"
+    );
     assert_eq!(output["metadata"]["currentEditorUid"], Value::Null);
     let released = store.get(&uid).await.unwrap().unwrap();
     assert!(!released.current_editor);
@@ -1066,10 +1560,18 @@ async fn grab_sets_the_current_editor_and_give_up_clears_it() {
 }
 
 async fn record_action(app: &Router, uid: &str, ts: &str) -> Value {
-    let answer = call(app, "RecordObjectAction",
-        json!({"action": "EXECUTED", "jsonData": null, "timestamp": ts, "uid": uid})).await;
+    let answer = call(
+        app,
+        "RecordObjectAction",
+        json!({"action": "EXECUTED", "jsonData": null, "timestamp": ts, "uid": uid}),
+    )
+    .await;
     let output = &answer["data"]["recordObjectAction"];
-    assert_eq!(output["__typename"], json!("RecordObjectActionOutput"), "{answer}");
+    assert_eq!(
+        output["__typename"],
+        json!("RecordObjectActionOutput"),
+        "{answer}"
+    );
     assert_eq!(output["responseContext"], json!({"serverVersion": null}));
     output["history"].clone()
 }
@@ -1084,19 +1586,32 @@ async fn record_action_returns_a_history_with_a_processed_timestamp() {
     let history = record_action(&app, &uid, "2026-12-20T10:05:59.120Z").await;
     assert_eq!(history["uid"], json!(uid));
     assert_eq!(history["objectType"], json!("Workflow"));
-    assert_eq!(history["latestTimestamp"], json!("2026-12-20T10:05:59.120000Z"));
+    assert_eq!(
+        history["latestTimestamp"],
+        json!("2026-12-20T10:05:59.120000Z")
+    );
     assert_wire_timestamp(&history["latestProcessedAtTimestamp"]);
-    let processed = Timestamp::parse_wire(history["latestProcessedAtTimestamp"].as_str().unwrap()).unwrap();
+    let processed =
+        Timestamp::parse_wire(history["latestProcessedAtTimestamp"].as_str().unwrap()).unwrap();
     assert!(processed > before.metadata_ts);
-    assert_eq!(history["actions"], json!([{"__typename": "SingleAction", "actionType": "EXECUTED",
-        "processedAtTimestamp": processed.to_wire(), "timestamp": "2026-12-20T10:05:59.120000Z"}]));
+    assert_eq!(
+        history["actions"],
+        json!([{"__typename": "SingleAction", "actionType": "EXECUTED",
+        "processedAtTimestamp": processed.to_wire(), "timestamp": "2026-12-20T10:05:59.120000Z"}])
+    );
     // Recording an action changes neither content nor metadata.
     let after = store.get(&uid).await.unwrap().unwrap();
-    assert_eq!((after.revision, after.metadata_ts), (before.revision, before.metadata_ts));
+    assert_eq!(
+        (after.revision, after.metadata_ts),
+        (before.revision, before.metadata_ts)
+    );
 
     let second = record_action(&app, &uid, "2026-12-20T10:06:00.000001Z").await;
     assert_eq!(second["actions"].as_array().unwrap().len(), 2);
-    assert!(second["latestProcessedAtTimestamp"].as_str() > history["latestProcessedAtTimestamp"].as_str());
+    assert!(
+        second["latestProcessedAtTimestamp"].as_str()
+            > history["latestProcessedAtTimestamp"].as_str()
+    );
 
     let answer = call(&app, "RecordObjectAction",
         json!({"action": "EXECUTED", "jsonData": null, "timestamp": "2026-12-20T10:05:59.120Z", "uid": new_uid()})).await;
@@ -1138,11 +1653,23 @@ async fn trashed_object_keeps_it() {
     let (app, store) = app();
     let first = create_gso(&app, &client_id(1), Some("Global_Key"), None).await;
     trash(&app, &uid_of(&first)).await;
-    let answer = call(&app, "CreateGenericStringObject",
-        gso_input(&client_id(2), "JsonEnvVarCollection", "{}", Some("Global_Key"))).await;
+    let answer = call(
+        &app,
+        "CreateGenericStringObject",
+        gso_input(
+            &client_id(2),
+            "JsonEnvVarCollection",
+            "{}",
+            Some("Global_Key"),
+        ),
+    )
+    .await;
     let output = &answer["data"]["createGenericStringObject"];
     assert_eq!(output["__typename"], json!("UserFacingError"), "{answer}");
-    assert_eq!(output["error"]["__typename"], json!("GenericStringObjectUniqueKeyConflict"));
+    assert_eq!(
+        output["error"]["__typename"],
+        json!("GenericStringObjectUniqueKeyConflict")
+    );
     assert_eq!(store.all().await.unwrap().len(), 1);
 }
 
@@ -1157,7 +1684,11 @@ async fn null_permissions_ts_alone_does_not_return_an_object() {
         let mut entry = versions(&notebook);
         entry["permissionsTs"] = permissions.clone();
         let polled = poll(&app, poll_input(false, vec![entry])).await;
-        assert_eq!(polled["notebooks"], Value::Null, "permissionsTs = {permissions}: {polled}");
+        assert_eq!(
+            polled["notebooks"],
+            Value::Null,
+            "permissionsTs = {permissions}: {polled}"
+        );
     }
     // A null revisionTs or metadataTs still differs.
     for field in ["revisionTs", "metadataTs"] {
@@ -1165,7 +1696,11 @@ async fn null_permissions_ts_alone_does_not_return_an_object() {
         entry["permissionsTs"] = Value::Null;
         entry[field] = Value::Null;
         let polled = poll(&app, poll_input(false, vec![entry])).await;
-        assert_eq!(listed(&polled, "notebooks"), vec![&notebook], "{field} = null");
+        assert_eq!(
+            listed(&polled, "notebooks"),
+            vec![&notebook],
+            "{field} = null"
+        );
     }
 }
 
@@ -1182,35 +1717,78 @@ async fn sharing_operations_answer_not_available() {
     let team = json!({"uid": "team_uid", "type": "Team"});
     let before = store.all().await.unwrap();
     let cases = [
-        ("AddObjectGuests", "addObjectGuests",
-         json!({"accessLevel": "Editor", "objectUid": nb, "userEmails": ["someone@example.com"]})),
-        ("UpdateObjectGuests", "updateObjectGuests",
-         json!({"accessLevel": "Viewer", "emails": ["someone@example.com"], "objectUid": nb})),
-        ("RemoveObjectGuest", "removeObjectGuest",
-         json!({"email": "someone@example.com", "objectUid": nb, "teamUid": null})),
-        ("SetObjectLinkPermissions", "setObjectLinkPermissions", json!({"accessLevel": "Viewer", "uid": nb})),
-        ("RemoveObjectLinkPermissions", "removeObjectLinkPermissions", json!({"uid": nb})),
+        (
+            "AddObjectGuests",
+            "addObjectGuests",
+            json!({"accessLevel": "Editor", "objectUid": nb, "userEmails": ["someone@example.com"]}),
+        ),
+        (
+            "UpdateObjectGuests",
+            "updateObjectGuests",
+            json!({"accessLevel": "Viewer", "emails": ["someone@example.com"], "objectUid": nb}),
+        ),
+        (
+            "RemoveObjectGuest",
+            "removeObjectGuest",
+            json!({"email": "someone@example.com", "objectUid": nb, "teamUid": null}),
+        ),
+        (
+            "SetObjectLinkPermissions",
+            "setObjectLinkPermissions",
+            json!({"accessLevel": "Viewer", "uid": nb}),
+        ),
+        (
+            "RemoveObjectLinkPermissions",
+            "removeObjectLinkPermissions",
+            json!({"uid": nb}),
+        ),
         ("LeaveObject", "leaveObject", json!({"objectUid": nb})),
-        ("TransferNotebookOwner", "transferNotebookOwner", json!({"owner": team, "uid": nb})),
-        ("TransferWorkflowOwner", "transferWorkflowOwner", json!({"owner": team, "uid": wf})),
-        ("TransferGenericStringObjectOwner", "transferGenericStringObjectOwner", json!({"owner": team, "uid": gs})),
+        (
+            "TransferNotebookOwner",
+            "transferNotebookOwner",
+            json!({"owner": team, "uid": nb}),
+        ),
+        (
+            "TransferWorkflowOwner",
+            "transferWorkflowOwner",
+            json!({"owner": team, "uid": wf}),
+        ),
+        (
+            "TransferGenericStringObjectOwner",
+            "transferGenericStringObjectOwner",
+            json!({"owner": team, "uid": gs}),
+        ),
     ];
     for (op, field, input) in cases {
         let answer = call(&app, op, input).await;
         let output = &answer["data"][field];
         assert_user_facing_error(output);
-        assert_eq!(output["error"]["message"], json!("Not available on this server."), "{op}");
-        assert_eq!(answer["data"].as_object().unwrap().len(), 1, "{op}: {answer}");
+        assert_eq!(
+            output["error"]["message"],
+            json!("Not available on this server."),
+            "{op}"
+        );
+        assert_eq!(
+            answer["data"].as_object().unwrap().len(),
+            1,
+            "{op}: {answer}"
+        );
     }
     // Moving to another owner or emptying another owner's trash is the same.
     let mut input = move_input(&nb, None, "Notebook");
     input["newOwner"] = team.clone();
     let answer = call(&app, "MoveObject", input).await;
-    assert_eq!(answer["data"]["moveObject"]["error"]["message"], json!("Not available on this server."));
+    assert_eq!(
+        answer["data"]["moveObject"]["error"]["message"],
+        json!("Not available on this server.")
+    );
     trash(&app, &wf).await;
     let after_trash = store.all().await.unwrap();
     let answer = call(&app, "EmptyTrash", json!({"owner": team})).await;
-    assert_eq!(answer["data"]["emptyTrash"]["error"]["message"], json!("Not available on this server."));
+    assert_eq!(
+        answer["data"]["emptyTrash"]["error"]["message"],
+        json!("Not available on this server.")
+    );
     assert_eq!(store.all().await.unwrap(), after_trash);
     // Nothing but the trash changed the store.
     let changed: Vec<String> = after_trash
@@ -1226,13 +1804,30 @@ async fn sharing_operations_answer_not_available() {
 #[tokio::test]
 async fn drive_operations_need_the_token() {
     let (app, store) = app_with_token(Some("secret"));
-    let (status, _) = call_with(&app, "GetUpdatedCloudObjects", None, poll_input(true, vec![])).await;
+    let (status, _) = call_with(
+        &app,
+        "GetUpdatedCloudObjects",
+        None,
+        poll_input(true, vec![]),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = call_with(&app, "CreateNotebook", Some("Bearer wrong"), notebook_input("T", "x", None)).await;
+    let (status, _) = call_with(
+        &app,
+        "CreateNotebook",
+        Some("Bearer wrong"),
+        notebook_input("T", "x", None),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(store.all().await.unwrap().is_empty());
-    let (status, answer) =
-        call_with(&app, "CreateNotebook", Some("Bearer secret"), notebook_input("T", "x", None)).await;
+    let (status, answer) = call_with(
+        &app,
+        "CreateNotebook",
+        Some("Bearer secret"),
+        notebook_input("T", "x", None),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(store.all().await.unwrap().len(), 1);
 }
@@ -1254,7 +1849,10 @@ async fn a_two_megabyte_notebook_is_accepted() {
     assert!(data.len() > 2 * 1024 * 1024);
     let notebook = create_notebook(&app, "Big", &data, None).await;
     assert_eq!(notebook["data"].as_str().map(str::len), Some(data.len()));
-    assert_eq!(store.get(&uid_of(&notebook)).await.unwrap().unwrap().data, data);
+    assert_eq!(
+        store.get(&uid_of(&notebook)).await.unwrap().unwrap().data,
+        data
+    );
     let polled = poll(&app, poll_input(true, vec![])).await;
     assert_eq!(listed(&polled, "notebooks")[0]["data"], json!(data));
 }
@@ -1296,15 +1894,35 @@ async fn content_is_never_logged() {
     let title = "SECRET-TITLE";
     let notebook = create_notebook(&app, title, secret, None).await;
     let uid = uid_of(&notebook);
-    call(&app, "UpdateNotebook", json!({"data": format!("{secret} 2"), "revisionTs": null, "title": title,
-        "uid": uid})).await;
-    call(&app, "UpdateNotebook", json!({"data": format!("{secret} 3"), "revisionTs": "2001-01-01T00:00:00.000000Z",
-        "title": title, "uid": uid})).await;
-    call(&app, "UpdateNotebook", json!({"data": secret, "revisionTs": null, "title": title, "uid": new_uid()})).await;
+    call(
+        &app,
+        "UpdateNotebook",
+        json!({"data": format!("{secret} 2"), "revisionTs": null, "title": title,
+        "uid": uid}),
+    )
+    .await;
+    call(
+        &app,
+        "UpdateNotebook",
+        json!({"data": format!("{secret} 3"), "revisionTs": "2001-01-01T00:00:00.000000Z",
+        "title": title, "uid": uid}),
+    )
+    .await;
+    call(
+        &app,
+        "UpdateNotebook",
+        json!({"data": secret, "revisionTs": null, "title": title, "uid": new_uid()}),
+    )
+    .await;
     call_with(&app, "CreateNotebook", None, json!({"title": secret})).await;
     poll(&app, poll_input(true, vec![])).await;
     call(&app, "GrabNotebookEditAccess", json!({"uid": uid})).await;
-    call(&app, "MoveObject", move_input(&uid, Some(&new_uid()), "Notebook")).await;
+    call(
+        &app,
+        "MoveObject",
+        move_input(&uid, Some(&new_uid()), "Notebook"),
+    )
+    .await;
     call(&app, "TrashObject", json!({"uid": uid})).await;
     call(&app, "UntrashObject", json!({"uid": uid})).await;
     call(&app, "DeleteObject", json!({"uid": uid})).await;
@@ -1312,7 +1930,10 @@ async fn content_is_never_logged() {
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     assert!(text.contains("capture works"), "{text}");
     // The handler's own lines are captured too: the bad request above is logged by name.
-    assert!(text.contains("drive_bad_request op=CreateNotebook"), "{text}");
+    assert!(
+        text.contains("drive_bad_request op=CreateNotebook"),
+        "{text}"
+    );
     assert!(!text.contains("SECRET"), "{text}");
 }
 
@@ -1323,37 +1944,66 @@ async fn capture_writes_op_variables_and_answer_but_no_headers() {
     let token = "capture-test-secret-token";
     let (app, _) = app_with(Some(token), Some(capture));
     let bearer = format!("Bearer {token}");
-    let (status, created) =
-        call_with(&app, "CreateNotebook", Some(&bearer), notebook_input("captured", "captured text", None)).await;
+    let (status, created) = call_with(
+        &app,
+        "CreateNotebook",
+        Some(&bearer),
+        notebook_input("captured", "captured text", None),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{created}");
     let (status, _) = call_with(&app, "NoSuchOperation", Some(&bearer), json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     {
         use std::os::unix::fs::PermissionsExt;
-        let file_mode = std::fs::metadata(dir.join("graphql.jsonl")).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(dir.join("graphql.jsonl"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600, "capture file mode {file_mode:o}");
         assert_eq!(dir_mode, 0o700, "capture directory mode {dir_mode:o}");
     }
     let text = std::fs::read_to_string(dir.join("graphql.jsonl")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     assert_eq!(lines.len(), 2, "{text}");
     assert_eq!(lines[0]["op"], json!("CreateNotebook"));
     assert_eq!(lines[0]["status"], json!(200));
-    assert_eq!(lines[0]["variables"]["input"]["data"], json!("captured text"));
+    assert_eq!(
+        lines[0]["variables"]["input"]["data"],
+        json!("captured text")
+    );
     assert_eq!(lines[0]["response"], created);
     assert_eq!(lines[1]["op"], json!("NoSuchOperation"));
     assert_eq!(lines[1]["status"], json!(404));
     assert_eq!(lines[1]["response"], Value::Null);
     for line in &lines {
-        let keys: BTreeSet<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(keys, BTreeSet::from(["op", "variables", "status", "response"]));
+        let keys: BTreeSet<&str> = line
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["op", "variables", "status", "response"])
+        );
     }
     assert!(!text.contains(token), "{text}");
-    assert!(!text.to_ascii_lowercase().contains("authorization"), "{text}");
-    assert!(!text.to_ascii_lowercase().contains("content-type"), "{text}");
+    assert!(
+        !text.to_ascii_lowercase().contains("authorization"),
+        "{text}"
+    );
+    assert!(
+        !text.to_ascii_lowercase().contains("content-type"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -1383,11 +2033,17 @@ async fn upgrade_attempt_logs_header_names_but_no_token() {
     // Without a real connection there is nothing to upgrade (tests/drive_ws.rs has the real one).
     assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-    let line = text.lines().find(|line| line.contains("upgrade_attempt")).unwrap_or_else(|| panic!("{text}"));
+    let line = text
+        .lines()
+        .find(|line| line.contains("upgrade_attempt"))
+        .unwrap_or_else(|| panic!("{text}"));
     assert!(line.contains("method=GET path=/graphql/v2"), "{line}");
     assert!(line.contains("authorization"), "{line}");
     assert!(line.contains("sec-websocket-key"), "{line}");
-    assert!(line.contains(r#"sec-websocket-protocol="graphql-transport-ws""#), "{line}");
+    assert!(
+        line.contains(r#"sec-websocket-protocol="graphql-transport-ws""#),
+        "{line}"
+    );
     assert!(line.contains(r#"upgrade="websocket""#), "{line}");
     assert!(!text.contains(token), "{text}");
     assert!(!text.contains("c2VjcmV0LWtleS12YWx1ZQ"), "{text}");
@@ -1410,13 +2066,24 @@ async fn a_failed_save_logs_the_storage_error_but_no_content() {
     let path = dir.join("drive.sqlite");
     let (app, _) = app_on(None, None, DriveStore::open(&path).unwrap());
     // Another process breaks the database under the running store.
-    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE objects").unwrap();
-    let (status, _) =
-        call_with(&app, "CreateNotebook", None, notebook_input("SECRET-TITLE", "SECRET-NOTEBOOK-TEXT", None)).await;
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE objects")
+        .unwrap();
+    let (status, _) = call_with(
+        &app,
+        "CreateNotebook",
+        None,
+        notebook_input("SECRET-TITLE", "SECRET-NOTEBOOK-TEXT", None),
+    )
+    .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    let line = text.lines().find(|line| line.contains("drive_failed")).unwrap_or_else(|| panic!("{text}"));
+    let line = text
+        .lines()
+        .find(|line| line.contains("drive_failed"))
+        .unwrap_or_else(|| panic!("{text}"));
     assert!(line.contains("op=CreateNotebook"), "{line}");
     assert!(line.contains("no such table: objects"), "{line}");
     assert!(!text.contains("SECRET"), "{text}");
@@ -1424,7 +2091,11 @@ async fn a_failed_save_logs_the_storage_error_but_no_content() {
 
 /// Runs the server binary with a config listening on `listen` and storing its
 /// database at `database`; returns its exit status and standard error.
-fn run_server(dir: &std::path::Path, listen: &str, database: &std::path::Path) -> (Option<i32>, String) {
+fn run_server(
+    dir: &std::path::Path,
+    listen: &str,
+    database: &std::path::Path,
+) -> (Option<i32>, String) {
     let config = dir.join("config.toml");
     std::fs::write(
         &config,
@@ -1442,7 +2113,10 @@ fn run_server(dir: &std::path::Path, listen: &str, database: &std::path::Path) -
         .env("ZISCHT_SERVER_LOG", "info")
         .output()
         .unwrap();
-    (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
 #[tokio::test]
@@ -1450,7 +2124,14 @@ async fn a_second_server_that_cannot_bind_leaves_the_database_alone() {
     let dir = temp_dir("second");
     let database = dir.join("drive.sqlite");
     let store = DriveStore::open(&database).unwrap();
-    let object = store.insert(zischt_server::drive::NewObject::new(ObjectKind::Notebook, "x")).await.unwrap().result;
+    let object = store
+        .insert(zischt_server::drive::NewObject::new(
+            ObjectKind::Notebook,
+            "x",
+        ))
+        .await
+        .unwrap()
+        .result;
     store.hold(&object.uid).await.unwrap();
     // The running instance has the port and the notebook held.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1458,7 +2139,14 @@ async fn a_second_server_that_cannot_bind_leaves_the_database_alone() {
     let (code, stderr) = run_server(&dir, &listen, &database);
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("cannot bind"), "{stderr}");
-    assert!(store.get(&object.uid).await.unwrap().unwrap().current_editor);
+    assert!(
+        store
+            .get(&object.uid)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_editor
+    );
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1473,6 +2161,9 @@ async fn a_database_that_cannot_be_opened_exits_with_status_2_naming_it() {
     let (code, stderr) = run_server(&dir, "127.0.0.1:0", &database);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(code, Some(2), "{stderr}");
-    assert!(stderr.contains("cannot open the drive database") && stderr.contains(&database.display().to_string()),
-            "{stderr}");
+    assert!(
+        stderr.contains("cannot open the drive database")
+            && stderr.contains(&database.display().to_string()),
+        "{stderr}"
+    );
 }

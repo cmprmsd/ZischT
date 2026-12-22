@@ -1,6 +1,12 @@
 use super::*;
 
-fn table(input: f64, output: f64, cache_read: f64, cache_write: f64, cache_write_1h: f64) -> PriceTable {
+fn table(
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+    cache_write_1h: f64,
+) -> PriceTable {
     let micros = |price: f64| (price * 1e6).round() as u64;
     PriceTable {
         input: micros(input),
@@ -40,7 +46,12 @@ fn the_recorded_haiku_run_costs_what_the_client_said() {
     // The parts add up to the total.
     assert_eq!(
         cost,
-        Cost { input: 0, output: 180, cache_read: 76, cache_write: 173 }
+        Cost {
+            input: 0,
+            output: 180,
+            cache_read: 76,
+            cache_write: 173
+        }
     );
     // A hundred times the prices show the two decimals exactly.
     let mut dear = haiku();
@@ -50,10 +61,19 @@ fn the_recorded_haiku_run_costs_what_the_client_said() {
 
 #[test]
 fn the_long_prompt_prices_start_above_the_threshold() {
-    assert_eq!(haiku().cost(&call(100_000, 1000, 0, 0, 0)).total(), 10_000 + 500);
-    assert_eq!(haiku().cost(&call(100_001, 1000, 0, 0, 0)).total(), 50_001 + 2_500);
+    assert_eq!(
+        haiku().cost(&call(100_000, 1000, 0, 0, 0)).total(),
+        10_000 + 500
+    );
+    assert_eq!(
+        haiku().cost(&call(100_001, 1000, 0, 0, 0)).total(),
+        50_001 + 2_500
+    );
     // The whole prompt counts, cached tokens included.
-    assert_eq!(haiku().cost(&call(100_001, 0, 100_000, 0, 0)).total(), 5_001);
+    assert_eq!(
+        haiku().cost(&call(100_001, 0, 100_000, 0, 0)).total(),
+        5_001
+    );
 }
 
 #[test]
@@ -64,10 +84,27 @@ fn cached_tokens_are_not_input_a_second_time() {
         usd_rate: 1_000_000,
     };
     let cost = prices.cost(&call(1000, 0, 500, 200, 100));
-    assert_eq!(cost, Cost { input: 200, output: 0, cache_read: 50, cache_write: 400 + 400 });
+    assert_eq!(
+        cost,
+        Cost {
+            input: 200,
+            output: 0,
+            cache_read: 50,
+            cache_write: 400 + 400
+        }
+    );
     // More cached than sent: no token is billed twice and none goes negative.
     let split = TokenSplit::of(&call(100, 7, 80, 50, 50));
-    assert_eq!(split, TokenSplit { input: 0, output: 7, cache_read: 80, cache_write: 20, cache_write_1h: 0 });
+    assert_eq!(
+        split,
+        TokenSplit {
+            input: 0,
+            output: 7,
+            cache_read: 80,
+            cache_write: 20,
+            cache_write_1h: 0
+        }
+    );
     assert_eq!(split.total(), 107);
 }
 
@@ -107,14 +144,25 @@ fn prices_are_described_in_dollars() {
         haiku().describe(),
         "$0.10 in / $0.50 out per 1M tokens ($0.50 / $2.50 above 100k)"
     );
-    let euros = ModelPrices { base: table(1.0, 3.0, 0.2, 1.0, 1.0), long: None, usd_rate: 1_070_000 };
+    let euros = ModelPrices {
+        base: table(1.0, 3.0, 0.2, 1.0, 1.0),
+        long: None,
+        usd_rate: 1_070_000,
+    };
     assert_eq!(euros.describe(), "~$1.07 in / ~$3.21 out per 1M tokens");
-    let long_euros = ModelPrices { long: Some((131_072, table(2.0, 6.0, 0.2, 1.0, 1.0))), ..euros };
+    let long_euros = ModelPrices {
+        long: Some((131_072, table(2.0, 6.0, 0.2, 1.0, 1.0))),
+        ..euros
+    };
     assert_eq!(
         long_euros.describe(),
         "~$1.07 in / ~$3.21 out per 1M tokens (~$2.14 / ~$6.42 above 131072)"
     );
-    let small = ModelPrices { base: table(0.005, 0.0, 0.0, 0.0, 0.0), long: None, usd_rate: 1_000_000 };
+    let small = ModelPrices {
+        base: table(0.005, 0.0, 0.0, 0.0, 0.0),
+        long: None,
+        usd_rate: 1_000_000,
+    };
     assert_eq!(small.describe(), "$0.0050 in / $0.00 out per 1M tokens");
     assert!((haiku().blended() - 0.2).abs() < 1e-9);
 }

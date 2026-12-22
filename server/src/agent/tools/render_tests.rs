@@ -87,7 +87,10 @@ fn a_question_the_terminal_returned_no_answer_for_reads_no_answer() {
             },
         ],
     }));
-    assert!(text.contains("Question: Which checks?\nAnswer: no answer."), "{text}");
+    assert!(
+        text.contains("Question: Which checks?\nAnswer: no answer."),
+        "{text}"
+    );
     let text = asked(answers::Result::Success(answers::Success {
         answers: vec![
             chose("q1", "SQLite"),
@@ -97,7 +100,10 @@ fn a_question_the_terminal_returned_no_answer_for_reads_no_answer() {
             },
         ],
     }));
-    assert!(text.contains("Question: Which checks?\nAnswer: skipped, no answer."), "{text}");
+    assert!(
+        text.contains("Question: Which checks?\nAnswer: skipped, no answer."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -106,8 +112,14 @@ fn an_unknown_question_id_is_matched_by_position_or_named() {
     let text = asked(answers::Result::Success(answers::Success {
         answers: vec![chose("zz", "SQLite"), chose("q2", "lint")],
     }));
-    assert!(text.contains("Question: Which database?\nAnswer: SQLite"), "{text}");
-    assert!(text.contains("Question: Which checks?\nAnswer: lint"), "{text}");
+    assert!(
+        text.contains("Question: Which database?\nAnswer: SQLite"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Question: Which checks?\nAnswer: lint"),
+        "{text}"
+    );
     // More answers than questions: the extra one is named by its id, cut to
     // one line.
     let text = asked(answers::Result::Success(answers::Success {
@@ -117,7 +129,10 @@ fn an_unknown_question_id_is_matched_by_position_or_named() {
             chose("q7\nforged", "unit"),
         ],
     }));
-    assert!(text.contains("Question: (question q7 forged)\nAnswer: unit"), "{text}");
+    assert!(
+        text.contains("Question: (question q7 forged)\nAnswer: unit"),
+        "{text}"
+    );
     assert!(!text.contains("no answer"), "{text}");
 }
 
@@ -126,7 +141,10 @@ fn an_error_other_than_a_dismissal_is_reported_bounded() {
     let text = asked(answers::Result::Error(answers::Error {
         message: format!("card failed\n{}", "e".repeat(3_000)),
     }));
-    assert!(text.starts_with("The questions could not be asked: card failed"), "{text}");
+    assert!(
+        text.starts_with("The questions could not be asked: card failed"),
+        "{text}"
+    );
     assert!(!text.contains("dismissed"), "{text}");
     assert!(text.contains("best judgement"), "{text}");
     assert!(text.contains("[truncated]"), "{text}");
