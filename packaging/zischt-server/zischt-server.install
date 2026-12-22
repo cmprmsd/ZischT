@@ -1,8 +1,9 @@
 post_install() {
     cat <<'EOT'
 zischt-server needs a config before it can start:
-  1. Copy a sample from /usr/share/doc/zischt-server/ (config.example.toml or
-     melious-and-claude.toml) to ~/.config/zischt-server/config.toml and edit it.
+  1. mkdir -p ~/.config/zischt-server, copy a sample from
+     /usr/share/doc/zischt-server/ (config.example.toml or
+     melious-and-claude.toml) to ~/.config/zischt-server/config.toml, edit it.
   2. Put provider keys, one NAME=value per line, into
      ~/.config/zischt-server/env (chmod 600).
   3. Check the config:   zischt-server --check-config
@@ -12,5 +13,5 @@ EOT
 }
 
 post_upgrade() {
-    echo 'Restart the server to use the new version: systemctl --user restart zischt-server'
+    echo 'A running server uses the new version after: systemctl --user try-restart zischt-server'
 }
