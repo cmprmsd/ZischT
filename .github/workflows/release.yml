@@ -1,14 +1,20 @@
-# Builds both Arch Linux packages and publishes them as a GitHub release.
+# Builds the packages of the terminal and the server (Arch Linux, .deb, .rpm),
+# signs them and publishes them as a GitHub release.
 #
 # Runs when a tag "v*" is pushed, or by hand (Actions -> Release -> Run
 # workflow) for a tag that already exists. The packages are built the same way
 # as locally: scripts/in-container.sh builds the Arch image from
-# docker/Dockerfile.build and runs the make-*package.sh script in it. The
-# terminal's source is fetched from Warp's public repository at the commit in
-# upstream.lock and patched with patches/.
+# docker/Dockerfile.build and runs the make-*package.sh script in it. The .deb
+# and .rpm packages come from one build in the Debian 12 image
+# (docker/Dockerfile.build-deb, scripts/make-deb-rpm.sh). The terminal's source
+# is fetched from Warp's public repository at the commit in upstream.lock and
+# patched with patches/.
 #
-# No secret is used apart from the workflow's own GITHUB_TOKEN, and only the
-# release job may write to the repository.
+# Only the release job may write to the repository. It is also the only one
+# that sees the secret PACKAGE_SIGNING_KEY (the armored private key of
+# packaging/zischt-signing-key.asc, without a passphrase), in the one step that
+# runs scripts/sign-release.sh; no action and no build gets it. Without the
+# secret the release is published unsigned, with a warning in the log.
 name: Release
 
 on:
@@ -29,7 +35,7 @@ concurrency:
 
 jobs:
   package:
-    name: Package ${{ matrix.name }}
+    name: Package ${{ matrix.artifact }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -37,19 +43,51 @@ jobs:
       matrix:
         include:
           - name: zischt
+            artifact: zischt
+            distro: arch
             script: scripts/make-package.sh
+            files: packaging/zischt/zischt-*.pkg.tar.zst
           - name: zischt-server
+            artifact: zischt-server
+            distro: arch
             script: scripts/make-server-package.sh
+            files: packaging/zischt-server/zischt-server-*.pkg.tar.zst
+          - name: zischt
+            artifact: zischt-deb-rpm
+            distro: debian
+            script: scripts/make-deb-rpm.sh zischt
+            files: build/packages/zischt*
+          - name: zischt-server
+            artifact: zischt-server-deb-rpm
+            distro: debian
+            script: scripts/make-deb-rpm.sh zischt-server
+            files: build/packages/zischt*
+    env:
+      ZISCHT_BUILD_DISTRO: ${{ matrix.distro }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
+      # A tag from before the .deb and .rpm packages (workflow_dispatch) gets
+      # its Arch packages only.
+      - name: Can this tag build the packages?
+        id: tag
+        run: |
+          script="${{ matrix.script }}"
+          if [[ -f "${script%% *}" ]]; then
+            echo "build=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=no" >> "$GITHUB_OUTPUT"
+            echo "::notice::This tag has no ${script%% *}: no ${{ matrix.distro }} packages."
+          fi
+
       # The terminal build needs about 20 GB of disk and several GB of memory
       # per compiler job: remove preinstalled tool sets the build does not use
       # and add swap, so that a hosted runner is enough.
       - name: Make room
+        if: steps.tag.outputs.build == 'yes'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                       /opt/hostedtoolcache/CodeQL /usr/local/share/boost
@@ -61,18 +99,29 @@ jobs:
           nproc
 
       - name: Build the package
+        if: steps.tag.outputs.build == 'yes'
         run: scripts/in-container.sh ${{ matrix.script }}
 
-      - name: Check the package
+      - name: Check the Arch package
+        if: matrix.distro == 'arch' && steps.tag.outputs.build == 'yes'
         run: |
           scripts/in-container.sh bash -c \
             'namcap packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst || true'
           ls -l packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst
 
+      - name: Check the .deb and .rpm packages
+        if: matrix.distro == 'debian' && steps.tag.outputs.build == 'yes'
+        run: |
+          scripts/in-container.sh bash -c 'lintian --fail-on error build/packages/*.deb'
+          scripts/in-container.sh bash -c 'rpm -qp --requires --scripts build/packages/*.rpm'
+          ls -l build/packages
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.tag.outputs.build == 'yes'
         with:
-          name: ${{ matrix.name }}
-          path: packaging/${{ matrix.name }}/${{ matrix.name }}-*.pkg.tar.zst
+          name: ${{ matrix.artifact }}
+          # One pattern: with several, the files would keep their directories.
+          path: ${{ matrix.files }}
           if-no-files-found: error
           compression-level: 0
 
@@ -102,16 +151,42 @@ jobs:
           sparse-checkout: docs/releases
           persist-credentials: false
 
-      - name: Checksums and notes
+      # The signing script and the public key, of the same commit as this
+      # workflow file (the released tag may be older than both).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tools-src
+          sparse-checkout: |
+            packaging/zischt-signing-key.asc
+            scripts/release-install-notes.sh
+            scripts/sign-release.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install rpmsign
         run: |
-          ( cd dist && sha256sum -- *.pkg.tar.zst > SHA256SUMS && cat SHA256SUMS )
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends gnupg rpm
+
+      # The only step that has the private key; without it, only the checksums.
+      - name: Sign and write the checksums
+        env:
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+        run: tools-src/scripts/sign-release.sh dist
+
+      - name: Release notes
+        run: |
           if [[ -f "notes-src/docs/releases/$TAG.md" ]]; then
             tail -n +2 "notes-src/docs/releases/$TAG.md" > notes.md
           else
+            tools-src/scripts/release-install-notes.sh "$TAG" "$GH_REPO" dist > install.md
             {
-              echo "Arch Linux packages built from tag \`$TAG\`."
+              echo "Packages of ZischT built from tag \`$TAG\`, for x86_64."
               echo
-              echo "Install both with \`sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst\`; setup is described in \`docs/quickstart.md\`."
+              cat install.md
+              echo
+              echo "Setup is described in [docs/quickstart.md](https://github.com/$GH_REPO/blob/main/docs/quickstart.md)."
               echo
               echo "Licence: AGPL-3.0-only, see \`LICENSE\` and \`NOTICE\`. ZischT is based on Warp and is not affiliated with Warp or Denver Technologies, Inc."
             } > notes.md
@@ -120,9 +195,13 @@ jobs:
       - name: Create or update the release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS --clobber
+            # Signatures of an earlier run would not match the new files.
+            gh release view "$TAG" --json assets --jq '.assets[].name' \
+              | { grep -E '\.(sig|asc)$' || true; } \
+              | while read -r asset; do gh release delete-asset "$TAG" "$asset" --yes; done
+            gh release upload "$TAG" dist/* --clobber
             gh release edit "$TAG" --notes-file notes.md
           else
-            gh release create "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS \
+            gh release create "$TAG" dist/* \
               --verify-tag --title "ZischT $TAG" --notes-file notes.md
           fi
