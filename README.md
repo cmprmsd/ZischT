@@ -8,24 +8,38 @@ ZischT is not affiliated with, endorsed by or supported by Warp / Denver Technol
 
 ## Packages
 
-Two Arch Linux packages are built from this repository:
+Two packages are built from this repository, for Arch Linux (`.pkg.tar.zst`), Debian 12 and 13 and Ubuntu 24.04 (`.deb`), and Fedora (`.rpm`), all x86_64:
 
 | Package | Contents |
 | --- | --- |
 | `zischt` | The terminal: `/usr/bin/zischt` (launcher), `/opt/zischt/` (binary and bundled resources), desktop file and icons. |
 | `zischt-server` | The server: `/usr/bin/zischt-server` and the systemd user unit `zischt-server.service`. |
 
-Built packages are attached to the [releases](https://github.com/cmprmsd/ZischT/releases), with a `SHA256SUMS` file; [docs/quickstart.md](docs/quickstart.md) starts from there.
+Built packages are attached to the [releases](https://github.com/cmprmsd/ZischT/releases). In the directory with the two downloaded files:
+
+```sh
+sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst     # Arch Linux
+sudo apt install ./zischt_*.deb ./zischt-server_*.deb               # Debian, Ubuntu
+sudo dnf install ./zischt-*.rpm                                     # Fedora
+```
+
+The packages add no repository and contact nothing when they are installed. They are signed with [packaging/zischt-signing-key.asc](packaging/zischt-signing-key.asc) (the `.deb` files through the signed `SHA256SUMS`); [docs/quickstart.md](docs/quickstart.md) says how to check that, how to install from an address, and how to go on from there.
 
 ## Building
 
-Both packages are built inside the build container (Arch Linux, `docker/Dockerfile.build`) and installed with pacman:
+The Arch packages are built inside the build container (Arch Linux, `docker/Dockerfile.build`) and installed with pacman:
 
 ```sh
 scripts/in-container.sh scripts/make-package.sh              # the terminal (about 25 minutes)
 scripts/in-container.sh scripts/make-server-package.sh       # the server
 sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst \
                packaging/zischt-server/zischt-server-*.pkg.tar.zst
+```
+
+The `.deb` and `.rpm` packages come from one build in a Debian 12 container (`docker/Dockerfile.build-deb`), whose glibc is the oldest supported, and land in `build/packages/`:
+
+```sh
+ZISCHT_BUILD_DISTRO=debian scripts/in-container.sh scripts/make-deb-rpm.sh
 ```
 
 `make-package.sh` fetches Warp's source at the commit in `upstream.lock`, applies the patches in `patches/` and builds it. To work on the terminal's source, `scripts/fetch-upstream.sh` and `scripts/apply-patches.sh` set up the checkout under `upstream/`.

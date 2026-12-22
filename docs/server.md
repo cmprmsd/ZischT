@@ -6,7 +6,7 @@ In a hurry: [quickstart.md](quickstart.md) is the short path to a first answer f
 
 ## Install
 
-Both packages are built from this repository inside the build container and installed with pacman:
+The [releases](https://github.com/cmprmsd/ZischT/releases) have both packages for Arch Linux, Debian 12 and 13, Ubuntu 24.04 and Fedora; [quickstart.md](quickstart.md) has the command for each. To build and install the Arch packages from this repository (the README has the command for the others):
 
 ```sh
 scripts/in-container.sh scripts/make-package.sh              # the terminal (about 25 minutes)
@@ -28,7 +28,7 @@ The server package installs these files:
 
 The server itself writes one file, the Drive database (see "Drive"), by default `~/.local/state/zischt-server/drive.sqlite`.
 
-The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-AGPL-Warp` (upstream's file, unchanged), `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
+The terminal package installs its licences (`LICENSE`, `NOTICE`, `LICENSE-AGPL-Warp` (upstream's file, unchanged), `LICENSE-MIT`, the font licences and `THIRD_PARTY_LICENSES.txt`) under `/usr/share/licenses/zischt/`, and the patches it was built with, with the upstream commit id, under `/usr/share/doc/zischt/patches/`. The `.deb` packages have the licence files under `/usr/share/doc/<package>/` instead, with `LICENSE` and `NOTICE` together in `copyright`. Origin, licences and the source: `README.md` and `NOTICE` in the repository.
 
 ## Configure the server
 

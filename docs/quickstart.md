@@ -8,10 +8,59 @@ Nothing is configured after installation: neither the server's config nor the te
 
 ## 1. Install
 
-Download both packages from the [releases](https://github.com/cmprmsd/ZischT/releases) (or build them, see the README), then:
+Download the two packages for your distribution from the [releases](https://github.com/cmprmsd/ZischT/releases) (or build them, see the README): the terminal `zischt` and the server `zischt-server`, for x86_64. In the directory with the files:
+
+**Arch Linux**
 
 ```sh
 sudo pacman -U zischt-*.pkg.tar.zst zischt-server-*.pkg.tar.zst
+```
+
+**Debian 12 and 13, Ubuntu 24.04** (the `./` matters; apt cannot install from an address)
+
+```sh
+sudo apt install ./zischt_*.deb ./zischt-server_*.deb
+```
+
+**Fedora**
+
+```sh
+sudo dnf install ./zischt-*.rpm
+```
+
+pacman and dnf can also install from the addresses of the files, see "Signatures" below. The packages add no repository: a new version is installed the same way. Each prints what to do next, which is steps 2 to 5.
+
+### Signatures
+
+The Arch packages, the `.rpm` packages and `SHA256SUMS` are signed with the key [`packaging/zischt-signing-key.asc`](https://raw.githubusercontent.com/cmprmsd/ZischT/main/packaging/zischt-signing-key.asc), fingerprint `1051A75D7760602DDB6B0D413E500F5FC23A33E3`. Releases up to 0.7.0 are not signed.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/cmprmsd/ZischT/main/packaging/zischt-signing-key.asc
+gpg --show-keys zischt-signing-key.asc      # compare the fingerprint
+```
+
+To check downloaded files of any kind, with `SHA256SUMS` and `SHA256SUMS.asc` from the release beside them:
+
+```sh
+gpg --import zischt-signing-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS
+```
+
+gpg says "Good signature" and warns that the key is not certified with a trusted signature: that is the fingerprint comparison above, which only you can make.
+
+To install from the addresses on **Arch Linux**, make the key known to pacman once. pacman then fetches each package's signature and refuses a package without a valid one:
+
+```sh
+sudo pacman-key --add zischt-signing-key.asc
+sudo pacman-key --lsign-key 1051A75D7760602DDB6B0D413E500F5FC23A33E3
+sudo pacman -U <address of zischt-….pkg.tar.zst> <address of zischt-server-….pkg.tar.zst>
+```
+
+On **Fedora**. dnf checks packages that do not come from a repository only when it is told to; with the option it refuses one without a valid signature:
+
+```sh
+sudo rpm --import zischt-signing-key.asc
+sudo dnf install --setopt=localpkg_gpgcheck=1 <address of zischt-….rpm> <address of zischt-server-….rpm>
 ```
 
 ## 2. Configure the server
