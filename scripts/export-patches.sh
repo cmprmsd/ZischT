@@ -29,7 +29,8 @@
 #      am --3way, from patches/). They change files 0017 touched, so the
 #      --from check no longer passes on the finished tree (repeat it on a
 #      checkout of the 0017 commit, with --root); run plain --check there.
-#      Their new texts must say ZischT already;
+#      Their new texts must say ZischT already. The MCP User-Agent in 0024
+#      has rules too, so the regenerated 0017 already changes that line;
 #   5. run this script last: it deletes patches/*.patch and exports the whole
 #      series anew, so every patch must be a commit on `local` by then.
 set -euo pipefail
