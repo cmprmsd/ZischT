@@ -1561,6 +1561,11 @@ file = "app/src/workspace/view_tests.rs"
 fragment = "Warp Drive to"
 reason = "message of a failed assertion or expect, not compared"
 
+[[test_fragment_ok]]
+file = "app/src/integration_testing/assertions.rs"
+fragment = "a Warp Drive"
+reason = "message of a failed assertion or expect, not compared"
+
 # ---------------------------------------------------------------------------
 # Named non-Rust resources: exact whole lines ([[file]] rules). These two
 # templates are written into the user's files ("Create new tab config", the
@@ -1588,3 +1593,36 @@ new = "# Stored in ~/.local/share/zischt/default_tab_configs/ — you can custom
 file = "app/resources/tab_configs/default_worktree.toml"
 old = "# worktrees under ~/.warp/worktrees/<repo-name>/<worktree-name> for your"
 new = "# worktrees under ~/.local/share/zischt/worktrees/<repo-name>/<worktree-name> for your"
+
+# The line offered under "Run the following to enable shell integration
+# automatically in the future": its comment ends up in the user's rc file.
+# The hook name in it is protocol and stays.
+[[file]]
+file = "app/assets/bundled/bootstrap/bash_zsh_subshell_bootstrap_block_output.txt"
+old = '''echo -e '\n# Auto-Warpify\n[[ "$-" == *i* ]] && printf '\''\eP$f{"hook": "SourcedRcFileForWarp", "value": { "shell": "%", "uname": "'$(uname)'" }}\x1b\x5c'\'' ' >> %'''
+new = '''echo -e '\n# ZischT shell integration\n[[ "$-" == *i* ]] && printf '\''\eP$f{"hook": "SourcedRcFileForWarp", "value": { "shell": "%", "uname": "'$(uname)'" }}\x1b\x5c'\'' ' >> %'''
+[[file]]
+file = "app/assets/bundled/bootstrap/fish_subshell_bootstrap_block_output.txt"
+old = '''echo -e '\n# Auto-Warpify\nstatus --is-interactive; and printf '\''\eP$f{"hook": "SourcedRcFileForWarp", "value": { "shell": "%", "uname": "'$(uname)'" }}\x1b\x5c'\'' ' >> %'''
+new = '''echo -e '\n# ZischT shell integration\nstatus --is-interactive; and printf '\''\eP$f{"hook": "SourcedRcFileForWarp", "value": { "shell": "%", "uname": "'$(uname)'" }}\x1b\x5c'\'' ' >> %'''
+[[file]]
+file = "app/assets/bundled/bootstrap/pwsh_init_shell.ps1"
+old = "        Write-Error 'ExecutionPolicy is Restricted. Unable to Warpify this PowerShell session.'"
+new = "        Write-Error 'ExecutionPolicy is Restricted. Unable to add shell integration to this PowerShell session.'"
+
+# Descriptions in attributes: `zischt dump-settings-schema` prints them.
+[[string]]
+file = "app/src/drive/mod.rs"
+old = "Sort order for Warp Drive items."
+action = "rewrite"
+reason = "settings schema description"
+[[string]]
+file = "app/src/ai/execution_profiles/config.rs"
+old = "Whether plans are automatically synced to Warp Drive."
+action = "rewrite"
+reason = "settings schema description"
+[[string]]
+file = "app/src/workflows/aliases.rs"
+old = "A shortcut alias for a Warp Drive workflow."
+action = "rewrite"
+reason = "settings schema description"

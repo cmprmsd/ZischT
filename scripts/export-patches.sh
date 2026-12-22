@@ -8,7 +8,9 @@
 #      comes from branding/build.py and 0016 (the glyph U+E500 in the bundled
 #      Roboto fonts) from branding/patch_font_glyph.py: if upstream changed
 #      those files, run the generator again instead (branding/README.md);
-#   2. do NOT apply 0017 "Say ZischT in the interface": it is generated.
+#   2. do NOT apply 0017 "Say ZischT in the interface" nor 0022 "Say ZischT
+#      in the last interface texts": they are generated, 0022 from rules added
+#      later, so the regenerated 0017 holds both and 0022 is dropped.
 #      Run scripts/rebrand.py instead, read build/rebrand/unrewritten.txt
 #      (must be empty: classify each new literal in scripts/rebrand-rules.toml),
 #      the "matched nothing" warnings (rules whose literal upstream changed),
@@ -23,7 +25,7 @@
 #      difference, unclassified literal, dead [[string]] or [[file]] rule or stale test
 #      literal; plain --check on the finished tree only confirms that nothing
 #      is left to rewrite);
-#   4. apply 0018 and later, which are hand-written and come after 0017 (git
+#   4. apply 0018 and later except 0022, which are hand-written and come after 0017 (git
 #      am --3way, from patches/). They change files 0017 touched, so the
 #      --from check no longer passes on the finished tree (repeat it on a
 #      checkout of the 0017 commit, with --root); run plain --check there.
