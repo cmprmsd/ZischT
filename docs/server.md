@@ -583,7 +583,7 @@ Features of the terminal around these that do nothing either:
 
 These parts of the stock terminal are hidden, because nothing on your server answers them:
 
-- Codebase indexing (settings, `/index`, the indexing step of `/init`): the index is built and stored by Warp's service. The settings page is now called "Projects" and keeps the language servers. Repositories you visit are remembered on your machine for `/open-repo` and the project list, in the terminal's own database (`~/.local/state/zischt/warp.sqlite`); ones that no longer exist are dropped at the next start.
+- Codebase indexing (settings, `/index`, the indexing step of `/init`): the index is built and stored by Warp's service. The settings page is now called "Projects" and keeps the language servers. Repositories you visit are remembered on your machine for `/open-repo` and the project list, in the terminal's own database (`~/.local/state/zischt/warp.sqlite`); at the next start those that were deleted are forgotten, and those whose parent directory is missing too (an unmounted drive, an offline share) are kept but not listed.
 - Voice input (settings, microphone buttons): Warp transcribes it.
 - Sharing (blocks, links to a conversation or run, titles for shared blocks): the links open Warp's web app.
 - Cloud agents and orchestration (the Cloud agent choice, `/create-environment`, `/orchestrate`, the setup guide and the Source and Environment filters of the Runs panel), web tools and computer use in agent profiles: nothing on your server runs them.

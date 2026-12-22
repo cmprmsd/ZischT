@@ -40,7 +40,7 @@ sudo pacman -U packaging/zischt/zischt-*.pkg.tar.zst \
 The complete corresponding source of both packages is this repository:
 
 - the server: `server/`;
-- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/` (20 patches), applied in order with `git am`;
+- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/` (21 patches), applied in order with `git am`;
 - the packaging and build scripts: `packaging/`, `scripts/`, `docker/`; the logo sources and generators: `branding/`.
 
 The terminal package also carries its patches and the upstream commit id in `/usr/share/doc/zischt/patches/` (`upstream-commit`), so the source matching an installed binary can be rebuilt from Warp's public repository.

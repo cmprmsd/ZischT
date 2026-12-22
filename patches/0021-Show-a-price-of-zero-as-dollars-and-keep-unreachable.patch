@@ -1,0 +1,614 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 22 Dec 2026 11:01:22 +0100
+Subject: [PATCH] Show a price of zero as dollars and keep unreachable
+ repositories
+
+A model priced at zero has a known cost: "~$0.00" in the turn panel, never
+"0 credits". A build without Warp accounts has no credits to fall back to.
+
+A recorded repository is forgotten only when its directory is gone from an
+existing parent directory. One on an unmounted drive or an offline share is
+kept and not listed. The directories are looked up off the main thread.
+
+Tests cover how known, unknown and partly known costs are shown.
+---
+ app/src/ai/agent/conversation.rs              |   6 +-
+ app/src/ai/agent/request_metadata_tests.rs    |   2 +-
+ .../usage/request_metadata_turn_view_tests.rs | 108 ++++++++++++++
+ app/src/ai/blocklist/view_util.rs             |   5 +-
+ app/src/ai/blocklist/view_util_tests.rs       |  34 +++++
+ app/src/ai/persisted_workspace.rs             | 120 +++++++++++-----
+ app/src/ai/persisted_workspace_tests.rs       | 132 ++++++++++++++++++
+ app/src/ai_assistant/utils.rs                 |   8 +-
+ app/src/terminal/input/repos/data_source.rs   |   2 +-
+ 9 files changed, 377 insertions(+), 40 deletions(-)
+
+diff --git a/app/src/ai/agent/conversation.rs b/app/src/ai/agent/conversation.rs
+index 428666b..dcfaa2a 100644
+--- a/app/src/ai/agent/conversation.rs
++++ b/app/src/ai/agent/conversation.rs
+@@ -3753,8 +3753,10 @@ impl AIConversation {
+             match self.charged_usage_for_last_block() {
+                 Some(totals) => LegacyCharges::Breakdown(Box::new(totals)),
+                 None => match credits_spent_for_last_block {
+-                    Some(credits) => LegacyCharges::CreditsOnly(credits),
+-                    None => LegacyCharges::Unknown,
++                    Some(credits) if crate::features::has_warp_accounts() => {
++                        LegacyCharges::CreditsOnly(credits)
++                    }
++                    Some(_) | None => LegacyCharges::Unknown,
+                 },
+             }
+         };
+diff --git a/app/src/ai/agent/request_metadata_tests.rs b/app/src/ai/agent/request_metadata_tests.rs
+index d2df91c..653fa06 100644
+--- a/app/src/ai/agent/request_metadata_tests.rs
++++ b/app/src/ai/agent/request_metadata_tests.rs
+@@ -135,7 +135,7 @@ fn decodes_a_completed_record() {
+ }
+ 
+ #[test]
+-fn estimated_token_cost_is_not_a_request_charge() {
++fn estimated_token_cost_counts_as_a_request_charge() {
+     let mut message = record_message("estimated", true);
+     let Some(api::message::Message::RequestMetadata(metadata)) = message.message.as_mut() else {
+         panic!("request metadata");
+diff --git a/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs b/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
+index 8ba9b8e..48af49d 100644
+--- a/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
++++ b/app/src/ai/blocklist/usage/request_metadata_turn_view_tests.rs
+@@ -298,3 +298,111 @@ fn view_rolls_up_llm_generation_spans_across_records() {
+     // still keeps both records' spans.
+     assert_eq!(view.summary.llm_generation_spans.len(), 1);
+ }
++
++/// A model's usage, with `unpriced_tokens` of its 15 tokens at an unknown cost.
++fn charge(cents: f32, unpriced_tokens: u64) -> RequestModelCharge {
++    RequestModelCharge {
++        input_cost_in_cents: cents,
++        unpriced_tokens,
++        ..record(1.0, 0.0).model_charges.remove(0)
++    }
++}
++
++fn record_of(charges: Vec<RequestModelCharge>) -> RequestMetadataRecord {
++    RequestMetadataRecord {
++        model_charges: charges,
++        ..record(0.0, 0.0)
++    }
++}
++
++#[test]
++fn known_cost_tells_unknown_from_zero() {
++    let priced = charge(120.0, 0);
++    let free = charge(0.0, 0);
++    let unpriced = charge(0.0, 15);
++    let partly_priced = charge(120.0, 5);
++
++    assert!(KnownCost::of([]) == KnownCost::All);
++    assert!(KnownCost::of([&priced]) == KnownCost::All);
++    assert!(KnownCost::of([&free]) == KnownCost::All);
++    assert!(KnownCost::of([&unpriced]) == KnownCost::None);
++    assert!(KnownCost::of([&unpriced, &unpriced]) == KnownCost::None);
++    assert!(KnownCost::of([&partly_priced]) == KnownCost::Part);
++    assert!(KnownCost::of([&priced, &unpriced]) == KnownCost::Part);
++    assert!(KnownCost::of([&free, &unpriced]) == KnownCost::Part);
++}
++
++#[test]
++fn estimate_tooltip_names_cost_or_tokens() {
++    // Estimates are marked, and incomplete ones say so, only without Warp accounts.
++    let (about, more) = if crate::features::has_warp_accounts() {
++        ("", "")
++    } else {
++        ("~", "+")
++    };
++    let priced = record_of(vec![charge(120.0, 0)]);
++    let free = record_of(vec![charge(0.0, 0)]);
++    let unpriced = record_of(vec![charge(0.0, 15)]);
++
++    let text = turn_estimate_tooltip_text;
++    assert_eq!(text(&[]), "Turn");
++    assert_eq!(text(&[record(0.0, 0.0)]), "Turn");
++    assert_eq!(text(&[priced.clone()]), format!("Turn: {about}$1.20"));
++    assert_eq!(text(&[free.clone()]), format!("Turn: {about}$0.00"));
++    assert_eq!(text(&[unpriced.clone()]), "Turn: 15 tokens");
++    assert_eq!(
++        text(&[priced, unpriced.clone()]),
++        format!("Turn: {about}$1.20{more}")
++    );
++    assert_eq!(text(&[free, unpriced]), format!("Turn: {about}$0.00{more}"));
++}
++
++#[test]
++fn tokens_stand_alone_when_their_cost_is_unknown() {
++    let (about, more) = if crate::features::has_warp_accounts() {
++        ("", "")
++    } else {
++        ("~", "+")
++    };
++    let text = |cents, known_cost| {
++        format_tokens_with_known_cost(1200, cents, 0.0, known_cost, UsageDisplayUnit::Dollars)
++    };
++    assert_eq!(text(0.0, KnownCost::None), "1,200 tokens");
++    assert_eq!(
++        text(150.0, KnownCost::All),
++        format!("1,200 tokens  /  {about}$1.50")
++    );
++    assert_eq!(
++        text(0.0, KnownCost::All),
++        format!("1,200 tokens  /  {about}$0.00")
++    );
++    assert_eq!(
++        text(150.0, KnownCost::Part),
++        format!("1,200 tokens  /  {about}$1.50{more}")
++    );
++}
++
++/// A turn at a price of zero is shown in dollars without Warp accounts, never as "0 credits".
++#[test]
++fn a_free_turn_is_in_dollars_without_accounts() {
++    App::test((), |mut app| async move {
++        initialize_settings_for_tests(&mut app);
++        app.add_singleton_model(UserWorkspaces::default_mock);
++        set_charge_unit(&mut app, ChargeUnit::Cents);
++
++        let data = TurnPanelData::from(vec![record_of(vec![charge(0.0, 0)])]);
++        app.read(|ctx| {
++            let unit = turn_panel_usage_display_unit(&data, ctx);
++            let text = format_tokens_with_known_cost(15, 0.0, 0.0, KnownCost::All, unit);
++            if crate::features::has_warp_accounts() {
++                assert_eq!(text, "15 tokens  /  0 credits");
++            } else {
++                assert_eq!(text, "15 tokens  /  ~$0.00");
++                assert_eq!(
++                    turn_panel_tooltip_text_for_data(&data, unit),
++                    "Turn: ~$0.00"
++                );
++            }
++        });
++    });
++}
+diff --git a/app/src/ai/blocklist/view_util.rs b/app/src/ai/blocklist/view_util.rs
+index d6338d1..061caa7 100644
+--- a/app/src/ai/blocklist/view_util.rs
++++ b/app/src/ai/blocklist/view_util.rs
+@@ -394,8 +394,11 @@ pub fn usage_display_unit(app: &AppContext) -> UsageDisplayUnit {
+ 
+ /// Resolves the unit one usage figure is displayed in: dollars only when [`usage_display_unit`]
+ /// is dollars and the figure carries a cents value, so a figure without one still renders as
+-/// credits rather than blank.
++/// credits rather than blank. Without Warp accounts there are no credits to fall back to.
+ pub fn effective_usage_unit(cost_in_cents: Option<f32>, app: &AppContext) -> UsageDisplayUnit {
++    if !crate::features::has_warp_accounts() {
++        return UsageDisplayUnit::Dollars;
++    }
+     match (usage_display_unit(app), cost_in_cents) {
+         (UsageDisplayUnit::Dollars, Some(_)) => UsageDisplayUnit::Dollars,
+         (UsageDisplayUnit::Dollars, None) | (UsageDisplayUnit::Credits, Some(_) | None) => {
+diff --git a/app/src/ai/blocklist/view_util_tests.rs b/app/src/ai/blocklist/view_util_tests.rs
+index c6e1445..25cbf65 100644
+--- a/app/src/ai/blocklist/view_util_tests.rs
++++ b/app/src/ai/blocklist/view_util_tests.rs
+@@ -340,3 +340,37 @@ fn usage_estimate_never_shows_unknown_cost_as_free() {
+         None
+     );
+ }
++
++/// Zero is a price like any other: known, and in dollars.
++#[test]
++fn usage_estimate_shows_a_price_of_zero_as_zero_dollars() {
++    let free = ChargedUsageTotals {
++        input_tokens: 12_000,
++        output_tokens: 300,
++        ..Default::default()
++    };
++    let estimate = UsageEstimate::from_totals(&free).unwrap();
++    assert_eq!(estimate.text(), "~$0.00");
++    assert_eq!(estimate.label(), "Estimated cost");
++}
++
++/// A build without Warp accounts has no credits, whatever the figure, the tier and the setting.
++#[test]
++fn usage_is_never_in_credits_without_accounts() {
++    App::test((), |mut app| async move {
++        initialize_usage_unit_test_app(&mut app);
++        set_charge_unit(&mut app, ChargeUnit::Credits);
++        set_usage_display_unit(&mut app, UsageDisplayUnit::Credits);
++
++        let expected = if crate::features::has_warp_accounts() {
++            UsageDisplayUnit::Credits
++        } else {
++            UsageDisplayUnit::Dollars
++        };
++        app.read(|ctx| {
++            for cost_in_cents in [None, Some(0.0), Some(36.0)] {
++                assert_eq!(effective_usage_unit(cost_in_cents, ctx), expected);
++            }
++        });
++    });
++}
+diff --git a/app/src/ai/persisted_workspace.rs b/app/src/ai/persisted_workspace.rs
+index db891c5..2ea5673 100644
+--- a/app/src/ai/persisted_workspace.rs
++++ b/app/src/ai/persisted_workspace.rs
+@@ -163,6 +163,9 @@ impl Workspace {
+ /// the scope of various repo-based code features like codebase indexing, project rules and LSP.
+ pub struct PersistedWorkspace {
+     workspaces: HashMap<PathBuf, Workspace>,
++    /// Recorded workspaces whose directory was not there at the start and has not been visited
++    /// since.
++    unavailable_paths: HashSet<PathBuf>,
+     model_event_sender: Option<SyncSender<ModelEvent>>,
+     /// Global installation status per LSP server type.
+     #[cfg(feature = "local_fs")]
+@@ -198,25 +201,34 @@ pub enum PersistedWorkspaceEvent {
+     WorkspaceAdded { path: PathBuf },
+ }
+ 
+-/// Drops the workspaces whose directory is gone, except those with saved
+-/// language server settings, and returns their paths.
++/// What the disk says about the directory of a recorded workspace.
+ #[cfg(feature = "local_fs")]
+-fn remove_deleted_workspaces(workspaces: &mut HashMap<PathBuf, Workspace>) -> Vec<PathBuf> {
+-    let deleted: Vec<PathBuf> = workspaces
+-        .iter()
+-        .filter(|(path, workspace)| {
+-            !workspace
+-                .language_servers
+-                .values()
+-                .any(|state| *state != EnablementState::Suggested)
+-                && !path.is_dir()
+-        })
+-        .map(|(path, _)| path.clone())
+-        .collect();
+-    for path in &deleted {
+-        workspaces.remove(path);
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum WorkspaceDirectory {
++    Present,
++    Deleted,
++    /// Not there, but perhaps not deleted: an unmounted drive, an offline share, an error.
++    Unavailable,
++}
++
++#[cfg(feature = "local_fs")]
++impl WorkspaceDirectory {
++    /// Can block for as long as the file system does.
++    fn look_up(path: &Path) -> Self {
++        match path.try_exists() {
++            Ok(true) if path.is_dir() => Self::Present,
++            // A link to a directory on an unmounted drive does not "exist" but is still there.
++            Ok(false)
++                if path
++                    .symlink_metadata()
++                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
++                    && path.parent().is_some_and(Path::is_dir) =>
++            {
++                Self::Deleted
++            }
++            Ok(true | false) | Err(_) => Self::Unavailable,
++        }
+     }
+-    deleted
+ }
+ 
+ impl Entity for PersistedWorkspace {
+@@ -230,6 +242,7 @@ impl PersistedWorkspace {
+     pub fn new_for_test(_ctx: &mut ModelContext<Self>) -> Self {
+         Self {
+             workspaces: HashMap::new(),
++            unavailable_paths: HashSet::new(),
+             model_event_sender: None,
+             #[cfg(feature = "local_fs")]
+             lsp_installation_status: HashMap::new(),
+@@ -242,8 +255,7 @@ impl PersistedWorkspace {
+         model_event_sender: Option<SyncSender<ModelEvent>>,
+         ctx: &mut ModelContext<Self>,
+     ) -> Self {
+-        #[allow(unused_mut)]
+-        let mut metadata: HashMap<PathBuf, Workspace> = metadata
++        let metadata: HashMap<PathBuf, Workspace> = metadata
+             .into_iter()
+             .map(|metadata| {
+                 let path = metadata.path.clone();
+@@ -262,15 +274,6 @@ impl PersistedWorkspace {
+             })
+             .collect();
+ 
+-        // Every visited repository is recorded here (below), and no index
+-        // expires to remove it again.
+-        #[cfg(feature = "local_fs")]
+-        let deleted_paths = if crate::features::has_warp_accounts() {
+-            Vec::new()
+-        } else {
+-            remove_deleted_workspaces(&mut metadata)
+-        };
+-
+         if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
+             ctx.subscribe_to_model(&CodebaseIndexManager::handle(ctx), |me, _, event, ctx| {
+                 match event {
+@@ -354,6 +357,7 @@ impl PersistedWorkspace {
+             ctx.subscribe_to_model(&DetectedRepositories::handle(ctx), |me, _, event, ctx| {
+                 let DetectedRepositoriesEvent::DetectedGitRepo { repository, .. } = event;
+                 let repo_path = repository.as_ref(ctx).root_dir().to_local_path_lossy();
++                me.unavailable_paths.remove(&repo_path);
+ 
+                 // Creating a repository's index is what otherwise records it as a workspace.
+                 if !crate::features::has_warp_accounts()
+@@ -376,17 +380,20 @@ impl PersistedWorkspace {
+         #[allow(unused_mut)]
+         let mut result = Self {
+             workspaces: metadata,
++            unavailable_paths: HashSet::new(),
+             model_event_sender,
+             #[cfg(feature = "local_fs")]
+             lsp_installation_status: HashMap::new(),
+         };
+ 
++        // Without accounts every visited repository is recorded (above), and no index expires to
++        // remove it again.
+         #[cfg(feature = "local_fs")]
+-        result.save_to_db(
+-            deleted_paths
+-                .into_iter()
+-                .map(|repo_path| ModelEvent::DeleteCodebaseIndexMetadata { repo_path }),
+-        );
++        if !crate::features::has_warp_accounts() {
++            for path in &startup_workspace_paths {
++                Self::check_directory(path.clone(), ctx);
++            }
++        }
+ 
+         // Kick off LSP suggestion scanning for all existing workspaces so that
+         // the available-server state is fresh by the time any footer is created.
+@@ -405,6 +412,41 @@ impl PersistedWorkspace {
+         result
+     }
+ 
++    /// Looks for the directory of a recorded workspace off the main thread. One task per
++    /// workspace, so a file system that does not answer holds up no other.
++    #[cfg(feature = "local_fs")]
++    fn check_directory(path: PathBuf, ctx: &mut ModelContext<Self>) {
++        ctx.spawn(
++            blocking::unblock(move || {
++                let directory = WorkspaceDirectory::look_up(&path);
++                (path, directory)
++            }),
++            |me, (path, directory), _| me.apply_directory_check(path, directory),
++        );
++    }
++
++    /// Forgets a workspace whose directory was deleted, unless it has saved language server
++    /// settings, and stops listing one whose directory is not there.
++    #[cfg(feature = "local_fs")]
++    fn apply_directory_check(&mut self, path: PathBuf, directory: WorkspaceDirectory) {
++        let has_saved_servers = self.workspaces.get(&path).is_some_and(|workspace| {
++            workspace
++                .language_servers
++                .values()
++                .any(|state| *state != EnablementState::Suggested)
++        });
++        match directory {
++            WorkspaceDirectory::Present => {}
++            WorkspaceDirectory::Deleted if !has_saved_servers => {
++                self.workspaces.remove(&path);
++                self.save_to_db([ModelEvent::DeleteCodebaseIndexMetadata { repo_path: path }]);
++            }
++            WorkspaceDirectory::Deleted | WorkspaceDirectory::Unavailable => {
++                self.unavailable_paths.insert(path);
++            }
++        }
++    }
++
+     /// Given a repo path, enables the specified LSP server. If the workspace doesn't exist, it will be created.
+     pub fn enable_lsp_server_for_path(&mut self, path: &Path, server_type: LSPServerType) {
+         self.set_lsp_server_for_path(path, server_type, EnablementState::Yes);
+@@ -751,6 +793,7 @@ impl PersistedWorkspace {
+     /// [`PersistedWorkspaceEvent::WorkspaceAdded`] so subscribers can refresh their UI.
+     pub fn user_added_workspace(&mut self, path: PathBuf, ctx: &mut ModelContext<Self>) {
+         let now = Utc::now();
++        self.unavailable_paths.remove(&path);
+ 
+         match self.workspaces.get_mut(&path) {
+             Some(workspace) => {
+@@ -793,7 +836,14 @@ impl PersistedWorkspace {
+         ctx.emit(PersistedWorkspaceEvent::WorkspaceAdded { path });
+     }
+ 
++    /// The recorded workspaces, without those whose directory was not there at the start.
+     pub fn workspaces<'a>(&'a self) -> impl Iterator<Item = WorkspaceMetadata> + use<'a> {
++        self.recorded_workspaces()
++            .filter(|metadata| !self.unavailable_paths.contains(&metadata.path))
++    }
++
++    /// Every recorded workspace, for a caller that looks for the directories itself.
++    pub fn recorded_workspaces<'a>(&'a self) -> impl Iterator<Item = WorkspaceMetadata> + use<'a> {
+         self.workspaces
+             .values()
+             .filter(|workspace| workspace.is_persisted())
+@@ -1335,3 +1385,7 @@ pub fn all_working_directories(app: &AppContext) -> HashSet<PathBuf> {
+     }
+     working_directories
+ }
++
++#[cfg(all(test, feature = "local_fs"))]
++#[path = "persisted_workspace_tests.rs"]
++mod tests;
+diff --git a/app/src/ai/persisted_workspace_tests.rs b/app/src/ai/persisted_workspace_tests.rs
+index e69de29..ae5ea82 100644
+--- a/app/src/ai/persisted_workspace_tests.rs
++++ b/app/src/ai/persisted_workspace_tests.rs
+@@ -0,0 +1,132 @@
++use std::sync::mpsc::{Receiver, sync_channel};
++
++use super::*;
++
++fn recorded(
++    paths: &[&Path],
++    servers: HashMap<LSPServerType, EnablementState>,
++) -> (PersistedWorkspace, Receiver<ModelEvent>) {
++    let (sender, events) = sync_channel(16);
++    let workspaces = paths
++        .iter()
++        .map(|path| {
++            let workspace = Workspace {
++                metadata: WorkspaceMetadata {
++                    path: path.to_path_buf(),
++                    navigated_ts: None,
++                    modified_ts: Some(Utc::now()),
++                    queried_ts: None,
++                },
++                language_servers: servers.clone(),
++            };
++            (path.to_path_buf(), workspace)
++        })
++        .collect();
++    let model = PersistedWorkspace {
++        workspaces,
++        unavailable_paths: HashSet::new(),
++        model_event_sender: Some(sender),
++        lsp_installation_status: HashMap::new(),
++    };
++    (model, events)
++}
++
++fn check(model: &mut PersistedWorkspace, path: &Path) {
++    model.apply_directory_check(path.to_path_buf(), WorkspaceDirectory::look_up(path));
++}
++
++fn listed(model: &PersistedWorkspace) -> Vec<PathBuf> {
++    model.workspaces().map(|metadata| metadata.path).collect()
++}
++
++fn kept(model: &PersistedWorkspace) -> Vec<PathBuf> {
++    model
++        .recorded_workspaces()
++        .map(|metadata| metadata.path)
++        .collect()
++}
++
++#[test]
++fn only_a_missing_directory_in_an_existing_parent_counts_as_deleted() {
++    let dir = tempfile::tempdir().unwrap();
++    let file = dir.path().join("file");
++    std::fs::write(&file, "").unwrap();
++
++    let look_up = WorkspaceDirectory::look_up;
++    assert_eq!(look_up(dir.path()), WorkspaceDirectory::Present);
++    assert_eq!(
++        look_up(&dir.path().join("gone")),
++        WorkspaceDirectory::Deleted
++    );
++    assert_eq!(
++        look_up(&dir.path().join("drive/repo")),
++        WorkspaceDirectory::Unavailable
++    );
++    assert_eq!(look_up(&file), WorkspaceDirectory::Unavailable);
++}
++
++#[cfg(unix)]
++#[test]
++fn a_directory_that_cannot_be_examined_is_not_deleted() {
++    let dir = tempfile::tempdir().unwrap();
++    // A link to itself makes `try_exists` fail (ELOOP), also for root.
++    let looping = dir.path().join("loop");
++    std::os::unix::fs::symlink(&looping, &looping).unwrap();
++    assert!(looping.join("repo").try_exists().is_err());
++    assert_eq!(
++        WorkspaceDirectory::look_up(&looping.join("repo")),
++        WorkspaceDirectory::Unavailable
++    );
++
++    let dangling = dir.path().join("link");
++    std::os::unix::fs::symlink(dir.path().join("drive/repo"), &dangling).unwrap();
++    assert_eq!(
++        WorkspaceDirectory::look_up(&dangling),
++        WorkspaceDirectory::Unavailable
++    );
++}
++
++#[test]
++fn a_deleted_workspace_is_forgotten() {
++    let dir = tempfile::tempdir().unwrap();
++    let gone = dir.path().join("gone");
++    let (mut model, events) = recorded(&[dir.path(), &gone], HashMap::new());
++
++    check(&mut model, dir.path());
++    check(&mut model, &gone);
++
++    assert_eq!(kept(&model), [dir.path()]);
++    assert_eq!(listed(&model), [dir.path()]);
++    assert!(matches!(
++        events.try_recv(),
++        Ok(ModelEvent::DeleteCodebaseIndexMetadata { repo_path }) if repo_path == gone
++    ));
++    assert!(events.try_recv().is_err());
++}
++
++#[test]
++fn an_unavailable_workspace_is_kept_but_not_listed() {
++    let dir = tempfile::tempdir().unwrap();
++    let unmounted = dir.path().join("drive/repo");
++    let (mut model, events) = recorded(&[&unmounted], HashMap::new());
++
++    check(&mut model, &unmounted);
++
++    assert_eq!(kept(&model), [unmounted]);
++    assert!(listed(&model).is_empty());
++    assert!(events.try_recv().is_err());
++}
++
++#[test]
++fn saved_language_server_settings_outlive_the_directory() {
++    let dir = tempfile::tempdir().unwrap();
++    let gone = dir.path().join("gone");
++    let servers = HashMap::from([(LSPServerType::RustAnalyzer, EnablementState::Yes)]);
++    let (mut model, events) = recorded(&[&gone], servers);
++
++    check(&mut model, &gone);
++
++    assert_eq!(kept(&model), [gone]);
++    assert!(listed(&model).is_empty());
++    assert!(events.try_recv().is_err());
++}
+diff --git a/app/src/ai_assistant/utils.rs b/app/src/ai_assistant/utils.rs
+index 30ed60f..1750bb7 100644
+--- a/app/src/ai_assistant/utils.rs
++++ b/app/src/ai_assistant/utils.rs
+@@ -4,8 +4,8 @@ use pathfinder_color::ColorU;
+ use warp_core::ui::appearance::Appearance;
+ use warp_core::ui::theme::color::internal_colors;
+ use warpui::elements::{
+-    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, HighlightedHyperlink, Icon,
+-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text,
++    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Empty, Flex, HighlightedHyperlink,
++    Icon, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text,
+ };
+ use warpui::platform::Cursor;
+ use warpui::ui_components::button::ButtonVariant;
+@@ -313,6 +313,10 @@ pub fn render_request_limit_info(
+     app: &AppContext,
+     appearance: &Appearance,
+ ) -> Box<dyn Element> {
++    // Without Warp accounts there are no credits to count.
++    if !crate::features::has_warp_accounts() {
++        return Empty::new().finish();
++    }
+     let text_color: ColorU =
+         internal_colors::text_sub(appearance.theme(), appearance.theme().background());
+ 
+diff --git a/app/src/terminal/input/repos/data_source.rs b/app/src/terminal/input/repos/data_source.rs
+index 8a6a161..c6676b0 100644
+--- a/app/src/terminal/input/repos/data_source.rs
++++ b/app/src/terminal/input/repos/data_source.rs
+@@ -53,7 +53,7 @@ impl AsyncDataSource for RepoMenuDataSource {
+         app: &AppContext,
+     ) -> BoxFuture<'static, Result<Vec<QueryResult<Self::Action>>, DataSourceRunErrorWrapper>> {
+         let workspace_paths: Vec<PathBuf> = PersistedWorkspace::as_ref(app)
+-            .workspaces()
++            .recorded_workspaces()
+             .map(|m| m.path)
+             .collect();
+ 
