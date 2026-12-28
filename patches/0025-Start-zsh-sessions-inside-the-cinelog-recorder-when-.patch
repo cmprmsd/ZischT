@@ -1,0 +1,483 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Mon, 28 Dec 2026 06:05:27 +0100
+Subject: [PATCH] Start zsh sessions inside the cinelog recorder when it is
+ installed
+
+cinelog records a shell by running it on a PTY of its own, and its zsh
+plugin starts that recorder with an exec from .zshrc. The bootstrap script
+sources .zshrc itself, so the exec replaced the shell in the middle of its
+bootstrap and the session never became ready.
+
+The terminal now starts the recorder as the PTY's child and lets it start
+the shell: `cinelog rec -- <zsh> -l -g --no-rcs`. Everything the terminal
+types reaches the recorded shell, whose plugin finds the recorder as its
+parent and marks the commands. The recorder is looked for at
+${ZIM_HOME:-~/.zim}/modules/cinelog/bin/cinelog, ~/.local/bin/cinelog and
+on PATH; ZISCHT_SESSION_RECORDER overrides that with a path, or with `off`.
+The setting session.record_with_cinelog (default true) turns it off.
+Nothing changes without cinelog and for other shells.
+---
+ .../terminal/local_tty/terminal_manager.rs    |  11 ++
+ app/src/terminal/session_settings.rs          |  10 ++
+ crates/warp_terminal/src/local_tty/mod.rs     |   7 ++
+ .../src/local_tty/session_recorder.rs         | 112 ++++++++++++++++++
+ .../src/local_tty/session_recorder_tests.rs   |  79 ++++++++++++
+ crates/warp_terminal/src/local_tty/unix.rs    |  43 +++++--
+ .../warp_terminal/src/local_tty/unix_tests.rs |  75 ++++++++++++
+ 7 files changed, 328 insertions(+), 9 deletions(-)
+ create mode 100644 crates/warp_terminal/src/local_tty/session_recorder.rs
+ create mode 100644 crates/warp_terminal/src/local_tty/session_recorder_tests.rs
+
+diff --git a/app/src/terminal/local_tty/terminal_manager.rs b/app/src/terminal/local_tty/terminal_manager.rs
+index 6259bb6..f8ada5b 100644
+--- a/app/src/terminal/local_tty/terminal_manager.rs
++++ b/app/src/terminal/local_tty/terminal_manager.rs
+@@ -1276,6 +1276,16 @@ impl<S> TerminalManager<S> {
+                 .reuse_existing_control_master
+                 .value();
+ 
++        // A session recorder (cinelog) records a shell from outside, on a PTY of its own. It
++        // has to be the process this PTY starts: started from the user's rcfiles it would
++        // replace the shell in the middle of the bootstrap.
++        #[cfg(unix)]
++        let session_recorder = (*SessionSettings::as_ref(ctx).record_with_cinelog)
++            .then(warp_terminal::local_tty::session_recorder::find)
++            .flatten();
++        #[cfg(not(unix))]
++        let session_recorder = None;
++
+         let size: SizeInfo = model.lock().block_list().size().to_owned();
+         let options = PtyOptions {
+             size,
+@@ -1288,6 +1298,7 @@ impl<S> TerminalManager<S> {
+             shell_debug_mode: is_shell_debug_mode_enabled,
+             honor_ps1: is_honor_ps1_enabled,
+             node_version_chip_enabled,
++            session_recorder,
+             close_fds: true,
+         };
+ 
+diff --git a/app/src/terminal/session_settings.rs b/app/src/terminal/session_settings.rs
+index 1be22ce..773105f 100644
+--- a/app/src/terminal/session_settings.rs
++++ b/app/src/terminal/session_settings.rs
+@@ -296,6 +296,16 @@ define_settings_group!(SessionSettings, settings: [
+         toml_path: "session.new_session_shell_override",
+         description: "The shell to use when opening a new session.",
+     }
++    record_with_cinelog: RecordWithCinelog {
++        type: bool,
++        default: true,
++        supported_platforms: SupportedPlatforms::OR(SupportedPlatforms::MAC.into(), SupportedPlatforms::LINUX.into()),
++        sync_to_cloud: SyncToCloud::Never,
++        surface: settings::SettingSurfaces::GUI,
++        private: false,
++        toml_path: "session.record_with_cinelog",
++        description: "Whether new zsh sessions start inside the cinelog recorder when cinelog is installed.",
++    },
+     honor_ps1: HonorPS1 {
+         type: bool,
+         default: false,
+diff --git a/crates/warp_terminal/src/local_tty/mod.rs b/crates/warp_terminal/src/local_tty/mod.rs
+index 7677429..ebc1895 100644
+--- a/crates/warp_terminal/src/local_tty/mod.rs
++++ b/crates/warp_terminal/src/local_tty/mod.rs
+@@ -9,6 +9,8 @@ pub mod mio_channel;
+ pub mod recorder;
+ #[cfg(unix)]
+ pub mod server;
++#[cfg(unix)]
++pub mod session_recorder;
+ pub mod shell;
+ pub mod spawner;
+ #[cfg(unix)]
+@@ -104,5 +106,10 @@ pub struct PtyOptions {
+     /// `false`, the shell bootstrap skips the per-prompt `node --version` detection
+     /// (gated via the `WARP_PROMPT_NODE_VERSION_ENABLED` env var).
+     pub node_version_chip_enabled: bool,
++    /// The session recorder (`cinelog`) to start a zsh session in, if any: the recorder is
++    /// the PTY's child and runs the shell on a PTY of its own, so the bootstrap reaches the
++    /// recorded shell. See [`session_recorder`].
++    #[serde(default)]
++    pub session_recorder: Option<PathBuf>,
+     pub close_fds: bool,
+ }
+diff --git a/crates/warp_terminal/src/local_tty/session_recorder.rs b/crates/warp_terminal/src/local_tty/session_recorder.rs
+new file mode 100644
+index 0000000..337fb0f
+--- /dev/null
++++ b/crates/warp_terminal/src/local_tty/session_recorder.rs
+@@ -0,0 +1,112 @@
++//! Starting a session inside a session recorder.
++//!
++//! [cinelog](https://github.com/cmprmsd/cinelog) records a shell by running it on a PTY of
++//! its own. Its zsh plugin starts the recorder with an `exec` from the user's `.zshrc`, which
++//! cannot work here: the bootstrap script sources `.zshrc` itself, so that `exec` would
++//! replace the shell in the middle of its bootstrap. Instead the terminal starts the
++//! recorder as the PTY's child, and the recorder starts the shell the way the terminal
++//! would have: `cinelog rec -- <zsh> -l -g --no-rcs`. Everything the terminal types then
++//! reaches the recorded shell, whose cinelog plugin finds its recorder as its parent and
++//! does not start a second one.
++//!
++//! The recorder never fails the session: when it cannot record (kill switch, full disk, a
++//! tty that is already recorded) it execs the shell with the same arguments.
++
++use std::ffi::OsString;
++use std::os::unix::fs::PermissionsExt;
++use std::path::{Path, PathBuf};
++
++use crate::shell::ShellType;
++
++/// Overrides the lookup: the recorder's path, or `off` (or empty) for none.
++pub const SESSION_RECORDER_ENV: &str = "ZISCHT_SESSION_RECORDER";
++
++const RECORDER_NAME: &str = "cinelog";
++
++fn is_executable_file(path: &Path) -> bool {
++    std::fs::metadata(path).is_ok_and(|md| md.is_file() && md.permissions().mode() & 0o111 != 0)
++}
++
++/// The places the recorder is installed to, in the order its own plugin looks: the zim
++/// module's binary, the link `cinelog install` makes, then `PATH`.
++fn candidates(
++    home: Option<PathBuf>,
++    zim_home: Option<PathBuf>,
++    path: Option<OsString>,
++) -> Vec<PathBuf> {
++    let mut all = Vec::new();
++    let zim_home = zim_home
++        .filter(|p| p.is_absolute())
++        .or_else(|| home.as_ref().map(|h| h.join(".zim")));
++    if let Some(zim_home) = zim_home {
++        all.push(
++            zim_home
++                .join("modules")
++                .join(RECORDER_NAME)
++                .join("bin")
++                .join(RECORDER_NAME),
++        );
++    }
++    if let Some(home) = &home {
++        all.push(home.join(".local").join("bin").join(RECORDER_NAME));
++    }
++    if let Some(path) = path {
++        all.extend(
++            std::env::split_paths(&path)
++                .filter(|dir| dir.is_absolute())
++                .map(|dir| dir.join(RECORDER_NAME)),
++        );
++    }
++    all
++}
++
++fn find_in(
++    overridden: Option<OsString>,
++    home: Option<PathBuf>,
++    zim_home: Option<PathBuf>,
++    path: Option<OsString>,
++) -> Option<PathBuf> {
++    if let Some(value) = overridden {
++        if value.is_empty() || value == "off" {
++            return None;
++        }
++        let path = PathBuf::from(value);
++        return (path.is_absolute() && is_executable_file(&path)).then_some(path);
++    }
++    candidates(home, zim_home, path)
++        .into_iter()
++        .find(|candidate| is_executable_file(candidate))
++}
++
++/// The installed session recorder, if any. A few `stat` calls; nothing is run.
++pub fn find() -> Option<PathBuf> {
++    find_in(
++        std::env::var_os(SESSION_RECORDER_ENV),
++        std::env::var_os("HOME").map(PathBuf::from),
++        std::env::var_os("ZIM_HOME").map(PathBuf::from),
++        std::env::var_os("PATH"),
++    )
++}
++
++/// The recorder's arguments that start `shell` as the terminal would have, or `None` when
++/// sessions of this shell are not started in the recorder (it records zsh).
++///
++/// `-l` makes the shell a login shell, as the leading `-` of the direct start does; `-g
++/// --no-rcs` are the terminal's own arguments (see
++/// `arguments_for_session_spawning_command`).
++pub(super) fn recorder_args(shell_type: ShellType, shell: &Path) -> Option<Vec<OsString>> {
++    (shell_type == ShellType::Zsh).then(|| {
++        vec![
++            "rec".into(),
++            "--".into(),
++            shell.as_os_str().to_owned(),
++            "-l".into(),
++            "-g".into(),
++            "--no-rcs".into(),
++        ]
++    })
++}
++
++#[cfg(test)]
++#[path = "session_recorder_tests.rs"]
++mod tests;
+diff --git a/crates/warp_terminal/src/local_tty/session_recorder_tests.rs b/crates/warp_terminal/src/local_tty/session_recorder_tests.rs
+new file mode 100644
+index 0000000..70aa9ac
+--- /dev/null
++++ b/crates/warp_terminal/src/local_tty/session_recorder_tests.rs
+@@ -0,0 +1,79 @@
++use std::os::unix::fs::PermissionsExt;
++
++use super::*;
++
++fn executable(dir: &Path, rel: &str) -> PathBuf {
++    let path = dir.join(rel);
++    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
++    std::fs::write(&path, "#!/bin/sh\n").unwrap();
++    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
++    path
++}
++
++#[test]
++fn finds_the_module_binary_before_the_link_and_path() {
++    let tmp = tempfile::tempdir().unwrap();
++    let home = tmp.path().join("home");
++    let on_path = executable(tmp.path(), "bin/cinelog");
++    let path = Some(tmp.path().join("bin").into_os_string());
++    assert_eq!(
++        find_in(None, Some(home.clone()), None, path.clone()),
++        Some(on_path)
++    );
++
++    let link = executable(&home, ".local/bin/cinelog");
++    assert_eq!(
++        find_in(None, Some(home.clone()), None, path.clone()),
++        Some(link)
++    );
++
++    let module = executable(&home, ".zim/modules/cinelog/bin/cinelog");
++    assert_eq!(
++        find_in(None, Some(home.clone()), None, path.clone()),
++        Some(module)
++    );
++
++    let zim = tmp.path().join("zim");
++    let other = executable(&zim, "modules/cinelog/bin/cinelog");
++    assert_eq!(find_in(None, Some(home), Some(zim), path), Some(other));
++}
++
++#[test]
++fn nothing_installed_means_no_recorder() {
++    let tmp = tempfile::tempdir().unwrap();
++    // A directory and a non-executable file of that name do not count.
++    std::fs::create_dir_all(tmp.path().join(".local/bin/cinelog")).unwrap();
++    std::fs::create_dir_all(tmp.path().join("bin")).unwrap();
++    std::fs::write(tmp.path().join("bin/cinelog"), "").unwrap();
++    let path = Some(tmp.path().join("bin").into_os_string());
++    assert_eq!(find_in(None, Some(tmp.path().to_owned()), None, path), None);
++}
++
++#[test]
++fn the_override_wins_and_can_switch_it_off() {
++    let tmp = tempfile::tempdir().unwrap();
++    let home = tmp.path().join("home");
++    executable(&home, ".local/bin/cinelog");
++    let mine = executable(tmp.path(), "mine");
++
++    let find = |value: &str| find_in(Some(value.into()), Some(home.clone()), None, None);
++    assert_eq!(find(mine.to_str().unwrap()), Some(mine.clone()));
++    assert_eq!(find("off"), None);
++    assert_eq!(find(""), None);
++    assert_eq!(find("relative/cinelog"), None);
++    assert_eq!(find(tmp.path().join("missing").to_str().unwrap()), None);
++}
++
++#[test]
++fn only_zsh_starts_in_the_recorder() {
++    let args = recorder_args(ShellType::Zsh, Path::new("/usr/bin/zsh")).unwrap();
++    assert_eq!(
++        args,
++        ["rec", "--", "/usr/bin/zsh", "-l", "-g", "--no-rcs"].map(OsString::from)
++    );
++    assert_eq!(recorder_args(ShellType::Bash, Path::new("/bin/bash")), None);
++    assert_eq!(
++        recorder_args(ShellType::Fish, Path::new("/usr/bin/fish")),
++        None
++    );
++}
+diff --git a/crates/warp_terminal/src/local_tty/unix.rs b/crates/warp_terminal/src/local_tty/unix.rs
+index c963640..cba401c 100644
+--- a/crates/warp_terminal/src/local_tty/unix.rs
++++ b/crates/warp_terminal/src/local_tty/unix.rs
+@@ -240,6 +240,7 @@ pub(super) fn spawn(options: PtyOptions) -> Result<PtySpawnInfo> {
+         shell_debug_mode,
+         honor_ps1,
+         node_version_chip_enabled,
++        session_recorder,
+         close_fds,
+     } = options;
+     let shell_starter = match shell_starter {
+@@ -261,6 +262,7 @@ pub(super) fn spawn(options: PtyOptions) -> Result<PtySpawnInfo> {
+         shell_debug_mode,
+         honor_ps1,
+         node_version_chip_enabled,
++        session_recorder,
+     );
+ 
+     spawn_command_in_pty(command, &size, close_fds)
+@@ -282,18 +284,40 @@ fn build_host_shell_command(
+     shell_debug_mode: bool,
+     honor_ps1: bool,
+     node_version_chip_enabled: bool,
++    session_recorder: Option<PathBuf>,
+ ) -> Command {
+     let pw = resolve_current_user();
+ 
+-    log::info!(
+-        "Starting shell {}",
+-        shell_starter.logical_shell_path().display()
+-    );
+-
+-    let mut builder = Command::new(shell_starter.logical_shell_path());
+-    for arg in shell_starter.args() {
+-        builder.arg(arg);
+-    }
++    let recorded = session_recorder.and_then(|recorder| {
++        super::session_recorder::recorder_args(
++            shell_starter.shell_type(),
++            shell_starter.logical_shell_path(),
++        )
++        .map(|args| (recorder, args))
++    });
++    let mut builder = match recorded {
++        Some((recorder, args)) => {
++            log::info!(
++                "Starting shell {} in the session recorder {}",
++                shell_starter.logical_shell_path().display(),
++                recorder.display()
++            );
++            let mut builder = Command::new(recorder);
++            builder.args(args);
++            builder
++        }
++        None => {
++            log::info!(
++                "Starting shell {}",
++                shell_starter.logical_shell_path().display()
++            );
++            let mut builder = Command::new(shell_starter.logical_shell_path());
++            for arg in shell_starter.args() {
++                builder.arg(arg);
++            }
++            builder
++        }
++    };
+ 
+     // Support an overridden home directory for integration tests, which
+     // should execute in a more hermetic environment than one where the home
+@@ -792,6 +816,7 @@ fn spawn_docker_sandbox(
+         shell_debug_mode,
+         honor_ps1,
+         node_version_chip_enabled,
++        session_recorder: _,
+         close_fds,
+     } = options;
+ 
+diff --git a/crates/warp_terminal/src/local_tty/unix_tests.rs b/crates/warp_terminal/src/local_tty/unix_tests.rs
+index 690ea99..6ed4b8d 100644
+--- a/crates/warp_terminal/src/local_tty/unix_tests.rs
++++ b/crates/warp_terminal/src/local_tty/unix_tests.rs
+@@ -23,6 +23,7 @@ fn host_bash_command_sets_history_size_sentinels() {
+         false,
+         false,
+         true,
++        None,
+     );
+ 
+     assert_eq!(
+@@ -55,6 +56,7 @@ fn host_non_bash_command_does_not_set_history_size_sentinels() {
+         false,
+         false,
+         true,
++        None,
+     );
+ 
+     assert_eq!(env_value(&command, "HISTFILESIZE"), None);
+@@ -95,3 +97,76 @@ fn docker_sandbox_command_sets_history_size_sentinels() {
+         Some(Some(BASH_HISTORY_SIZE_SENTINEL.to_owned()))
+     );
+ }
++
++fn host_zsh_command(session_recorder: Option<&str>) -> Command {
++    build_host_shell_command(
++        DirectShellStarter::new_for_test(
++            ShellType::Zsh,
++            PathBuf::from("/bin/zsh"),
++            vec!["-c".into(), "exec -a -zsh '/bin/zsh' -g --no-rcs".into()],
++        ),
++        None,
++        HashMap::new(),
++        None,
++        false,
++        false,
++        false,
++        false,
++        true,
++        session_recorder.map(PathBuf::from),
++    )
++}
++
++fn program_and_args(command: &Command) -> Vec<String> {
++    std::iter::once(command.get_program())
++        .chain(command.get_args())
++        .map(|arg| arg.to_string_lossy().into_owned())
++        .collect()
++}
++
++#[test]
++fn host_zsh_command_starts_in_the_session_recorder() {
++    let command = host_zsh_command(Some("/opt/cinelog"));
++    assert_eq!(
++        program_and_args(&command),
++        [
++            "/opt/cinelog",
++            "rec",
++            "--",
++            "/bin/zsh",
++            "-l",
++            "-g",
++            "--no-rcs"
++        ]
++    );
++    // The recorded shell is still the session's shell.
++    assert_eq!(
++        env_value(&command, "SHELL"),
++        Some(Some("/bin/zsh".to_owned()))
++    );
++}
++
++#[test]
++fn host_zsh_command_without_a_session_recorder_is_unchanged() {
++    assert_eq!(
++        program_and_args(&host_zsh_command(None)),
++        ["/bin/zsh", "-c", "exec -a -zsh '/bin/zsh' -g --no-rcs"]
++    );
++}
++
++#[test]
++fn host_bash_command_ignores_the_session_recorder() {
++    let command = build_host_shell_command(
++        shell_starter(ShellType::Bash, "/bin/bash"),
++        None,
++        HashMap::new(),
++        None,
++        false,
++        false,
++        false,
++        false,
++        true,
++        Some(PathBuf::from("/opt/cinelog")),
++    );
++    assert_eq!(program_and_args(&command), ["/bin/bash"]);
++}

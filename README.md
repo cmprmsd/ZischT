@@ -49,12 +49,20 @@ ZISCHT_BUILD_DISTRO=debian scripts/in-container.sh scripts/make-deb-rpm.sh
 - [docs/quickstart.md](docs/quickstart.md): from the installed packages to a first answer from the agent, in six steps. Start here; nothing is configured after installation.
 - [docs/server.md](docs/server.md): the full guide. It covers installation, configuration of the server and its providers, the first run, and the features.
 
+## Session recording with cinelog
+
+[cinelog](https://github.com/cmprmsd/cinelog) records zsh sessions as searchable casts. On its own it replaces the shell with its recorder from `.zshrc`, which a terminal that bootstraps its shells (as ZischT does for blocks) cannot survive. ZischT therefore starts the recorder itself: when cinelog is installed, a new zsh tab runs as `cinelog rec -- zsh …`, and the terminal bootstraps the recorded shell through it. Blocks, completions, the agent and the ssh integration work as without cinelog.
+
+- cinelog is looked for at `${ZIM_HOME:-~/.zim}/modules/cinelog/bin/cinelog`, then `~/.local/bin/cinelog`, then on `PATH`. Nothing changes when it is not installed, and for shells other than zsh.
+- `session.record_with_cinelog = false` in the terminal's `settings.toml` turns it off. The environment variable `ZISCHT_SESSION_RECORDER` overrides the lookup for one start of the terminal: a path to the recorder, or `off`.
+- After `ssh host` in a recorded tab, cinelog records every command typed on the remote host as its own entry, with its output and the remote user and host, from the hooks of ZischT's ssh integration. Nothing is installed on the remote host. This needs a cinelog with terminal-hook support (its `record.terminal_hooks`); an older cinelog records, but writes the terminal's bootstrap traffic into the cast.
+
 ## Source code
 
 The complete corresponding source of both packages is this repository:
 
 - the server: `server/`;
-- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/` (24 patches), applied in order with `git am`;
+- the terminal: Warp's source at the commit named in `upstream.lock` (github.com/warpdotdev/warp) plus the patch series in `patches/` (25 patches), applied in order with `git am`;
 - the packaging and build scripts: `packaging/`, `scripts/`, `docker/`; the logo sources and generators: `branding/`.
 
 The terminal package also carries its patches and the upstream commit id in `/usr/share/doc/zischt/patches/` (`upstream-commit`), so the source matching an installed binary can be rebuilt from Warp's public repository.
