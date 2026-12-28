@@ -55,7 +55,7 @@ ZISCHT_BUILD_DISTRO=debian scripts/in-container.sh scripts/make-deb-rpm.sh
 
 - cinelog is looked for at `${ZIM_HOME:-~/.zim}/modules/cinelog/bin/cinelog`, then `~/.local/bin/cinelog`, then on `PATH`. Nothing changes when it is not installed, and for shells other than zsh.
 - `session.record_with_cinelog = false` in the terminal's `settings.toml` turns it off. The environment variable `ZISCHT_SESSION_RECORDER` overrides the lookup for one start of the terminal: a path to the recorder, or `off`.
-- After `ssh host` in a recorded tab, cinelog records every command typed on the remote host as its own entry, with its output and the remote user and host, from the hooks of ZischT's ssh integration. Nothing is installed on the remote host. This needs a cinelog with terminal-hook support (its `record.terminal_hooks`); an older cinelog records, but writes the terminal's bootstrap traffic into the cast.
+- After `ssh host` in a recorded tab, cinelog records every command typed on the remote host as its own entry, with its output and the remote user and host, from the hooks of ZischT's ssh integration. Nothing is installed on the remote host. Every block starts and ends with cinelog's right-aligned `Begin [time]` / `End   [time]` line, on remote hosts too. This needs cinelog 1.3.0 or newer (its `record.terminal_hooks`); an older cinelog records, but writes the terminal's bootstrap traffic into the cast.
 
 ## Source code
 
