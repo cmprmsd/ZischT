@@ -799,6 +799,11 @@ fn config_dir_is_absolute_not_the_root_and_not_also_in_env() {
 fn helpers_on_a_claude_code_model_are_named_for_the_warning() {
     let config = Config::from_toml(CLAUDE).unwrap();
     assert_eq!(config.claude_code_helpers().as_deref(), Some("cc/sonnet"));
+    // Nobody named it for the helpers: they are skipped, not run on it.
+    assert!(config.helpers_skipped());
+    let named = format!("{CLAUDE}\n[helpers]\nmodel = \"cc/sonnet\"\n");
+    assert!(!Config::from_toml(&named).unwrap().helpers_skipped());
+    assert!(!Config::from_toml(MINIMAL).unwrap().helpers_skipped());
     let off = format!("{CLAUDE}\n[helpers]\nenabled = false\n");
     assert_eq!(Config::from_toml(&off).unwrap().claude_code_helpers(), None);
     assert_eq!(
@@ -1011,4 +1016,116 @@ fn the_sample_configuration_loads_with_the_researched_prices() {
             "{id}"
         );
     }
+}
+
+#[test]
+fn a_file_without_providers_and_default_model_is_the_unconfigured_server() {
+    for text in [
+        "",
+        "listen = \"127.0.0.1:9000\"\n[helpers]\nautomatic = true\n",
+    ] {
+        let config = Config::from_toml(text).unwrap();
+        assert!(!config.is_configured());
+        assert_eq!(config.default_model, "zischt/unconfigured");
+        assert_eq!(config.model_ids(), ["zischt/unconfigured"]);
+        assert_eq!(config.claude_code_helpers(), None);
+    }
+    assert_eq!(
+        Config::from_toml("listen = \"127.0.0.1:9000\"")
+            .unwrap()
+            .listen,
+        "127.0.0.1:9000".parse().unwrap()
+    );
+    // The rules for the address hold without providers too.
+    assert!(matches!(
+        Config::from_toml("listen = \"0.0.0.0:8787\"").unwrap_err(),
+        ConfigError::TokenRequired
+    ));
+    assert!(Config::from_toml(MINIMAL).unwrap().is_configured());
+}
+
+#[test]
+fn providers_need_a_default_model_and_a_default_model_needs_providers() {
+    let without_default = MINIMAL.replace("default_model = \"melious/glm-5.3\"\n", "");
+    let error = Config::from_toml(&without_default).unwrap_err().to_string();
+    assert!(error.starts_with("default_model is required"), "{error}");
+    let error = Config::from_toml("default_model = \"a/b\"")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "at least one [[providers]] entry is required");
+}
+
+#[test]
+fn the_unconfigured_kind_cannot_be_named_in_a_file() {
+    let text = "default_model = \"a/b\"\n[[providers]]\nname = \"a\"\nkind = \"unconfigured\"\n[[providers.models]]\nid = \"b\"\n";
+    assert!(matches!(
+        Config::from_toml(text).unwrap_err(),
+        ConfigError::Parse(_)
+    ));
+}
+
+#[test]
+fn a_missing_file_is_the_unconfigured_server_and_an_unreadable_one_an_error() {
+    let dir = std::env::temp_dir().join(format!("zischt-config-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!Config::load_or_unconfigured(&dir.join("none.toml"))
+        .unwrap()
+        .is_configured());
+    assert!(matches!(
+        Config::load(&dir.join("none.toml")).unwrap_err(),
+        ConfigError::Read { .. }
+    ));
+    // A directory is not a file that does not exist.
+    assert!(matches!(
+        Config::load_or_unconfigured(&dir).unwrap_err(),
+        ConfigError::Read { .. }
+    ));
+    std::fs::write(dir.join("bad.toml"), "default_model = ").unwrap();
+    assert!(matches!(
+        Config::load_or_unconfigured(&dir.join("bad.toml")).unwrap_err(),
+        ConfigError::Parse(_)
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn claude_token(extra: &str) -> Result<Config, ConfigError> {
+    Config::from_toml(&format!(
+        "default_model = \"cc/sonnet\"\n[[providers]]\nname = \"cc\"\nkind = \"claude-code\"\n{extra}\n[[providers.models]]\nid = \"sonnet\"\n"
+    ))
+}
+
+#[test]
+fn a_claude_code_token_is_kept_out_of_debug_output_and_checked() {
+    let config = claude_token("oauth_token = \"sk-ant-oat01-secret\"").unwrap();
+    assert_eq!(
+        config.providers[0].oauth_token.as_deref(),
+        Some("sk-ant-oat01-secret")
+    );
+    assert!(!format!("{config:?}").contains("secret"));
+    for bad in [
+        "oauth_token = \"\"",
+        "oauth_token = \"two words\"",
+        "oauth_token = \"line\\nbreak\"",
+    ] {
+        let error = claude_token(bad).unwrap_err().to_string();
+        assert!(
+            error.contains("oauth_token must be visible ASCII"),
+            "{error}"
+        );
+        assert!(!error.contains("two words"), "{error}");
+    }
+    let error = claude_token("oauth_token = \"x\"\nenv = [\"CLAUDE_CODE_OAUTH_TOKEN\"]")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("use one of them"), "{error}");
+    let error = Config::from_toml(&with_top("").replace(
+        "base_url = \"https://api.melious.ai/v1\"",
+        "base_url = \"https://api.melious.ai/v1\"\noauth_token = \"x\"",
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("oauth_token is only a setting of kind"),
+        "{error}"
+    );
 }

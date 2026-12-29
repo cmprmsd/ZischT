@@ -80,8 +80,7 @@ fn app(token: Option<&str>) -> (axum::Router, Hub, DriveStore) {
     let drive = DriveStore::open_in_memory().unwrap();
     let hub = Hub::new();
     let app = router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: zischt_server::admin::Live::new(config, providers),
         drive: drive.clone(),
         capture: None,
         hub: hub.clone(),

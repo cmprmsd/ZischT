@@ -1,0 +1,3444 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 29 Dec 2026 11:54:23 +0100
+Subject: [PATCH] Add a settings page for the server's model providers
+
+Settings > Agents > Models lists the providers of the local server, adds
+Claude Code, Melious or any OpenAI-compatible endpoint, edits and removes
+them, chooses the default and the helpers model, and asks the server to
+check a provider. The page edits the server's config.toml in place (0600,
+comments and unknown settings kept), asks the server to read it again and
+puts the file back when the server refuses it. With a server on another
+machine the page only lists and checks.
+---
+ app/src/settings_view/mod.rs                  |   19 +
+ app/src/settings_view/mod_tests.rs            |    2 +
+ .../model_providers/config_file.rs            |  737 ++++++++
+ .../model_providers/config_file_tests.rs      |  497 +++++
+ app/src/settings_view/model_providers/mod.rs  | 1625 +++++++++++++++++
+ .../settings_view/model_providers/presets.rs  |  143 ++
+ .../settings_view/model_providers/server.rs   |  180 ++
+ .../model_providers/server_tests.rs           |   45 +
+ app/src/settings_view/settings_page.rs        |    3 +
+ 9 files changed, 3251 insertions(+)
+ create mode 100644 app/src/settings_view/model_providers/config_file.rs
+ create mode 100644 app/src/settings_view/model_providers/config_file_tests.rs
+ create mode 100644 app/src/settings_view/model_providers/mod.rs
+ create mode 100644 app/src/settings_view/model_providers/presets.rs
+ create mode 100644 app/src/settings_view/model_providers/server.rs
+ create mode 100644 app/src/settings_view/model_providers/server_tests.rs
+
+diff --git a/app/src/settings_view/mod.rs b/app/src/settings_view/mod.rs
+index 6c190cc..68b4e5c 100644
+--- a/app/src/settings_view/mod.rs
++++ b/app/src/settings_view/mod.rs
+@@ -20,6 +20,7 @@ use nav::{SettingsNavItem, SettingsUmbrella};
+ use pathfinder_geometry::vector::Vector2F;
+ use privacy_page::{PrivacyPageView, PrivacyPageViewEvent};
+ use referrals_page::{ReferralsPageEvent, ReferralsPageView};
++use model_providers::ModelProvidersPageView;
+ use scripting_page::ScriptingSettingsPageView;
+ use settings_file_footer::{SettingsFooterKind, SettingsFooterMouseStates, render_footer};
+ use settings_page::{
+@@ -100,6 +101,7 @@ pub(crate) mod handoff_environment_creation_modal;
+ mod join_teams_modal;
+ pub mod keybindings;
+ mod knowledge_page;
++mod model_providers;
+ mod main_page;
+ pub mod mcp_servers;
+ pub mod mcp_servers_page;
+@@ -325,6 +327,9 @@ pub enum SettingsSection {
+     Warpify,
+     // ── Agents umbrella subpages ──
+     WarpAgent,
++    /// The model providers of the user's own server (the build without
++    /// Warp accounts only).
++    ModelProviders,
+     AgentProfiles,
+     AgentMCPServers,
+     Knowledge,
+@@ -342,6 +347,10 @@ impl SettingsSection {
+     /// referrals, hosted sharing and cloud agents are left out when the build
+     /// has no Warp accounts.
+     pub fn is_available(self) -> bool {
++        if self == SettingsSection::ModelProviders {
++            // Warp's own servers are not configured by their users.
++            return !crate::features::has_warp_accounts();
++        }
+         crate::features::has_warp_accounts()
+             || !matches!(
+                 self,
+@@ -368,6 +377,7 @@ impl Display for SettingsSection {
+             SettingsSection::Scripting => write!(f, "Scripting"),
+             SettingsSection::WarpDrive => write!(f, "Drive"),
+             SettingsSection::WarpAgent => write!(f, "Agent"),
++            SettingsSection::ModelProviders => write!(f, "Models"),
+             SettingsSection::Warpify => write!(f, "Shell integration"),
+             SettingsSection::AgentProfiles => write!(f, "Profiles"),
+             SettingsSection::AgentMCPServers => write!(f, "MCP servers"),
+@@ -415,6 +425,7 @@ impl SettingsSection {
+             Self::WarpDrive => "Warp Drive",
+             Self::Warpify => "Warpify",
+             Self::WarpAgent => "Warp Agent",
++            Self::ModelProviders => "Models",
+             Self::AgentProfiles => "Profiles",
+             Self::AgentMCPServers => "MCP servers",
+             Self::Knowledge => "Knowledge",
+@@ -452,6 +463,7 @@ impl SettingsSection {
+             "Warpify" => Self::Warpify,
+             // "Oz" and "AI" are older names for what is now the Warp Agent page.
+             "Warp Agent" | "Oz" | "AI" => Self::WarpAgent,
++            "Models" => Self::ModelProviders,
+             "Profiles" | "AgentProfiles" => Self::AgentProfiles,
+             // "MCP Servers" named the standalone page before it moved under the
+             // Agents umbrella; it differs from the current slug only by casing.
+@@ -1174,6 +1186,7 @@ macro_rules! update_page {
+             SettingsPageViewHandle::Privacy(handle) => $ctx.update_view(handle, $update),
+             SettingsPageViewHandle::Referrals(handle) => $ctx.update_view(handle, $update),
+             SettingsPageViewHandle::Scripting(handle) => $ctx.update_view(handle, $update),
++            SettingsPageViewHandle::ModelProviders(handle) => $ctx.update_view(handle, $update),
+             SettingsPageViewHandle::WarpAgent(handle) => $ctx.update_view(handle, $update),
+             SettingsPageViewHandle::AgentProfiles(handle) => $ctx.update_view(handle, $update),
+             SettingsPageViewHandle::Knowledge(handle) => $ctx.update_view(handle, $update),
+@@ -1393,9 +1406,13 @@ impl SettingsView {
+             me.handle_menu_event(event, ctx);
+         });
+ 
++        let model_providers_page_handle =
++            ctx.add_typed_action_view(ModelProvidersPageView::new);
++
+         let mut settings_pages = vec![
+             SettingsPage::new(main_page_handle),
+             SettingsPage::new(warp_agent_page_handle),
++            SettingsPage::new(model_providers_page_handle),
+             SettingsPage::new(agent_profiles_page_handle),
+             SettingsPage::new(knowledge_page_handle),
+             SettingsPage::new(cli_agents_page_handle),
+@@ -1434,6 +1451,7 @@ impl SettingsView {
+                 "Agents",
+                 vec![
+                     SettingsSection::WarpAgent,
++                    SettingsSection::ModelProviders,
+                     SettingsSection::AgentProfiles,
+                     SettingsSection::AgentMCPServers,
+                     SettingsSection::Knowledge,
+@@ -2172,6 +2190,7 @@ impl SettingsView {
+             SettingsPageViewHandle::Warpify(v) => v.as_ref(app).should_render(app),
+             SettingsPageViewHandle::Referrals(v) => v.as_ref(app).should_render(app),
+             SettingsPageViewHandle::Scripting(v) => v.as_ref(app).should_render(app),
++            SettingsPageViewHandle::ModelProviders(v) => v.as_ref(app).should_render(app),
+             SettingsPageViewHandle::WarpAgent(v) => v.as_ref(app).should_render(app),
+             SettingsPageViewHandle::AgentProfiles(v) => v.as_ref(app).should_render(app),
+             SettingsPageViewHandle::Knowledge(v) => v.as_ref(app).should_render(app),
+diff --git a/app/src/settings_view/mod_tests.rs b/app/src/settings_view/mod_tests.rs
+index 11645b7..009f10f 100644
+--- a/app/src/settings_view/mod_tests.rs
++++ b/app/src/settings_view/mod_tests.rs
+@@ -140,6 +140,7 @@ const ALL_SECTIONS: &[SettingsSection] = &[
+     SettingsSection::WarpDrive,
+     SettingsSection::Warpify,
+     SettingsSection::WarpAgent,
++    SettingsSection::ModelProviders,
+     SettingsSection::AgentProfiles,
+     SettingsSection::AgentMCPServers,
+     SettingsSection::Knowledge,
+@@ -179,6 +180,7 @@ fn all_sections_list_is_exhaustive() {
+             | SettingsSection::WarpDrive
+             | SettingsSection::Warpify
+             | SettingsSection::WarpAgent
++            | SettingsSection::ModelProviders
+             | SettingsSection::AgentProfiles
+             | SettingsSection::AgentMCPServers
+             | SettingsSection::Knowledge
+diff --git a/app/src/settings_view/model_providers/config_file.rs b/app/src/settings_view/model_providers/config_file.rs
+new file mode 100644
+index 0000000..f1481da
+--- /dev/null
++++ b/app/src/settings_view/model_providers/config_file.rs
+@@ -0,0 +1,737 @@
++//! Reads and edits `zischt-server`'s configuration file for the settings
++//! page.
++//!
++//! The file stays the user's: an edit changes the settings the page shows
++//! and leaves everything else as it is, comments, order and settings the
++//! page does not know included. Whether an edited file is valid is the
++//! server's decision (it is asked to reload it); the checks here only catch
++//! what would make the form itself meaningless.
++//!
++//! Nothing in this module returns or logs a secret: a view says where a
++//! provider's key or token comes from, and an error names a place.
++
++use std::io::Write as _;
++use std::path::{Path, PathBuf};
++
++use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
++
++use super::presets::{Preset, Prices};
++
++/// The variable a `claude-code` provider's token is passed in.
++const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Kind {
++    /// An OpenAI-compatible HTTP endpoint.
++    OpenAi,
++    /// The `claude` command-line client on the server's machine.
++    ClaudeCode,
++    /// A kind the page does not edit (`scripted`).
++    Other,
++}
++
++impl Kind {
++    fn of(table: &Table) -> Kind {
++        match table.get("kind").and_then(Item::as_str) {
++            None | Some("openai") => Kind::OpenAi,
++            Some("claude-code") => Kind::ClaudeCode,
++            Some(_) => Kind::Other,
++        }
++    }
++
++    pub fn label(self) -> &'static str {
++        match self {
++            Kind::OpenAi => "OpenAI-compatible",
++            Kind::ClaudeCode => "Claude Code",
++            Kind::Other => "other",
++        }
++    }
++}
++
++/// Where a provider's key or token comes from.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Secret {
++    None,
++    /// Written in the file.
++    InFile,
++    /// The value of this variable of the server's environment.
++    FromEnv(String),
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ModelEntry {
++    pub id: String,
++    pub display_name: Option<String>,
++    pub context_window: Option<u32>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ProviderEntry {
++    pub name: String,
++    pub kind: Kind,
++    pub base_url: Option<String>,
++    pub command: Option<String>,
++    pub secret: Secret,
++    pub models: Vec<ModelEntry>,
++}
++
++impl ProviderEntry {
++    /// "<provider>/<model>" of every model.
++    pub fn model_ids(&self) -> impl Iterator<Item = String> + '_ {
++        self.models
++            .iter()
++            .map(move |model| format!("{}/{}", self.name, model.id))
++    }
++}
++
++/// Which model the one-shot helpers (titles, command search, commit text) use.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Helpers {
++    Off,
++    /// The default model.
++    Default,
++    /// "<provider>/<model>".
++    Model(String),
++}
++
++/// What the page shows of a file.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct ConfigView {
++    pub providers: Vec<ProviderEntry>,
++    pub default_model: Option<String>,
++    pub helpers: Option<Helpers>,
++}
++
++impl ConfigView {
++    pub fn helpers(&self) -> Helpers {
++        self.helpers.clone().unwrap_or(Helpers::Default)
++    }
++
++    /// Whether `id` ("<provider>/<model>") is a Claude Code model.
++    pub fn is_claude_code(&self, id: &str) -> bool {
++        self.providers.iter().any(|provider| {
++            provider.kind == Kind::ClaudeCode && provider.model_ids().any(|m| m == id)
++        })
++    }
++
++    /// The models the helpers can be given: those of OpenAI-compatible
++    /// providers (a fresh `claude` per call is too slow for a helper), and
++    /// the one that is set, whatever it is.
++    pub fn helper_model_ids(&self) -> Vec<String> {
++        let set = match self.helpers() {
++            Helpers::Model(id) => Some(id),
++            _ => None,
++        };
++        self.model_ids()
++            .into_iter()
++            .filter(|id| !self.is_claude_code(id) || set.as_ref() == Some(id))
++            .collect()
++    }
++
++    /// Whether the helpers are left to a default model that is a Claude
++    /// Code one: the server then runs none of them.
++    pub fn helpers_skipped(&self) -> bool {
++        self.helpers() == Helpers::Default
++            && self
++                .default_model
++                .as_deref()
++                .is_some_and(|default| self.is_claude_code(default))
++    }
++
++    /// "<provider>/<model>" of every model, in file order.
++    pub fn model_ids(&self) -> Vec<String> {
++        self.providers
++            .iter()
++            .flat_map(ProviderEntry::model_ids)
++            .collect()
++    }
++}
++
++/// What to do with a provider's key or token.
++#[derive(Clone, PartialEq, Eq)]
++pub enum SecretEdit {
++    /// Leave it as the file has it.
++    Keep,
++    /// Write this value into the file.
++    Set(String),
++}
++
++// A secret never reaches a log through a derived Debug.
++impl std::fmt::Debug for SecretEdit {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self {
++            SecretEdit::Keep => "Keep",
++            SecretEdit::Set(_) => "Set(<redacted>)",
++        })
++    }
++}
++
++/// A provider as the form holds it.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ProviderEdit {
++    /// The provider being changed; `None` adds one.
++    pub original_name: Option<String>,
++    pub name: String,
++    pub kind: Kind,
++    /// OpenAI-compatible only.
++    pub base_url: String,
++    /// Claude Code only; empty leaves the server's default (`claude`).
++    pub command: String,
++    /// Claude Code only, and only written for a new provider.
++    pub config_dir: Option<String>,
++    pub secret: SecretEdit,
++    pub models: Vec<ModelEntry>,
++    /// Where a new model's prices and its `vision` flag come from.
++    pub preset: Option<Preset>,
++}
++
++/// The file's text as a document. The error names the line, never its text.
++fn parse(text: &str) -> Result<DocumentMut, String> {
++    text.parse::<DocumentMut>().map_err(|error| {
++        let line = error
++            .span()
++            .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
++        match line {
++            Some(line) => format!("The configuration file is not valid TOML (line {line})."),
++            None => "The configuration file is not valid TOML.".to_owned(),
++        }
++    })
++}
++
++const NOT_TABLES: &str = "The providers in the configuration file are not written as \
++                          [[providers]] tables; edit the file by hand.";
++
++fn providers(doc: &DocumentMut) -> Result<Option<&ArrayOfTables>, String> {
++    match doc.get("providers") {
++        None => Ok(None),
++        Some(item) => item
++            .as_array_of_tables()
++            .map(Some)
++            .ok_or_else(|| NOT_TABLES.to_owned()),
++    }
++}
++
++fn models(provider: &Table) -> impl Iterator<Item = &Table> {
++    provider
++        .get("models")
++        .and_then(Item::as_array_of_tables)
++        .into_iter()
++        .flat_map(ArrayOfTables::iter)
++}
++
++fn text_of(table: &Table, key: &str) -> Option<String> {
++    table.get(key).and_then(Item::as_str).map(str::to_owned)
++}
++
++fn entry(provider: &Table) -> ProviderEntry {
++    let kind = Kind::of(provider);
++    let secret = match kind {
++        Kind::ClaudeCode => {
++            let names_token = provider
++                .get("env")
++                .and_then(Item::as_array)
++                .is_some_and(|env| env.iter().any(|var| var.as_str() == Some(CLAUDE_TOKEN_ENV)));
++            if provider.contains_key("oauth_token") {
++                Secret::InFile
++            } else if names_token {
++                Secret::FromEnv(CLAUDE_TOKEN_ENV.to_owned())
++            } else {
++                Secret::None
++            }
++        }
++        _ => {
++            if provider.contains_key("api_key") {
++                Secret::InFile
++            } else {
++                text_of(provider, "api_key_env").map_or(Secret::None, Secret::FromEnv)
++            }
++        }
++    };
++    ProviderEntry {
++        name: text_of(provider, "name").unwrap_or_default(),
++        kind,
++        base_url: text_of(provider, "base_url"),
++        command: text_of(provider, "command"),
++        secret,
++        models: models(provider)
++            .map(|model| ModelEntry {
++                id: text_of(model, "id").unwrap_or_default(),
++                display_name: text_of(model, "display_name"),
++                context_window: model
++                    .get("context_window")
++                    .and_then(Item::as_integer)
++                    .and_then(|window| u32::try_from(window).ok()),
++            })
++            .collect(),
++    }
++}
++
++/// What the page shows of `text`.
++pub fn view(text: &str) -> Result<ConfigView, String> {
++    let doc = parse(text)?;
++    let providers = providers(&doc)?
++        .into_iter()
++        .flat_map(ArrayOfTables::iter)
++        .map(entry)
++        .collect();
++    let helpers = doc.get("helpers").and_then(Item::as_table).map(|helpers| {
++        if helpers.get("enabled").and_then(Item::as_bool) == Some(false) {
++            Helpers::Off
++        } else {
++            text_of(helpers, "model").map_or(Helpers::Default, Helpers::Model)
++        }
++    });
++    Ok(ConfigView {
++        providers,
++        default_model: doc
++            .get("default_model")
++            .and_then(Item::as_str)
++            .map(str::to_owned),
++        helpers,
++    })
++}
++
++/// What is wrong with the form, in the user's words; `None` when the server
++/// can be asked.
++pub fn problem(edit: &ProviderEdit, others: &[ProviderEntry]) -> Option<String> {
++    let name = edit.name.as_str();
++    if name.trim().is_empty() {
++        return Some("Give the provider a name.".to_owned());
++    }
++    if name.contains('/') || name.trim() != name {
++        return Some(
++            "The name must not contain \"/\" and must not start or end with a space.".to_owned(),
++        );
++    }
++    let taken = others
++        .iter()
++        .any(|other| other.name == name && edit.original_name.as_deref() != Some(name));
++    if taken {
++        return Some(format!("There is already a provider named {name}."));
++    }
++    match edit.kind {
++        Kind::OpenAi => {
++            let url = edit.base_url.as_str();
++            if !(url.starts_with("http://") || url.starts_with("https://")) {
++                return Some("The address must start with http:// or https://.".to_owned());
++            }
++        }
++        Kind::ClaudeCode => {
++            let command = edit.command.as_str();
++            if command.trim() != command || (command.contains('/') && !command.starts_with('/')) {
++                return Some(
++                    "The command is a program name or an absolute path, without spaces around it."
++                        .to_owned(),
++                );
++            }
++        }
++        Kind::Other => return Some("This kind of provider is edited in the file.".to_owned()),
++    }
++    if let SecretEdit::Set(secret) = &edit.secret
++        && secret.chars().any(|c| c.is_whitespace() || c.is_control())
++    {
++        return Some("The key must be one line without spaces.".to_owned());
++    }
++    if edit.models.is_empty() {
++        return Some("List at least one model.".to_owned());
++    }
++    for (index, model) in edit.models.iter().enumerate() {
++        let id = model.id.as_str();
++        if id.chars().any(|c| c.is_whitespace() || c.is_control()) || id.starts_with('-') {
++            return Some(format!(
++                "The model id {id:?} must not contain spaces or start with \"-\"."
++            ));
++        }
++        if edit.models[..index].iter().any(|other| other.id == id) {
++            return Some(format!("The model {id} is listed twice."));
++        }
++        if model.context_window.is_some_and(|window| window < 2048) {
++            return Some(format!(
++                "The context window of {id} must be at least 2048 tokens."
++            ));
++        }
++    }
++    None
++}
++
++fn price_table(prices: &Prices) -> Table {
++    let mut table = Table::new();
++    table["input"] = value(prices.0);
++    table["output"] = value(prices.1);
++    for (key, price) in [
++        ("cache_read", prices.2),
++        ("cache_write", prices.3),
++        ("cache_write_1h", prices.4),
++    ] {
++        if let Some(price) = price {
++            table[key] = value(price);
++        }
++    }
++    table
++}
++
++/// The table of `model`: the one the provider has for that id, with
++/// whatever else it holds, or a new one with the preset's prices.
++fn model_table(model: &ModelEntry, existing: Option<&Table>, preset: Option<Preset>) -> Table {
++    let mut table = match existing {
++        Some(existing) => existing.clone(),
++        None => {
++            let mut table = Table::new();
++            table["id"] = value(model.id.as_str());
++            if let Some(known) = preset.and_then(|preset| preset.model(&model.id)) {
++                if known.vision {
++                    table["vision"] = value(true);
++                }
++                table["price"] = Item::Table(price_table(&known.price));
++                if let Some((above, prices)) = &known.price_long {
++                    let mut long = Table::new();
++                    long["above_prompt_tokens"] = value(i64::from(*above));
++                    for (key, item) in price_table(prices).iter() {
++                        long[key] = item.clone();
++                    }
++                    table["price_long"] = Item::Table(long);
++                }
++            }
++            table
++        }
++    };
++    set_or_remove(&mut table, "display_name", model.display_name.as_deref());
++    match model.context_window {
++        Some(window) => set_before_tables(&mut table, "context_window", value(i64::from(window))),
++        None => {
++            table.remove("context_window");
++        }
++    }
++    table
++}
++
++/// Sets `key`, keeping a value that is already there in its place; a new
++/// key goes before the table's sub-tables, where TOML needs it.
++fn set_before_tables(table: &mut Table, key: &str, item: Item) {
++    if let Some(existing) = table.get_mut(key) {
++        // Keep a comment that follows the old value.
++        let decor = existing.as_value().map(|old| old.decor().clone());
++        *existing = item;
++        if let (Some(decor), Some(new)) = (decor, existing.as_value_mut()) {
++            *new.decor_mut() = decor;
++        }
++        return;
++    }
++    let tables: Vec<(String, Item)> = table
++        .iter()
++        .filter(|(_, item)| item.is_table() || item.is_array_of_tables())
++        .map(|(key, item)| (key.to_owned(), item.clone()))
++        .collect();
++    for (key, _) in &tables {
++        table.remove(key);
++    }
++    table.insert(key, item);
++    for (key, item) in tables {
++        table.insert(&key, item);
++    }
++}
++
++fn set_or_remove(table: &mut Table, key: &str, text: Option<&str>) {
++    match text.filter(|text| !text.is_empty()) {
++        Some(text) => set_before_tables(table, key, value(text)),
++        None => {
++            table.remove(key);
++        }
++    }
++}
++
++/// `text` with the provider of `edit` added or changed.
++pub fn apply_provider(text: &str, edit: &ProviderEdit) -> Result<String, String> {
++    let mut doc = parse(text)?;
++    let before = view(text)?;
++    if let Some(problem) = problem(edit, &before.providers) {
++        return Err(problem);
++    }
++    let index = match &edit.original_name {
++        Some(original) => Some(
++            before
++                .providers
++                .iter()
++                .position(|provider| &provider.name == original)
++                .ok_or_else(|| format!("The file no longer has a provider named {original}."))?,
++        ),
++        None => None,
++    };
++    let existing = match index {
++        Some(index) => providers(&doc)?.and_then(|all| all.get(index)).cloned(),
++        None => None,
++    };
++    let is_new = existing.is_none();
++    let mut table = existing.unwrap_or_default();
++
++    set_before_tables(&mut table, "name", value(edit.name.as_str()));
++    match edit.kind {
++        Kind::OpenAi => {
++            set_before_tables(&mut table, "base_url", value(edit.base_url.as_str()));
++            if let SecretEdit::Set(key) = &edit.secret {
++                table.remove("api_key_env");
++                set_or_remove(&mut table, "api_key", Some(key));
++            }
++            if is_new && let Some(rate) = edit.preset.and_then(Preset::price_usd_rate) {
++                set_before_tables(&mut table, "price_usd_rate", value(rate));
++            }
++        }
++        Kind::ClaudeCode => {
++            set_before_tables(&mut table, "kind", value("claude-code"));
++            set_or_remove(&mut table, "command", Some(edit.command.as_str()));
++            if is_new {
++                set_or_remove(&mut table, "config_dir", edit.config_dir.as_deref());
++            }
++            if let SecretEdit::Set(token) = &edit.secret {
++                // The token of the file replaces one passed through `env`:
++                // the server takes one of them.
++                let mut emptied = false;
++                if let Some(env) = table.get_mut("env").and_then(Item::as_array_mut) {
++                    env.retain(|var| var.as_str() != Some(CLAUDE_TOKEN_ENV));
++                    // The spacing of the entry that went must not stay behind.
++                    env.fmt();
++                    emptied = env.is_empty();
++                }
++                if emptied {
++                    table.remove("env");
++                }
++                set_or_remove(&mut table, "oauth_token", Some(token));
++            }
++        }
++        Kind::Other => {}
++    }
++
++    let mut model_tables = ArrayOfTables::new();
++    for model in &edit.models {
++        let existing =
++            models(&table).find(|old| old.get("id").and_then(Item::as_str) == Some(&model.id));
++        model_tables.push(model_table(model, existing, edit.preset));
++    }
++    table.remove("models");
++    table.insert("models", Item::ArrayOfTables(model_tables));
++
++    let all = doc
++        .entry("providers")
++        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
++        .as_array_of_tables_mut()
++        .ok_or_else(|| NOT_TABLES.to_owned())?;
++    match index.and_then(|index| all.get_mut(index)) {
++        Some(slot) => *slot = table,
++        None => all.push(table),
++    }
++
++    if let Some(original) = edit
++        .original_name
++        .as_deref()
++        .filter(|name| *name != edit.name)
++    {
++        rename_references(&mut doc, original, &edit.name);
++    }
++    settle(&mut doc);
++    Ok(doc.to_string())
++}
++
++/// `text` without the provider `name`.
++pub fn remove_provider(text: &str, name: &str) -> Result<String, String> {
++    let mut doc = parse(text)?;
++    let before = view(text)?;
++    let index = before
++        .providers
++        .iter()
++        .position(|provider| provider.name == name)
++        .ok_or_else(|| format!("The file no longer has a provider named {name}."))?;
++    let now_empty = {
++        let all = doc
++            .get_mut("providers")
++            .and_then(Item::as_array_of_tables_mut)
++            .ok_or_else(|| NOT_TABLES.to_owned())?;
++        all.remove(index);
++        all.is_empty()
++    };
++    if now_empty {
++        doc.remove("providers");
++    }
++    settle(&mut doc);
++    Ok(doc.to_string())
++}
++
++/// `text` with `model` ("<provider>/<model>") as the default model.
++pub fn set_default_model(text: &str, model: &str) -> Result<String, String> {
++    let mut doc = parse(text)?;
++    let before = view(text)?;
++    if !before.model_ids().iter().any(|id| id == model) {
++        return Err(format!("The file no longer lists the model {model}."));
++    }
++    doc["default_model"] = value(model);
++    settle(&mut doc);
++    Ok(doc.to_string())
++}
++
++/// `text` with the helpers switched off, on the default model, or on `model`.
++pub fn set_helpers(text: &str, helpers: &Helpers) -> Result<String, String> {
++    let mut doc = parse(text)?;
++    if let Helpers::Model(model) = helpers
++        && !view(text)?.model_ids().iter().any(|id| id == model)
++    {
++        return Err(format!("The file no longer lists the model {model}."));
++    }
++    let table = doc
++        .entry("helpers")
++        .or_insert(Item::Table(Table::new()))
++        .as_table_mut()
++        .ok_or_else(|| "[helpers] in the configuration file is not a table.".to_owned())?;
++    match helpers {
++        Helpers::Off => {
++            table["enabled"] = value(false);
++        }
++        Helpers::Default => {
++            table.remove("enabled");
++            table.remove("model");
++        }
++        Helpers::Model(model) => {
++            table.remove("enabled");
++            table["model"] = value(model.as_str());
++        }
++    }
++    if table.is_empty() {
++        doc.remove("helpers");
++    }
++    Ok(doc.to_string())
++}
++
++/// Follows a provider's new name in the settings that name its models.
++fn rename_references(doc: &mut DocumentMut, from: &str, to: &str) {
++    let renamed = |model: &str| {
++        model
++            .strip_prefix(from)
++            .and_then(|rest| rest.strip_prefix('/'))
++            .map(|id| format!("{to}/{id}"))
++    };
++    if let Some(model) = doc
++        .get("default_model")
++        .and_then(Item::as_str)
++        .and_then(renamed)
++    {
++        doc["default_model"] = value(model);
++    }
++    if let Some(helpers) = doc.get_mut("helpers").and_then(Item::as_table_mut)
++        && let Some(model) = helpers
++            .get("model")
++            .and_then(Item::as_str)
++            .and_then(renamed)
++    {
++        helpers["model"] = value(model);
++    }
++}
++
++/// Brings the settings that name a model in line with the models there are
++/// after an edit, so the server takes the file:
++/// - the default model, when it is gone or was never set, becomes the first
++///   model; without any model there is none (a server that is not set up);
++/// - a helpers model that is gone falls back to the default model.
++fn settle(doc: &mut DocumentMut) {
++    let Ok(now) = view(&doc.to_string()) else {
++        return;
++    };
++    let ids = now.model_ids();
++    let default = match now
++        .default_model
++        .clone()
++        .filter(|model| ids.contains(model))
++    {
++        Some(model) => Some(model),
++        None => ids.first().cloned(),
++    };
++    match &default {
++        Some(model) => {
++            if doc.get("default_model").and_then(Item::as_str) != Some(model) {
++                doc["default_model"] = value(model.as_str());
++            }
++        }
++        None => {
++            doc.remove("default_model");
++        }
++    }
++    if let Some(Helpers::Model(model)) = &now.helpers
++        && !ids.contains(model)
++        && let Some(helpers) = doc.get_mut("helpers").and_then(Item::as_table_mut)
++    {
++        helpers.remove("model");
++        if helpers.is_empty() {
++            doc.remove("helpers");
++        }
++    }
++}
++
++/// Where the server looks for its configuration when it is not told:
++/// `$XDG_CONFIG_HOME/zischt-server/config.toml`.
++pub fn default_path() -> PathBuf {
++    let base = std::env::var_os("XDG_CONFIG_HOME")
++        .filter(|dir| !dir.is_empty())
++        .map(PathBuf::from)
++        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
++        .unwrap_or_else(|| PathBuf::from(".config"));
++    base.join("zischt-server").join("config.toml")
++}
++
++/// The state directory the page suggests for a Claude Code provider's own
++/// client state: the server's unit may write there, and the Claude Code
++/// state the user works with interactively stays untouched.
++pub fn default_claude_config_dir() -> Option<String> {
++    let base = std::env::var_os("XDG_STATE_HOME")
++        .filter(|dir| !dir.is_empty())
++        .map(PathBuf::from)
++        .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state")))?;
++    Some(
++        base.join("zischt-server")
++            .join("claude")
++            .to_string_lossy()
++            .into_owned(),
++    )
++}
++
++/// The file's text; `None` when there is no file yet.
++pub fn read(path: &Path) -> std::io::Result<Option<String>> {
++    match std::fs::read_to_string(path) {
++        Ok(text) => Ok(Some(text)),
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
++        Err(error) => Err(error),
++    }
++}
++
++/// Writes `text` as the file at `path`, readable by the user only (it may
++/// hold a key): to a temporary file beside it, then renamed over it, so a
++/// reader never sees half a file. A missing directory is created (0700). A
++/// symbolic link at `path` is followed, so a linked dotfile stays linked.
++pub fn write(path: &Path, text: &str) -> std::io::Result<()> {
++    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
++    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
++    let dir = target
++        .parent()
++        .filter(|dir| !dir.as_os_str().is_empty())
++        .ok_or_else(|| std::io::Error::other("the configuration path has no directory"))?;
++    std::fs::DirBuilder::new()
++        .recursive(true)
++        .mode(0o700)
++        .create(dir)?;
++    let temporary = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
++    let _ = std::fs::remove_file(&temporary);
++    let written = (|| {
++        let mut file = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .mode(0o600)
++            .open(&temporary)?;
++        file.write_all(text.as_bytes())?;
++        file.sync_all()?;
++        std::fs::rename(&temporary, &target)
++    })();
++    if written.is_err() {
++        let _ = std::fs::remove_file(&temporary);
++    }
++    written
++}
++
++#[cfg(test)]
++#[path = "config_file_tests.rs"]
++mod tests;
+diff --git a/app/src/settings_view/model_providers/config_file_tests.rs b/app/src/settings_view/model_providers/config_file_tests.rs
+new file mode 100644
+index 0000000..74ce410
+--- /dev/null
++++ b/app/src/settings_view/model_providers/config_file_tests.rs
+@@ -0,0 +1,497 @@
++use super::*;
++
++const FILE: &str = r#"# My server.
++listen = "127.0.0.1:8787"
++default_model = "melious/glm-5.3"
++
++[helpers]
++model = "melious/glm-5.3-flash"   # the small one
++
++# Melious, paid in euros.
++[[providers]]
++name = "melious"
++base_url = "https://api.melious.ai/v1"
++api_key_env = "MELIOUS_API_KEY"   # in the env file
++price_usd_rate = 1.07
++idle_timeout_secs = 90
++
++[[providers.models]]
++id = "glm-5.3"
++display_name = "GLM 5.3"
++context_window = 128000   # not verified
++[providers.models.price]
++input = 1.00
++output = 3.00
++
++[[providers.models]]
++id = "glm-5.3-flash"
++
++[[providers]]
++name = "local"
++base_url = "http://127.0.0.1:11434/v1"
++[[providers.models]]
++id = "llama3"
++context_window = 8192
++"#;
++
++fn model(id: &str, display_name: Option<&str>, context_window: Option<u32>) -> ModelEntry {
++    ModelEntry {
++        id: id.to_owned(),
++        display_name: display_name.map(str::to_owned),
++        context_window,
++    }
++}
++
++fn openai(original: Option<&str>, name: &str, url: &str, models: Vec<ModelEntry>) -> ProviderEdit {
++    ProviderEdit {
++        original_name: original.map(str::to_owned),
++        name: name.to_owned(),
++        kind: Kind::OpenAi,
++        base_url: url.to_owned(),
++        command: String::new(),
++        config_dir: None,
++        secret: SecretEdit::Keep,
++        models,
++        preset: None,
++    }
++}
++
++fn claude(models: Vec<ModelEntry>) -> ProviderEdit {
++    ProviderEdit {
++        original_name: None,
++        name: "claude".to_owned(),
++        kind: Kind::ClaudeCode,
++        base_url: String::new(),
++        command: "/usr/bin/claude".to_owned(),
++        config_dir: Some("/home/me/.local/state/zischt-server/claude".to_owned()),
++        secret: SecretEdit::Keep,
++        models,
++        preset: Some(Preset::ClaudeCode),
++    }
++}
++
++#[test]
++fn a_file_is_shown_with_where_its_secrets_come_from() {
++    let shown = view(FILE).unwrap();
++    assert_eq!(shown.default_model.as_deref(), Some("melious/glm-5.3"));
++    assert_eq!(
++        shown.helpers(),
++        Helpers::Model("melious/glm-5.3-flash".to_owned())
++    );
++    assert_eq!(shown.providers.len(), 2);
++    let melious = &shown.providers[0];
++    assert_eq!(melious.kind, Kind::OpenAi);
++    assert_eq!(
++        melious.base_url.as_deref(),
++        Some("https://api.melious.ai/v1")
++    );
++    assert_eq!(
++        melious.secret,
++        Secret::FromEnv("MELIOUS_API_KEY".to_owned())
++    );
++    assert_eq!(
++        melious.models,
++        [
++            model("glm-5.3", Some("GLM 5.3"), Some(128_000)),
++            model("glm-5.3-flash", None, None)
++        ]
++    );
++    assert_eq!(shown.providers[1].secret, Secret::None);
++    assert_eq!(
++        shown.model_ids(),
++        ["melious/glm-5.3", "melious/glm-5.3-flash", "local/llama3"]
++    );
++}
++
++#[test]
++fn an_empty_file_has_nothing_and_the_helpers_default() {
++    let shown = view("").unwrap();
++    assert_eq!(shown, ConfigView::default());
++    assert_eq!(shown.helpers(), Helpers::Default);
++}
++
++#[test]
++fn a_file_that_is_not_toml_is_named_by_line_and_never_quoted() {
++    let error = view("default_model = \"a/b\"\napi_key = sk-secret-value\n").unwrap_err();
++    assert_eq!(error, "The configuration file is not valid TOML (line 2).");
++    let error = view("providers = [{ name = \"a\" }]\n").unwrap_err();
++    assert!(error.contains("[[providers]] tables"), "{error}");
++}
++
++#[test]
++fn the_first_provider_makes_a_file_the_server_takes() {
++    let mut edit = openai(
++        None,
++        "melious",
++        "https://api.melious.ai/v1",
++        vec![
++            model("glm-5.3", Some("GLM 5.3"), Some(128_000)),
++            model("my-own", None, None),
++        ],
++    );
++    edit.secret = SecretEdit::Set("sk-secret".to_owned());
++    edit.preset = Some(Preset::Melious);
++    let text = apply_provider("", &edit).unwrap();
++    assert_eq!(
++        text,
++        r#"default_model = "melious/glm-5.3"
++
++[[providers]]
++name = "melious"
++base_url = "https://api.melious.ai/v1"
++api_key = "sk-secret"
++price_usd_rate = 1.07
++
++[[providers.models]]
++id = "glm-5.3"
++display_name = "GLM 5.3"
++context_window = 128000
++
++[providers.models.price]
++input = 1.0
++output = 3.0
++cache_read = 0.2
++
++[[providers.models]]
++id = "my-own"
++"#
++    );
++    let shown = view(&text).unwrap();
++    assert_eq!(shown.providers[0].secret, Secret::InFile);
++    // An OpenAI-compatible provider leaves the helpers as they are.
++    assert_eq!(shown.helpers, None);
++}
++
++#[test]
++fn claude_code_gets_its_settings_and_prices_and_its_helpers_are_skipped() {
++    let mut edit = claude(vec![model(
++        "claude-haiku-5-5",
++        Some("Claude Haiku 5.5"),
++        Some(150_000),
++    )]);
++    edit.secret = SecretEdit::Set("sk-ant-oat01-secret".to_owned());
++    let text = apply_provider("", &edit).unwrap();
++    assert_eq!(
++        text,
++        r#"default_model = "claude/claude-haiku-5-5"
++
++[[providers]]
++name = "claude"
++kind = "claude-code"
++command = "/usr/bin/claude"
++config_dir = "/home/me/.local/state/zischt-server/claude"
++oauth_token = "sk-ant-oat01-secret"
++
++[[providers.models]]
++id = "claude-haiku-5-5"
++vision = true
++display_name = "Claude Haiku 5.5"
++context_window = 150000
++
++[providers.models.price]
++input = 0.1
++output = 0.5
++cache_read = 0.01
++cache_write = 0.125
++cache_write_1h = 0.2
++
++[providers.models.price_long]
++above_prompt_tokens = 100000
++input = 0.5
++output = 2.5
++cache_read = 0.05
++cache_write = 0.625
++cache_write_1h = 1.0
++"#
++    );
++    // Nothing is written for the helpers: the server skips them by itself.
++    let shown = view(&text).unwrap();
++    assert_eq!(shown.helpers, None);
++    assert!(shown.helpers_skipped());
++    assert!(shown.helper_model_ids().is_empty());
++}
++
++#[test]
++fn claude_code_beside_another_default_leaves_the_helpers_alone() {
++    let text = apply_provider(FILE, &claude(vec![model("sonnet", None, None)])).unwrap();
++    let shown = view(&text).unwrap();
++    assert_eq!(shown.default_model.as_deref(), Some("melious/glm-5.3"));
++    assert_eq!(
++        shown.helpers(),
++        Helpers::Model("melious/glm-5.3-flash".to_owned())
++    );
++    assert_eq!(shown.providers[2].kind, Kind::ClaudeCode);
++    assert_eq!(shown.providers[2].secret, Secret::None);
++    // Everything that was there is still there, to the letter.
++    assert!(text.starts_with(FILE), "{text}");
++}
++
++#[test]
++fn the_helpers_can_be_given_models_of_other_providers_only() {
++    let both = apply_provider(FILE, &claude(vec![model("sonnet", None, None)])).unwrap();
++    let shown = view(&both).unwrap();
++    assert!(!shown.helpers_skipped());
++    assert!(
++        shown
++            .helper_model_ids()
++            .iter()
++            .all(|id| !id.starts_with("claude/"))
++    );
++    assert!(
++        shown
++            .helper_model_ids()
++            .contains(&"melious/glm-5.3".to_owned())
++    );
++
++    // A Claude Code model somebody wrote into the file is shown as set.
++    let named = set_helpers(&both, &Helpers::Model("claude/sonnet".to_owned())).unwrap();
++    let shown = view(&named).unwrap();
++    assert!(
++        shown
++            .helper_model_ids()
++            .contains(&"claude/sonnet".to_owned())
++    );
++    assert!(!shown.helpers_skipped());
++
++    // Left to a Claude Code default, the helpers are skipped; nothing is written.
++    let default = set_helpers(&both, &Helpers::Default).unwrap();
++    let alone = remove_provider(&remove_provider(&default, "melious").unwrap(), "local").unwrap();
++    let shown = view(&alone).unwrap();
++    assert_eq!(shown.default_model.as_deref(), Some("claude/sonnet"));
++    assert_eq!(shown.helpers, None);
++    assert!(shown.helpers_skipped());
++}
++
++#[test]
++fn an_edit_keeps_comments_prices_and_settings_the_page_does_not_know() {
++    let mut edit = openai(
++        Some("melious"),
++        "melious",
++        "https://api.melious.ai/v2",
++        vec![
++            model("glm-5.3", Some("GLM"), Some(100_000)),
++            model("new-one", None, Some(64_000)),
++        ],
++    );
++    edit.preset = None;
++    let text = apply_provider(FILE, &edit).unwrap();
++    for kept in [
++        "# My server.",
++        "# Melious, paid in euros.",
++        "api_key_env = \"MELIOUS_API_KEY\"   # in the env file",
++        "idle_timeout_secs = 90",
++        "price_usd_rate = 1.07",
++        "context_window = 100000   # not verified",
++        "[providers.models.price]\ninput = 1.00\noutput = 3.00",
++        "name = \"local\"",
++        "id = \"llama3\"",
++    ] {
++        assert!(text.contains(kept), "{kept:?} is gone from:\n{text}");
++    }
++    assert!(text.contains("base_url = \"https://api.melious.ai/v2\""));
++    assert!(text.contains("display_name = \"GLM\""));
++    assert!(!text.contains("glm-5.3-flash\"\n\n[[providers]]"), "{text}");
++    let shown = view(&text).unwrap();
++    assert_eq!(
++        shown.providers[0].models,
++        [
++            model("glm-5.3", Some("GLM"), Some(100_000)),
++            model("new-one", None, Some(64_000))
++        ]
++    );
++    // The helpers' model is gone with its provider's model: back to the default.
++    assert_eq!(shown.helpers(), Helpers::Default);
++    assert_eq!(
++        shown.providers[1].models,
++        [model("llama3", None, Some(8192))]
++    );
++}
++
++#[test]
++fn a_new_key_replaces_the_variable_and_keeping_it_changes_nothing() {
++    let mut edit = openai(
++        Some("melious"),
++        "melious",
++        "https://api.melious.ai/v1",
++        vec![
++            model("glm-5.3", Some("GLM 5.3"), Some(128_000)),
++            model("glm-5.3-flash", None, None),
++        ],
++    );
++    assert_eq!(apply_provider(FILE, &edit).unwrap(), FILE);
++    edit.secret = SecretEdit::Set("sk-new".to_owned());
++    let text = apply_provider(FILE, &edit).unwrap();
++    assert!(!text.contains("api_key_env"), "{text}");
++    assert!(text.contains("api_key = \"sk-new\""), "{text}");
++    assert_eq!(view(&text).unwrap().providers[0].secret, Secret::InFile);
++}
++
++#[test]
++fn a_token_in_the_file_replaces_the_one_passed_through_env() {
++    let file = "default_model = \"c/sonnet\"\n[[providers]]\nname = \"c\"\nkind = \"claude-code\"\nenv = [\"CLAUDE_CODE_OAUTH_TOKEN\", \"HTTPS_PROXY\"]\n[[providers.models]]\nid = \"sonnet\"\n";
++    assert_eq!(
++        view(file).unwrap().providers[0].secret,
++        Secret::FromEnv("CLAUDE_CODE_OAUTH_TOKEN".to_owned())
++    );
++    let mut edit = claude(vec![model("sonnet", None, None)]);
++    edit.original_name = Some("c".to_owned());
++    edit.name = "c".to_owned();
++    edit.command = String::new();
++    edit.secret = SecretEdit::Set("tok".to_owned());
++    let text = apply_provider(file, &edit).unwrap();
++    assert!(text.contains("env = [\"HTTPS_PROXY\"]"), "{text}");
++    assert!(text.contains("oauth_token = \"tok\""), "{text}");
++    // Not a new provider: no state directory is forced on it.
++    assert!(!text.contains("config_dir"), "{text}");
++    assert!(!text.contains("command"), "{text}");
++}
++
++#[test]
++fn a_new_name_is_followed_by_the_settings_that_name_its_models() {
++    let edit = openai(
++        Some("melious"),
++        "m2",
++        "https://api.melious.ai/v1",
++        vec![
++            model("glm-5.3", None, None),
++            model("glm-5.3-flash", None, None),
++        ],
++    );
++    let shown = view(&apply_provider(FILE, &edit).unwrap()).unwrap();
++    assert_eq!(shown.default_model.as_deref(), Some("m2/glm-5.3"));
++    assert_eq!(
++        shown.helpers(),
++        Helpers::Model("m2/glm-5.3-flash".to_owned())
++    );
++}
++
++#[test]
++fn removing_providers_moves_the_default_and_ends_without_one() {
++    let text = remove_provider(FILE, "melious").unwrap();
++    let shown = view(&text).unwrap();
++    assert_eq!(shown.default_model.as_deref(), Some("local/llama3"));
++    assert_eq!(shown.helpers(), Helpers::Default);
++    assert!(text.contains("# My server."));
++
++    let text = remove_provider(&text, "local").unwrap();
++    let shown = view(&text).unwrap();
++    assert!(shown.providers.is_empty());
++    assert_eq!(shown.default_model, None);
++    assert!(text.contains("listen = \"127.0.0.1:8787\""), "{text}");
++    assert!(!text.contains("providers"), "{text}");
++    assert!(remove_provider(&text, "local").is_err());
++}
++
++#[test]
++fn the_default_and_the_helpers_model_must_be_listed_models() {
++    let text = set_default_model(FILE, "local/llama3").unwrap();
++    assert!(text.contains("default_model = \"local/llama3\""));
++    assert!(set_default_model(FILE, "local/none").is_err());
++
++    let off = set_helpers(FILE, &Helpers::Off).unwrap();
++    assert_eq!(view(&off).unwrap().helpers(), Helpers::Off);
++    let on = set_helpers(&off, &Helpers::Model("local/llama3".to_owned())).unwrap();
++    assert_eq!(
++        view(&on).unwrap().helpers(),
++        Helpers::Model("local/llama3".to_owned())
++    );
++    assert!(!on.contains("enabled"), "{on}");
++    let default = set_helpers(&on, &Helpers::Default).unwrap();
++    assert_eq!(view(&default).unwrap().helpers, None);
++    assert!(set_helpers(FILE, &Helpers::Model("x/y".to_owned())).is_err());
++}
++
++#[test]
++fn a_form_that_makes_no_sense_is_refused_in_plain_words() {
++    let others = view(FILE).unwrap().providers;
++    let good = openai(
++        None,
++        "new",
++        "http://127.0.0.1:1/v1",
++        vec![model("m", None, None)],
++    );
++    assert_eq!(problem(&good, &others), None);
++    let cases: [(&str, fn(&mut ProviderEdit)); 9] = [
++        ("Give the provider a name.", |e| e.name = " ".into()),
++        ("must not contain \"/\"", |e| e.name = "a/b".into()),
++        ("already a provider named local", |e| {
++            e.name = "local".into()
++        }),
++        ("must start with http", |e| {
++            e.base_url = "api.example.com".into()
++        }),
++        ("at least one model", |e| e.models.clear()),
++        ("listed twice", |e| e.models.push(e.models[0].clone())),
++        ("must not contain spaces", |e| e.models[0].id = "a b".into()),
++        ("at least 2048", |e| e.models[0].context_window = Some(100)),
++        ("one line without spaces", |e| {
++            e.secret = SecretEdit::Set("two words".into())
++        }),
++    ];
++    for (expected, change) in cases {
++        let mut edit = good.clone();
++        change(&mut edit);
++        let problem = problem(&edit, &others).unwrap_or_default();
++        assert!(
++            problem.contains(expected),
++            "{expected:?} not in {problem:?}"
++        );
++        assert!(apply_provider(FILE, &edit).is_err());
++    }
++    // Its own name is not "taken".
++    let same = openai(
++        Some("local"),
++        "local",
++        "http://127.0.0.1:1/v1",
++        vec![model("m", None, None)],
++    );
++    assert_eq!(problem(&same, &others), None);
++    let mut relative = claude(vec![model("sonnet", None, None)]);
++    relative.command = "bin/claude".into();
++    assert!(
++        problem(&relative, &others)
++            .unwrap()
++            .contains("absolute path")
++    );
++}
++
++#[test]
++fn a_secret_is_not_in_debug_output() {
++    let mut edit = openai(None, "n", "http://h/v1", vec![]);
++    edit.secret = SecretEdit::Set("sk-secret".to_owned());
++    assert!(!format!("{edit:?}").contains("sk-secret"));
++}
++
++#[test]
++fn the_file_is_written_for_the_user_only_and_a_link_stays_a_link() {
++    use std::os::unix::fs::PermissionsExt as _;
++    let dir = tempfile::tempdir().unwrap();
++    let path = dir.path().join("zischt-server").join("config.toml");
++    assert_eq!(read(&path).unwrap(), None);
++    write(&path, "a = 1\n").unwrap();
++    assert_eq!(read(&path).unwrap().as_deref(), Some("a = 1\n"));
++    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
++    assert_eq!(mode(&path), 0o600);
++    assert_eq!(mode(path.parent().unwrap()), 0o700);
++
++    // A file that was readable by others is not after the page wrote it.
++    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
++    write(&path, "a = 2\n").unwrap();
++    assert_eq!(mode(&path), 0o600);
++
++    let link = dir.path().join("link.toml");
++    std::os::unix::fs::symlink(&path, &link).unwrap();
++    write(&link, "a = 3\n").unwrap();
++    assert!(
++        std::fs::symlink_metadata(&link)
++            .unwrap()
++            .file_type()
++            .is_symlink()
++    );
++    assert_eq!(read(&path).unwrap().as_deref(), Some("a = 3\n"));
++    let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
++        .unwrap()
++        .map(|entry| entry.unwrap().file_name())
++        .collect();
++    assert_eq!(names, ["config.toml"]);
++}
+diff --git a/app/src/settings_view/model_providers/mod.rs b/app/src/settings_view/model_providers/mod.rs
+new file mode 100644
+index 0000000..4b7392c
+--- /dev/null
++++ b/app/src/settings_view/model_providers/mod.rs
+@@ -0,0 +1,1625 @@
++//! Settings page "Models": the model providers of the user's `zischt-server`.
++//!
++//! The providers live in the server's configuration file. With the server on
++//! this machine the page edits that file (creating it when there is none),
++//! asks the server to read it again, and takes a change back when the server
++//! refuses it. With the server on another machine the page lists what that
++//! server reports and can check it, but changes nothing.
++
++mod config_file;
++mod presets;
++mod server;
++
++use std::path::PathBuf;
++
++use warp_core::ui::appearance::{Appearance, AppearanceEvent};
++use warp_editor::editor::NavigationKey;
++use warpui::elements::{
++    ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Empty,
++    Expanded, Flex, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text,
++};
++use warpui::ui_components::button::ButtonVariant;
++use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
++use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
++
++use self::config_file::{ConfigView, Helpers, Kind, ModelEntry, ProviderEdit, ProviderEntry};
++use self::config_file::{Secret, SecretEdit};
++use self::presets::Preset;
++use self::server::{CheckReport, CheckState, Server, Status};
++use super::settings_page::{
++    LocalOnlyIconState, MatchData, PageTitle, PageType, SettingsPageMeta, SettingsPageViewHandle,
++    SettingsWidget, render_body_item, render_sub_header,
++};
++use super::{SettingsSection, ToggleState};
++use crate::ai::llms::LLMPreferences;
++use crate::editor::{
++    EditorView, Event as EditorEvent, PropagateAndNoOpNavigationKeys, SingleLineEditorOptions,
++    TextOptions,
++};
++use crate::view_components::{Dropdown, DropdownItem};
++use crate::workspaces::user_workspaces::ResolvedTeamScope;
++
++const TEXT_SIZE: f32 = 12.;
++const INPUT_WIDTH: f32 = 420.;
++const MODEL_ID_WIDTH: f32 = 260.;
++const MODEL_NAME_WIDTH: f32 = 220.;
++const MODEL_WINDOW_WIDTH: f32 = 110.;
++
++/// What "Add provider" starts from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NewProvider {
++    Preset(Preset),
++    /// An OpenAI-compatible endpoint with nothing filled in.
++    Custom,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub enum ModelProvidersPageAction {
++    Refresh,
++    Add(NewProvider),
++    Edit(usize),
++    Remove(usize),
++    Check(usize),
++    SetDefaultModel(String),
++    SetHelpers(Helpers),
++    FormAddModel,
++    FormRemoveModel(usize),
++    FormSave,
++    FormCancel,
++}
++
++/// What is known of the server.
++enum ServerState {
++    /// The terminal was started without a server address.
++    NoAddress,
++    Asking,
++    Reachable(Status),
++    Unreachable(String),
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Tone {
++    Good,
++    Warning,
++    Bad,
++}
++
++/// The state of one provider's check.
++enum Checked {
++    Not,
++    Running,
++    Done(CheckReport),
++    Failed(String),
++}
++
++/// One provider of the list, with what belongs to its row.
++struct Row {
++    provider: ProviderEntry,
++    checked: Checked,
++    /// "Remove" was clicked once; the second click removes.
++    confirm_remove: bool,
++    check_button: MouseStateHandle,
++    edit_button: MouseStateHandle,
++    remove_button: MouseStateHandle,
++}
++
++struct ModelRow {
++    id: ViewHandle<EditorView>,
++    display_name: ViewHandle<EditorView>,
++    context_window: ViewHandle<EditorView>,
++    remove_button: MouseStateHandle,
++}
++
++/// The form that adds or changes a provider.
++struct Form {
++    original_name: Option<String>,
++    kind: Kind,
++    preset: Option<Preset>,
++    config_dir: Option<String>,
++    name: ViewHandle<EditorView>,
++    /// The address (OpenAI-compatible) or the command (Claude Code).
++    target: ViewHandle<EditorView>,
++    secret_input: ViewHandle<EditorView>,
++    models: Vec<ModelRow>,
++    error: Option<String>,
++    saving: bool,
++}
++
++pub struct ModelProvidersPageView {
++    page: PageType<Self>,
++    server: Option<Server>,
++    server_state: ServerState,
++    /// The server's configuration file, when it is on this machine.
++    path: PathBuf,
++    /// The file's text; `None` while there is no file.
++    file_text: Option<String>,
++    /// Why the file cannot be shown or edited.
++    file_error: Option<String>,
++    config: ConfigView,
++    rows: Vec<Row>,
++    form: Option<Form>,
++    /// The outcome of the last change.
++    message: Option<(Tone, String)>,
++    default_model_dropdown: ViewHandle<Dropdown<ModelProvidersPageAction>>,
++    helpers_dropdown: ViewHandle<Dropdown<ModelProvidersPageAction>>,
++    refresh_button: MouseStateHandle,
++    add_buttons: [MouseStateHandle; 3],
++    form_buttons: [MouseStateHandle; 3],
++}
++
++impl ModelProvidersPageView {
++    pub fn new(ctx: &mut ViewContext<Self>) -> Self {
++        // Editors take their text colours when they are made.
++        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, event, ctx| {
++            if let AppearanceEvent::ThemeChanged = event {
++                me.recolor_editors(ctx);
++            }
++        });
++        let dropdown = |ctx: &mut ViewContext<Self>| {
++            ctx.add_typed_action_view(|ctx| {
++                let mut dropdown = Dropdown::new(ctx);
++                dropdown.set_top_bar_max_width(360.);
++                dropdown.set_menu_width(360., ctx);
++                dropdown
++            })
++        };
++        let default_model_dropdown = dropdown(ctx);
++        let helpers_dropdown = dropdown(ctx);
++        let server = Server::configured();
++        let widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
++            Box::new(ServerWidget),
++            Box::new(DefaultsWidget),
++            Box::new(ProvidersWidget),
++        ];
++        let mut me = Self {
++            page: PageType::new_uncategorized(widgets, Some(PageTitle::new("Models"))),
++            server_state: if server.is_some() {
++                ServerState::Asking
++            } else {
++                ServerState::NoAddress
++            },
++            server,
++            path: config_file::default_path(),
++            file_text: None,
++            file_error: None,
++            config: ConfigView::default(),
++            rows: Vec::new(),
++            form: None,
++            message: None,
++            default_model_dropdown,
++            helpers_dropdown,
++            refresh_button: Default::default(),
++            add_buttons: Default::default(),
++            form_buttons: Default::default(),
++        };
++        me.refresh(ctx);
++        me
++    }
++
++    /// The file is on this machine: the server is, or no server is set.
++    fn is_local(&self) -> bool {
++        self.server.as_ref().is_none_or(Server::is_local)
++    }
++
++    /// Changes can be made here.
++    fn editable(&self) -> bool {
++        self.is_local() && self.file_error.is_none()
++    }
++
++    /// Reads the file again and asks the server for its state.
++    fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
++        if self.is_local() {
++            self.load_file(ctx);
++        }
++        let Some(server) = self.server.clone() else {
++            ctx.notify();
++            return;
++        };
++        if !matches!(self.server_state, ServerState::Reachable(_)) {
++            self.server_state = ServerState::Asking;
++        }
++        ctx.spawn(async move { server.status().await }, |me, status, ctx| {
++            me.take_status(status, ctx);
++        });
++        ctx.notify();
++    }
++
++    /// As `refresh`, and the server reads its file again too: for a file
++    /// that was changed by hand, or put back after a refused change.
++    fn reread(&mut self, ctx: &mut ViewContext<Self>) {
++        if self.is_local() {
++            self.load_file(ctx);
++        }
++        let Some(server) = self.server.clone() else {
++            ctx.notify();
++            return;
++        };
++        ctx.spawn(async move { server.reload().await }, |me, status, ctx| {
++            if status.is_ok() {
++                LLMPreferences::handle(ctx).update(ctx, |preferences, ctx| {
++                    preferences.refresh_available_models(&ResolvedTeamScope::teamless(), ctx);
++                });
++            }
++            me.take_status(status, ctx);
++        });
++        ctx.notify();
++    }
++
++    fn take_status(&mut self, status: Result<Status, String>, ctx: &mut ViewContext<Self>) {
++        match status {
++            Ok(status) => {
++                if self.is_local() {
++                    // The server may have been started with another file.
++                    if let Some(path) = status.config_path.as_deref().map(PathBuf::from)
++                        && path != self.path
++                    {
++                        self.path = path;
++                        self.load_file(ctx);
++                    }
++                } else {
++                    self.show_remote(&status, ctx);
++                }
++                self.server_state = ServerState::Reachable(status);
++            }
++            Err(error) => self.server_state = ServerState::Unreachable(error),
++        }
++        ctx.notify();
++    }
++
++    fn load_file(&mut self, ctx: &mut ViewContext<Self>) {
++        self.file_error = None;
++        self.file_text = match config_file::read(&self.path) {
++            Ok(text) => text,
++            Err(error) => {
++                self.file_error = Some(format!(
++                    "Cannot read {}: {}.",
++                    self.path.display(),
++                    error.kind()
++                ));
++                None
++            }
++        };
++        let config = match config_file::view(self.file_text.as_deref().unwrap_or_default()) {
++            Ok(config) => config,
++            Err(error) => {
++                self.file_error.get_or_insert(error);
++                ConfigView::default()
++            }
++        };
++        self.show(config, ctx);
++    }
++
++    /// The providers of a server on another machine, as it reports them.
++    fn show_remote(&mut self, status: &Status, ctx: &mut ViewContext<Self>) {
++        let providers = status
++            .providers
++            .iter()
++            .map(|provider| ProviderEntry {
++                name: provider.name.clone(),
++                kind: match provider.kind.as_str() {
++                    "openai" => Kind::OpenAi,
++                    "claude-code" => Kind::ClaudeCode,
++                    _ => Kind::Other,
++                },
++                base_url: provider.base_url.clone(),
++                command: provider.command.clone(),
++                secret: match provider.secret.as_str() {
++                    "config" => Secret::InFile,
++                    "env" => Secret::FromEnv(provider.secret_env.clone().unwrap_or_default()),
++                    _ => Secret::None,
++                },
++                models: provider
++                    .models
++                    .iter()
++                    .map(|model| ModelEntry {
++                        id: model.id.clone(),
++                        display_name: model.display_name.clone(),
++                        context_window: model.context_window,
++                    })
++                    .collect(),
++            })
++            .collect();
++        let config = ConfigView {
++            providers,
++            default_model: status.default_model.clone(),
++            helpers: None,
++        };
++        self.show(config, ctx);
++    }
++
++    /// Makes `config` what the page shows, keeping what is known of the
++    /// providers that are still there.
++    fn show(&mut self, config: ConfigView, ctx: &mut ViewContext<Self>) {
++        let mut old = std::mem::take(&mut self.rows);
++        self.rows = config
++            .providers
++            .iter()
++            .map(|provider| {
++                let kept = old
++                    .iter()
++                    .position(|row| row.provider == *provider)
++                    .map(|index| old.swap_remove(index));
++                match kept {
++                    Some(row) => Row {
++                        confirm_remove: false,
++                        ..row
++                    },
++                    None => Row {
++                        provider: provider.clone(),
++                        checked: Checked::Not,
++                        confirm_remove: false,
++                        check_button: Default::default(),
++                        edit_button: Default::default(),
++                        remove_button: Default::default(),
++                    },
++                }
++            })
++            .collect();
++        self.config = config;
++        self.update_dropdowns(ctx);
++    }
++
++    fn update_dropdowns(&mut self, ctx: &mut ViewContext<Self>) {
++        let ids = self.config.model_ids();
++        let default = self.config.default_model.clone();
++        let default_ids = ids.clone();
++        self.default_model_dropdown.update(ctx, |dropdown, ctx| {
++            dropdown.set_items(
++                default_ids
++                    .into_iter()
++                    .map(|id| {
++                        DropdownItem::new(id.clone(), ModelProvidersPageAction::SetDefaultModel(id))
++                    })
++                    .collect(),
++                ctx,
++            );
++            if let Some(default) = default {
++                dropdown.set_selected_by_action(
++                    ModelProvidersPageAction::SetDefaultModel(default),
++                    ctx,
++                );
++            }
++        });
++        let helpers = self.config.helpers();
++        let helper_ids = self.config.helper_model_ids();
++        self.helpers_dropdown.update(ctx, |dropdown, ctx| {
++            let mut items = vec![
++                DropdownItem::new(
++                    "The default model",
++                    ModelProvidersPageAction::SetHelpers(Helpers::Default),
++                ),
++                DropdownItem::new("Off", ModelProvidersPageAction::SetHelpers(Helpers::Off)),
++            ];
++            items.extend(helper_ids.into_iter().map(|id| {
++                DropdownItem::new(
++                    id.clone(),
++                    ModelProvidersPageAction::SetHelpers(Helpers::Model(id)),
++                )
++            }));
++            dropdown.set_items(items, ctx);
++            dropdown.set_selected_by_action(ModelProvidersPageAction::SetHelpers(helpers), ctx);
++        });
++    }
++
++    /// Writes `text` as the file and asks the server to take it. When the
++    /// server refuses it, the file is put back as it was and the server's
++    /// reason shown. `check` names a provider to check once it is in force.
++    fn commit(&mut self, text: String, check: Option<String>, ctx: &mut ViewContext<Self>) {
++        let previous = self.file_text.clone();
++        if let Err(error) = config_file::write(&self.path, &text) {
++            self.fail(format!(
++                "Cannot write {}: {}.",
++                self.path.display(),
++                error.kind()
++            ));
++            ctx.notify();
++            return;
++        }
++        let Some(server) = self.server.clone() else {
++            self.saved(
++                Tone::Warning,
++                "Saved. No server address is set, so nothing uses it yet.".to_owned(),
++                ctx,
++            );
++            return;
++        };
++        if let Some(form) = &mut self.form {
++            form.saving = true;
++            form.error = None;
++        }
++        ctx.notify();
++        ctx.spawn(
++            async move { server.reload().await },
++            move |me, status, ctx| match status {
++                Ok(status) if status.reloaded == Some(false) => {
++                    // Refused: the file goes back to what the server runs on.
++                    let restored = match &previous {
++                        Some(previous) => config_file::write(&me.path, previous),
++                        None => std::fs::remove_file(&me.path),
++                    };
++                    if let Err(error) = restored {
++                        log::warn!(
++                            "zischt: cannot put the server configuration back: {}",
++                            error.kind()
++                        );
++                    }
++                    let reason = status
++                        .error
++                        .clone()
++                        .unwrap_or_else(|| "it did not say why".to_owned());
++                    me.fail(format!("The server did not take the change: {reason}."));
++                    me.load_file(ctx);
++                    // Clears the error the refused file left in the server.
++                    me.reread(ctx);
++                }
++                Ok(status) => {
++                    me.server_state = ServerState::Reachable(status);
++                    me.saved(Tone::Good, "Saved; the server uses it now.".to_owned(), ctx);
++                    LLMPreferences::handle(ctx).update(ctx, |preferences, ctx| {
++                        preferences.refresh_available_models(&ResolvedTeamScope::teamless(), ctx);
++                    });
++                    if let Some(index) = check
++                        .as_deref()
++                        .and_then(|name| me.rows.iter().position(|row| row.provider.name == name))
++                    {
++                        me.check(index, ctx);
++                    }
++                }
++                Err(error) => me.saved(
++                    Tone::Warning,
++                    format!("Saved, but {error}: it reads the file when it starts."),
++                    ctx,
++                ),
++            },
++        );
++    }
++
++    /// A change is in the file: the form closes and the page shows it.
++    fn saved(&mut self, tone: Tone, message: String, ctx: &mut ViewContext<Self>) {
++        self.form = None;
++        self.message = Some((tone, message));
++        self.load_file(ctx);
++        ctx.notify();
++    }
++
++    /// A change did not happen: said in the form when it is open.
++    fn fail(&mut self, message: String) {
++        match &mut self.form {
++            Some(form) => {
++                form.saving = false;
++                form.error = Some(message);
++            }
++            None => self.message = Some((Tone::Bad, message)),
++        }
++    }
++
++    /// The file's text now, read again so that an edit made by hand since
++    /// the page was opened is not overwritten.
++    fn current_text(&mut self, ctx: &mut ViewContext<Self>) -> Option<String> {
++        self.load_file(ctx);
++        if let Some(error) = self.file_error.clone() {
++            self.fail(error);
++            ctx.notify();
++            return None;
++        }
++        Some(self.file_text.clone().unwrap_or_default())
++    }
++
++    fn change(
++        &mut self,
++        edit: impl FnOnce(&str) -> Result<String, String>,
++        check: Option<String>,
++        ctx: &mut ViewContext<Self>,
++    ) {
++        let Some(text) = self.current_text(ctx) else {
++            return;
++        };
++        match edit(&text) {
++            Ok(changed) if changed == text && self.file_text.is_some() => {
++                self.saved(Tone::Good, "Nothing changed.".to_owned(), ctx);
++            }
++            Ok(changed) => self.commit(changed, check, ctx),
++            Err(error) => {
++                self.fail(error);
++                ctx.notify();
++            }
++        }
++    }
++
++    fn check(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
++        let (Some(server), Some(row)) = (self.server.clone(), self.rows.get_mut(index)) else {
++            return;
++        };
++        if matches!(row.checked, Checked::Running) {
++            return;
++        }
++        row.checked = Checked::Running;
++        let name = row.provider.name.clone();
++        ctx.spawn(
++            {
++                let name = name.clone();
++                async move { server.check(&name).await }
++            },
++            move |me, report, ctx| {
++                // The list may have changed while the check ran.
++                if let Some(row) = me.rows.iter_mut().find(|row| row.provider.name == name) {
++                    row.checked = match report {
++                        Ok(report) => Checked::Done(report),
++                        Err(error) => Checked::Failed(error),
++                    };
++                    ctx.notify();
++                }
++            },
++        );
++        ctx.notify();
++    }
++
++    fn remove(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
++        let Some(row) = self.rows.get_mut(index) else {
++            return;
++        };
++        if !row.confirm_remove {
++            row.confirm_remove = true;
++            ctx.notify();
++            return;
++        }
++        let name = row.provider.name.clone();
++        self.change(
++            move |text| config_file::remove_provider(text, &name),
++            None,
++            ctx,
++        );
++    }
++
++    fn editor(
++        ctx: &mut ViewContext<Self>,
++        placeholder: &str,
++        text: &str,
++        is_password: bool,
++    ) -> ViewHandle<EditorView> {
++        let appearance = Appearance::as_ref(ctx);
++        let font_family = appearance.ui_font_family();
++        let text_colors = crate::settings_view::editor_text_colors(appearance);
++        let (placeholder, text) = (placeholder.to_owned(), text.to_owned());
++        let editor = ctx.add_typed_action_view(move |ctx| {
++            let options = SingleLineEditorOptions {
++                is_password,
++                text: TextOptions {
++                    font_family_override: Some(font_family),
++                    text_colors_override: Some(text_colors),
++                    ..Default::default()
++                },
++                propagate_and_no_op_vertical_navigation_keys:
++                    PropagateAndNoOpNavigationKeys::Always,
++                ..Default::default()
++            };
++            let mut editor = EditorView::single_line(options, ctx);
++            editor.set_placeholder_text(placeholder, ctx);
++            if !text.is_empty() {
++                editor.set_buffer_text(&text, ctx);
++            }
++            editor
++        });
++        ctx.subscribe_to_view(&editor, |me, editor, event, ctx| {
++            me.handle_editor_event(&editor, event, ctx);
++        });
++        editor
++    }
++
++    fn model_row(model: Option<&ModelEntry>, ctx: &mut ViewContext<Self>) -> ModelRow {
++        let window = model
++            .and_then(|model| model.context_window)
++            .map(|window| window.to_string())
++            .unwrap_or_default();
++        ModelRow {
++            id: Self::editor(
++                ctx,
++                "as the provider names it",
++                model.map(|model| model.id.as_str()).unwrap_or_default(),
++                false,
++            ),
++            display_name: Self::editor(
++                ctx,
++                "optional",
++                model
++                    .and_then(|model| model.display_name.as_deref())
++                    .unwrap_or_default(),
++                false,
++            ),
++            context_window: Self::editor(ctx, "128000", &window, false),
++            remove_button: Default::default(),
++        }
++    }
++
++    /// Opens the form for a new provider, or for the one at `index`.
++    fn open_form(&mut self, new: Option<NewProvider>, index: usize, ctx: &mut ViewContext<Self>) {
++        if !self.editable() {
++            return;
++        }
++        let existing = match new {
++            Some(_) => None,
++            None => match self.rows.get(index) {
++                Some(row) if row.provider.kind != Kind::Other => Some(row.provider.clone()),
++                _ => return,
++            },
++        };
++        let preset = match new {
++            Some(NewProvider::Preset(preset)) => Some(preset),
++            _ => None,
++        };
++        let kind = match (&existing, preset) {
++            (Some(provider), _) => provider.kind,
++            (None, Some(Preset::ClaudeCode)) => Kind::ClaudeCode,
++            (None, _) => Kind::OpenAi,
++        };
++        let name = match (&existing, preset) {
++            (Some(provider), _) => provider.name.clone(),
++            (None, Some(preset)) => self.free_name(preset.name()),
++            (None, None) => String::new(),
++        };
++        let target = match (&existing, kind) {
++            (Some(provider), Kind::ClaudeCode) => provider.command.clone().unwrap_or_default(),
++            (Some(provider), _) => provider.base_url.clone().unwrap_or_default(),
++            (None, Kind::ClaudeCode) => find_in_path("claude").unwrap_or_default(),
++            (None, _) => preset
++                .and_then(Preset::base_url)
++                .unwrap_or_default()
++                .to_owned(),
++        };
++        let models: Vec<ModelEntry> = match (&existing, preset) {
++            (Some(provider), _) => provider.models.clone(),
++            (None, Some(preset)) => preset
++                .models()
++                .iter()
++                .map(|model| ModelEntry {
++                    id: model.id.to_owned(),
++                    display_name: Some(model.display_name.to_owned()),
++                    context_window: Some(model.context_window),
++                })
++                .collect(),
++            (None, None) => Vec::new(),
++        };
++        let secret = existing
++            .as_ref()
++            .map_or(Secret::None, |provider| provider.secret.clone());
++        let secret_placeholder = match (&secret, kind) {
++            (Secret::InFile, _) => "unchanged (it is in the file)".to_owned(),
++            (Secret::FromEnv(var), _) => format!("unchanged (the server reads ${var})"),
++            (Secret::None, Kind::ClaudeCode) => {
++                "optional: the token `claude setup-token` prints".to_owned()
++            }
++            (Secret::None, _) => "optional for a local server, e.g. sk-...".to_owned(),
++        };
++        let (target_placeholder, name_placeholder) = match kind {
++            Kind::ClaudeCode => ("claude, or its absolute path", "e.g. claude"),
++            _ => ("https://.../v1", "e.g. local"),
++        };
++        let mut model_rows: Vec<ModelRow> = models
++            .iter()
++            .map(|model| Self::model_row(Some(model), ctx))
++            .collect();
++        if model_rows.is_empty() {
++            model_rows.push(Self::model_row(None, ctx));
++        }
++        let form = Form {
++            original_name: existing.as_ref().map(|provider| provider.name.clone()),
++            kind,
++            preset,
++            config_dir: (kind == Kind::ClaudeCode && existing.is_none())
++                .then(config_file::default_claude_config_dir)
++                .flatten(),
++            name: Self::editor(ctx, name_placeholder, &name, false),
++            target: Self::editor(ctx, target_placeholder, &target, false),
++            secret_input: Self::editor(ctx, &secret_placeholder, "", true),
++            models: model_rows,
++            error: None,
++            saving: false,
++        };
++        ctx.focus(&form.name);
++        self.form = Some(form);
++        self.message = None;
++        ctx.notify();
++    }
++
++    /// `wanted`, or `wanted-2`, `wanted-3`... when a provider has that name.
++    fn free_name(&self, wanted: &str) -> String {
++        let taken = |name: &str| self.rows.iter().any(|row| row.provider.name == name);
++        if !taken(wanted) {
++            return wanted.to_owned();
++        }
++        (2..)
++            .map(|n| format!("{wanted}-{n}"))
++            .find(|name| !taken(name))
++            .unwrap_or_else(|| wanted.to_owned())
++    }
++
++    /// The provider as the form has it, or what is wrong with a number.
++    fn form_edit(&self, ctx: &AppContext) -> Option<Result<ProviderEdit, String>> {
++        let form = self.form.as_ref()?;
++        let text = |editor: &ViewHandle<EditorView>| editor.as_ref(ctx).buffer_text(ctx);
++        let mut models = Vec::new();
++        for row in &form.models {
++            let id = text(&row.id).trim().to_owned();
++            if id.is_empty() {
++                continue;
++            }
++            let window = text(&row.context_window);
++            let context_window = match window.trim() {
++                "" => None,
++                number => match number.replace(['_', ' ', ','], "").parse::<u32>() {
++                    Ok(number) => Some(number),
++                    Err(_) => {
++                        return Some(Err(format!(
++                            "The context window of {id} must be a number of tokens."
++                        )));
++                    }
++                },
++            };
++            let display_name = text(&row.display_name).trim().to_owned();
++            models.push(ModelEntry {
++                id,
++                display_name: (!display_name.is_empty()).then_some(display_name),
++                context_window,
++            });
++        }
++        let target = text(&form.target).trim().to_owned();
++        let secret = text(&form.secret_input).trim().to_owned();
++        Some(Ok(ProviderEdit {
++            original_name: form.original_name.clone(),
++            name: text(&form.name).trim().to_owned(),
++            kind: form.kind,
++            base_url: if form.kind == Kind::OpenAi {
++                target.clone()
++            } else {
++                String::new()
++            },
++            command: if form.kind == Kind::ClaudeCode {
++                target
++            } else {
++                String::new()
++            },
++            config_dir: form.config_dir.clone(),
++            secret: if secret.is_empty() {
++                SecretEdit::Keep
++            } else {
++                SecretEdit::Set(secret)
++            },
++            models,
++            preset: form.preset,
++        }))
++    }
++
++    fn save_form(&mut self, ctx: &mut ViewContext<Self>) {
++        if self.form.as_ref().is_none_or(|form| form.saving) {
++            return;
++        }
++        let edit = match self.form_edit(ctx) {
++            Some(Ok(edit)) => edit,
++            Some(Err(error)) => {
++                self.fail(error);
++                ctx.notify();
++                return;
++            }
++            None => return,
++        };
++        let name = edit.name.clone();
++        self.change(
++            move |text| config_file::apply_provider(text, &edit),
++            Some(name),
++            ctx,
++        );
++    }
++
++    fn form_editors(&self) -> Vec<ViewHandle<EditorView>> {
++        let Some(form) = &self.form else {
++            return Vec::new();
++        };
++        let mut editors = vec![
++            form.name.clone(),
++            form.target.clone(),
++            form.secret_input.clone(),
++        ];
++        for row in &form.models {
++            editors.extend([
++                row.id.clone(),
++                row.display_name.clone(),
++                row.context_window.clone(),
++            ]);
++        }
++        editors
++    }
++
++    fn recolor_editors(&mut self, ctx: &mut ViewContext<Self>) {
++        let colors = crate::settings_view::editor_text_colors(Appearance::as_ref(ctx));
++        for editor in self.form_editors() {
++            let colors = colors.clone();
++            editor.update(ctx, move |editor, ctx| editor.set_text_colors(colors, ctx));
++        }
++    }
++
++    fn handle_editor_event(
++        &mut self,
++        editor: &ViewHandle<EditorView>,
++        event: &EditorEvent,
++        ctx: &mut ViewContext<Self>,
++    ) {
++        let step = |me: &Self, forward: bool, ctx: &mut ViewContext<Self>| {
++            let editors = me.form_editors();
++            if let Some(at) = editors.iter().position(|other| other == editor) {
++                let next = if forward {
++                    (at + 1) % editors.len()
++                } else {
++                    (at + editors.len() - 1) % editors.len()
++                };
++                ctx.focus(&editors[next]);
++            }
++        };
++        match event {
++            EditorEvent::Navigate(NavigationKey::Tab) => step(self, true, ctx),
++            EditorEvent::Navigate(NavigationKey::ShiftTab) => step(self, false, ctx),
++            EditorEvent::Enter => self.save_form(ctx),
++            EditorEvent::Escape => {
++                self.form = None;
++                ctx.notify();
++            }
++            EditorEvent::Edited(_) => {
++                if let Some(form) = &mut self.form
++                    && form.error.take().is_some()
++                {
++                    ctx.notify();
++                }
++            }
++            _ => {}
++        }
++    }
++}
++
++/// The first executable file named `program` in this process's `PATH`.
++fn find_in_path(program: &str) -> Option<String> {
++    use std::os::unix::fs::PermissionsExt as _;
++    let path = std::env::var_os("PATH")?;
++    std::env::split_paths(&path)
++        .filter(|dir| dir.is_absolute())
++        .map(|dir| dir.join(program))
++        .find(|candidate| {
++            std::fs::metadata(candidate)
++                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
++        })
++        .map(|found| found.to_string_lossy().into_owned())
++}
++
++impl Entity for ModelProvidersPageView {
++    type Event = ();
++}
++
++impl TypedActionView for ModelProvidersPageView {
++    type Action = ModelProvidersPageAction;
++
++    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
++        use ModelProvidersPageAction::*;
++        match action {
++            Refresh => {
++                self.message = None;
++                self.reread(ctx);
++            }
++            Add(new) => self.open_form(Some(*new), 0, ctx),
++            Edit(index) => self.open_form(None, *index, ctx),
++            Remove(index) => self.remove(*index, ctx),
++            Check(index) => self.check(*index, ctx),
++            // Both come from a dropdown that is still handling the click, and
++            // the change rebuilds that dropdown: do it once the click is done.
++            SetDefaultModel(model) => {
++                let model = model.clone();
++                ctx.spawn(async {}, move |me, _, ctx| {
++                    if me.editable() && me.config.default_model.as_deref() != Some(&model) {
++                        me.change(
++                            move |text| config_file::set_default_model(text, &model),
++                            None,
++                            ctx,
++                        );
++                    }
++                });
++            }
++            SetHelpers(helpers) => {
++                let helpers = helpers.clone();
++                ctx.spawn(async {}, move |me, _, ctx| {
++                    if me.editable() && me.config.helpers() != helpers {
++                        me.change(
++                            move |text| config_file::set_helpers(text, &helpers),
++                            None,
++                            ctx,
++                        );
++                    }
++                });
++            }
++            FormAddModel => {
++                if self.form.is_some() {
++                    let row = Self::model_row(None, ctx);
++                    ctx.focus(&row.id);
++                    if let Some(form) = &mut self.form {
++                        form.models.push(row);
++                    }
++                    ctx.notify();
++                }
++            }
++            FormRemoveModel(index) => {
++                if let Some(form) = &mut self.form
++                    && *index < form.models.len()
++                    && form.models.len() > 1
++                {
++                    form.models.remove(*index);
++                    ctx.notify();
++                }
++            }
++            FormSave => self.save_form(ctx),
++            FormCancel => {
++                self.form = None;
++                ctx.notify();
++            }
++        }
++    }
++}
++
++impl View for ModelProvidersPageView {
++    fn ui_name() -> &'static str {
++        "ModelProvidersSettingsPage"
++    }
++
++    fn render(&self, app: &AppContext) -> Box<dyn Element> {
++        self.page.render(self, app)
++    }
++}
++
++impl SettingsPageMeta for ModelProvidersPageView {
++    fn section() -> SettingsSection {
++        SettingsSection::ModelProviders
++    }
++
++    fn on_page_selected(&mut self, _allow_steal_focus: bool, ctx: &mut ViewContext<Self>) {
++        // The file may have been edited by hand since the page was last shown.
++        if self.form.is_none() {
++            self.refresh(ctx);
++        }
++    }
++
++    fn should_render(&self, _ctx: &AppContext) -> bool {
++        SettingsSection::ModelProviders.is_available()
++    }
++
++    fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
++        self.page.update_filter(query, ctx)
++    }
++
++    fn scroll_to_widget(&mut self, widget_id: &'static str) {
++        self.page.scroll_to_widget(widget_id)
++    }
++
++    fn clear_highlighted_widget(&mut self) {
++        self.page.clear_highlighted_widget();
++    }
++}
++
++impl From<ViewHandle<ModelProvidersPageView>> for SettingsPageViewHandle {
++    fn from(view_handle: ViewHandle<ModelProvidersPageView>) -> Self {
++        SettingsPageViewHandle::ModelProviders(view_handle)
++    }
++}
++
++fn text(
++    appearance: &Appearance,
++    content: impl Into<String>,
++    tone: Option<Tone>,
++) -> Box<dyn Element> {
++    let theme = appearance.theme();
++    let color = match tone {
++        None => theme.nonactive_ui_text_color().into(),
++        Some(Tone::Good) => theme.ui_green_color(),
++        Some(Tone::Warning) => theme.ui_warning_color(),
++        Some(Tone::Bad) => theme.ui_error_color(),
++    };
++    Text::new(content.into(), appearance.ui_font_family(), TEXT_SIZE)
++        .with_color(color)
++        .soft_wrap(true)
++        .finish()
++}
++
++fn strong(appearance: &Appearance, content: impl Into<String>) -> Box<dyn Element> {
++    Text::new(content.into(), appearance.ui_font_family(), 13.)
++        .with_color(appearance.theme().active_ui_text_color().into())
++        .soft_wrap(true)
++        .finish()
++}
++
++fn line(element: Box<dyn Element>) -> Box<dyn Element> {
++    Container::new(element).with_margin_bottom(6.).finish()
++}
++
++fn button(
++    appearance: &Appearance,
++    variant: ButtonVariant,
++    mouse_state: &MouseStateHandle,
++    label: &str,
++    enabled: bool,
++    action: ModelProvidersPageAction,
++) -> Box<dyn Element> {
++    let button = appearance
++        .ui_builder()
++        .button(variant, mouse_state.clone())
++        .with_text_label(label.to_owned())
++        .with_style(UiComponentStyles {
++            font_size: Some(TEXT_SIZE),
++            padding: Some(Coords::uniform(5.).left(10.).right(10.)),
++            ..Default::default()
++        });
++    if !enabled {
++        return button.disabled().build().finish();
++    }
++    button
++        .build()
++        .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
++        .finish()
++}
++
++/// The server's state, where its file is, and how the last change went.
++struct ServerWidget;
++
++impl SettingsWidget for ServerWidget {
++    type View = ModelProvidersPageView;
++
++    fn search_terms(&self) -> &str {
++        "models providers server zischt-server configuration config.toml reload status"
++    }
++
++    fn render(
++        &self,
++        view: &Self::View,
++        appearance: &Appearance,
++        _app: &AppContext,
++    ) -> Box<dyn Element> {
++        let path = view.path.display();
++        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Start);
++        let state = match (&view.server, &view.server_state) {
++            (Some(server), ServerState::Reachable(status)) => {
++                let file = match (&status.config_path, view.is_local()) {
++                    (Some(path), true) => format!("; its configuration is {path}"),
++                    (Some(path), false) => format!("; its configuration is {path} on that machine"),
++                    (None, _) => String::new(),
++                };
++                text(
++                    appearance,
++                    format!(
++                        "zischt-server {} at {}{file}.",
++                        status.version,
++                        server.address()
++                    ),
++                    None,
++                )
++            }
++            (Some(server), ServerState::Unreachable(error)) => text(
++                appearance,
++                if view.is_local() {
++                    format!(
++                        "{}: {error}. Changes are still written to {path}; the server reads \
++                         them when it starts (systemctl --user start zischt-server).",
++                        server.address()
++                    )
++                } else {
++                    format!("{}: {error}.", server.address())
++                },
++                Some(Tone::Bad),
++            ),
++            (Some(server), _) => text(
++                appearance,
++                format!("Asking the server at {}...", server.address()),
++                None,
++            ),
++            (None, _) => text(
++                appearance,
++                format!(
++                    "ZischT was started without a server address, so the agent is off. Set one \
++                     with --server-root-url (see the quick start). Providers added here are \
++                     written to {path}, where zischt-server reads them."
++                ),
++                Some(Tone::Warning),
++            ),
++        };
++        column.add_child(line(state));
++        if !view.is_local() {
++            column.add_child(line(text(
++                appearance,
++                "The server runs on another machine: its providers are listed and can be \
++                 checked here, and are changed in its configuration file there.",
++                None,
++            )));
++        }
++        if let Some(error) = &view.file_error {
++            column.add_child(line(text(appearance, error.clone(), Some(Tone::Bad))));
++        }
++        if let ServerState::Reachable(status) = &view.server_state {
++            if let Some(error) = &status.error {
++                column.add_child(line(text(
++                    appearance,
++                    format!("The server could not use the file as it is: {error}."),
++                    Some(Tone::Bad),
++                )));
++            }
++            for warning in &status.warnings {
++                column.add_child(line(text(appearance, warning.clone(), Some(Tone::Warning))));
++            }
++        }
++        if let Some((tone, message)) = &view.message {
++            column.add_child(line(text(appearance, message.clone(), Some(*tone))));
++        }
++        column.add_child(button(
++            appearance,
++            ButtonVariant::Secondary,
++            &view.refresh_button,
++            "Read again",
++            view.form.is_none(),
++            ModelProvidersPageAction::Refresh,
++        ));
++        Container::new(column.finish())
++            .with_margin_bottom(20.)
++            .finish()
++    }
++}
++
++/// Which model answers by default, and which one the helpers use.
++struct DefaultsWidget;
++
++impl SettingsWidget for DefaultsWidget {
++    type View = ModelProvidersPageView;
++
++    fn search_terms(&self) -> &str {
++        "default model helpers titles command search commit text"
++    }
++
++    fn render(
++        &self,
++        view: &Self::View,
++        appearance: &Appearance,
++        _app: &AppContext,
++    ) -> Box<dyn Element> {
++        if view.rows.is_empty() || !view.editable() || view.form.is_some() {
++            return Empty::new().finish();
++        }
++        Flex::column()
++            .with_child(render_body_item::<ModelProvidersPageAction>(
++                "Default model".into(),
++                None,
++                LocalOnlyIconState::Hidden,
++                ToggleState::Enabled,
++                appearance,
++                ChildView::new(&view.default_model_dropdown).finish(),
++                Some(
++                    "Used when the model picker says \"auto\", and for a model that is no \
++                     longer listed."
++                        .to_owned(),
++                ),
++            ))
++            .with_child(render_body_item::<ModelProvidersPageAction>(
++                "Helpers".into(),
++                None,
++                LocalOnlyIconState::Hidden,
++                ToggleState::Enabled,
++                appearance,
++                ChildView::new(&view.helpers_dropdown).finish(),
++                Some(if view.config.helpers_skipped() {
++                    "Conversation titles, # command search and commit text are not running: \
++                     the default model is a Claude Code model, which is too slow for them. \
++                     They start when you choose a model of an OpenAI-compatible provider here."
++                        .to_owned()
++                } else {
++                    "The model for conversation titles, # command search and commit text: the \
++                     default model unless you choose another. Models of OpenAI-compatible \
++                     providers only; a Claude Code model is too slow for them."
++                        .to_owned()
++                }),
++            ))
++            .finish()
++    }
++}
++
++/// The providers, or the form that adds or changes one.
++struct ProvidersWidget;
++
++impl ProvidersWidget {
++    fn row(
++        &self,
++        index: usize,
++        row: &Row,
++        view: &ModelProvidersPageView,
++        appearance: &Appearance,
++    ) -> Box<dyn Element> {
++        let theme = appearance.theme();
++        let provider = &row.provider;
++        let place = match provider.kind {
++            Kind::ClaudeCode => format!(
++                "{}: {}",
++                provider.kind.label(),
++                provider.command.as_deref().unwrap_or("claude")
++            ),
++            _ => format!(
++                "{}: {}",
++                provider.kind.label(),
++                provider.base_url.as_deref().unwrap_or("-")
++            ),
++        };
++        let secret = match (&provider.secret, provider.kind) {
++            (Secret::InFile, Kind::ClaudeCode) => "token in the file".to_owned(),
++            (Secret::InFile, _) => "key in the file".to_owned(),
++            (Secret::FromEnv(var), _) if var.is_empty() => "key from the environment".to_owned(),
++            (Secret::FromEnv(var), _) => format!("${var} of the server's environment"),
++            (Secret::None, Kind::ClaudeCode) => "the client's own login".to_owned(),
++            (Secret::None, _) => "no key".to_owned(),
++        };
++        let models = provider
++            .models
++            .iter()
++            .map(|model| model.id.as_str())
++            .collect::<Vec<_>>()
++            .join(", ");
++        let default = view
++            .config
++            .default_model
++            .as_deref()
++            .and_then(|default| default.strip_prefix(&format!("{}/", provider.name)));
++        let mut details = Flex::column()
++            .with_cross_axis_alignment(CrossAxisAlignment::Start)
++            .with_child(line(strong(appearance, provider.name.clone())))
++            .with_child(line(text(appearance, format!("{place} ({secret})"), None)))
++            .with_child(line(text(
++                appearance,
++                match default {
++                    Some(default) => format!("Models: {models}. Default: {default}."),
++                    None => format!("Models: {models}."),
++                },
++                None,
++            )));
++        match &row.checked {
++            Checked::Not => {}
++            Checked::Running => details.add_child(text(appearance, "Checking...", None)),
++            Checked::Done(report) => details.add_child(text(
++                appearance,
++                match report.state {
++                    CheckState::Ok => format!("OK: {}.", report.summary),
++                    CheckState::Warning => format!("Check this: {}.", report.summary),
++                    CheckState::Error => format!("Not usable: {}.", report.summary),
++                },
++                Some(match report.state {
++                    CheckState::Ok => Tone::Good,
++                    CheckState::Warning => Tone::Warning,
++                    CheckState::Error => Tone::Bad,
++                }),
++            )),
++            Checked::Failed(error) => details.add_child(text(
++                appearance,
++                format!("Not checked: {error}."),
++                Some(Tone::Bad),
++            )),
++        }
++
++        let reachable = matches!(view.server_state, ServerState::Reachable(_));
++        let mut buttons = Flex::row().with_spacing(8.).with_child(button(
++            appearance,
++            ButtonVariant::Secondary,
++            &row.check_button,
++            "Check",
++            reachable && !matches!(row.checked, Checked::Running),
++            ModelProvidersPageAction::Check(index),
++        ));
++        if view.editable() {
++            buttons.add_child(button(
++                appearance,
++                ButtonVariant::Secondary,
++                &row.edit_button,
++                "Edit",
++                provider.kind != Kind::Other,
++                ModelProvidersPageAction::Edit(index),
++            ));
++            buttons.add_child(button(
++                appearance,
++                ButtonVariant::Secondary,
++                &row.remove_button,
++                if row.confirm_remove {
++                    "Really remove?"
++                } else {
++                    "Remove"
++                },
++                true,
++                ModelProvidersPageAction::Remove(index),
++            ));
++        }
++        Container::new(
++            Flex::row()
++                .with_main_axis_size(MainAxisSize::Max)
++                .with_cross_axis_alignment(CrossAxisAlignment::Start)
++                .with_child(Expanded::new(1., details.finish()).finish())
++                .with_child(
++                    Container::new(buttons.finish())
++                        .with_margin_left(12.)
++                        .finish(),
++                )
++                .finish(),
++        )
++        .with_background_color(theme.surface_1().into_solid())
++        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
++        .with_uniform_padding(12.)
++        .with_margin_bottom(8.)
++        .finish()
++    }
++
++    fn form(
++        &self,
++        form: &Form,
++        view: &ModelProvidersPageView,
++        appearance: &Appearance,
++    ) -> Box<dyn Element> {
++        let input = |editor: &ViewHandle<EditorView>, width: f32| {
++            appearance
++                .ui_builder()
++                .text_input(editor.clone())
++                .with_style(UiComponentStyles {
++                    width: Some(width),
++                    ..Default::default()
++                })
++                .build()
++                .finish()
++        };
++        let field = |label: &str, editor: &ViewHandle<EditorView>, note: Option<String>| {
++            let mut column = Flex::column()
++                .with_cross_axis_alignment(CrossAxisAlignment::Start)
++                .with_child(
++                    Container::new(strong(appearance, label.to_owned()))
++                        .with_margin_bottom(4.)
++                        .finish(),
++                )
++                .with_child(input(editor, INPUT_WIDTH));
++            if let Some(note) = note {
++                column.add_child(
++                    Container::new(text(appearance, note, None))
++                        .with_margin_top(4.)
++                        .finish(),
++                );
++            }
++            Container::new(column.finish())
++                .with_margin_bottom(14.)
++                .finish()
++        };
++        let claude = form.kind == Kind::ClaudeCode;
++        let title = match (&form.original_name, form.preset) {
++            (Some(name), _) => format!("Provider {name}"),
++            (None, Some(preset)) => format!("Add {}", preset.label()),
++            (None, None) => "Add an OpenAI-compatible provider".to_owned(),
++        };
++        let mut column = Flex::column()
++            .with_cross_axis_alignment(CrossAxisAlignment::Start)
++            .with_child(render_sub_header(appearance, title, None));
++        if claude {
++            column.add_child(line(text(
++                appearance,
++                "The agent's model calls go through the claude command-line client on the \
++                 server's machine, under that client's login. Commands and edits still run in \
++                 the terminal with its approval cards. Whether your plan permits this use is \
++                 governed by Anthropic's terms.",
++                None,
++            )));
++        }
++        column.add_child(field(
++            "Name",
++            &form.name,
++            Some("Models are listed as name/model. No \"/\".".to_owned()),
++        ));
++        if claude {
++            column.add_child(field(
++                "Command",
++                &form.target,
++                Some(
++                    "The claude program. The server's service has a short PATH, so the \
++                     absolute path is safest (command -v claude)."
++                        .to_owned(),
++                ),
++            ));
++            column.add_child(field(
++                "Token",
++                &form.secret_input,
++                Some(match &form.config_dir {
++                    Some(dir) => format!(
++                        "From `claude setup-token`. It is stored in the configuration file, \
++                         which only you can read. The client keeps its own state in {dir}, \
++                         apart from the Claude Code you use yourself."
++                    ),
++                    None => "From `claude setup-token`. It is stored in the configuration file, \
++                             which only you can read. Leave it empty to keep what is set."
++                        .to_owned(),
++                }),
++            ));
++        } else {
++            column.add_child(field(
++                "Address",
++                &form.target,
++                Some(
++                    "The provider's OpenAI-compatible base URL, usually ending in /v1.".to_owned(),
++                ),
++            ));
++            column.add_child(field(
++                "API key",
++                &form.secret_input,
++                Some(
++                    "Stored in the configuration file, which only you can read. Leave it \
++                     empty to keep what is set."
++                        .to_owned(),
++                ),
++            ));
++        }
++
++        let header = |label: &str, width: f32| {
++            ConstrainedBox::new(strong(appearance, label.to_owned()))
++                .with_width(width)
++                .finish()
++        };
++        column.add_child(
++            Container::new(
++                Flex::row()
++                    .with_spacing(8.)
++                    .with_child(header("Model id", MODEL_ID_WIDTH))
++                    .with_child(header("Shown as", MODEL_NAME_WIDTH))
++                    .with_child(header("Context window", MODEL_WINDOW_WIDTH))
++                    .finish(),
++            )
++            .with_margin_bottom(4.)
++            .finish(),
++        );
++        for (index, row) in form.models.iter().enumerate() {
++            let mut model = Flex::row()
++                .with_spacing(8.)
++                .with_cross_axis_alignment(CrossAxisAlignment::Center)
++                .with_child(input(&row.id, MODEL_ID_WIDTH))
++                .with_child(input(&row.display_name, MODEL_NAME_WIDTH))
++                .with_child(input(&row.context_window, MODEL_WINDOW_WIDTH));
++            if form.models.len() > 1 {
++                model.add_child(
++                    appearance
++                        .ui_builder()
++                        .close_button(20., row.remove_button.clone())
++                        .build()
++                        .on_click(move |ctx, _, _| {
++                            ctx.dispatch_typed_action(ModelProvidersPageAction::FormRemoveModel(
++                                index,
++                            ));
++                        })
++                        .finish(),
++                );
++            }
++            column.add_child(
++                Container::new(model.finish())
++                    .with_margin_bottom(8.)
++                    .finish(),
++            );
++        }
++        column.add_child(line(text(
++            appearance,
++            if claude {
++                "The context window is in tokens. Keep it below the model's real one: the \
++                 client's own system prompt takes part of it."
++            } else {
++                "The context window is in tokens (128000 when left empty). For a local \
++                 server it is what that server is set to, not what the model could do."
++            },
++            None,
++        )));
++        if form.preset.is_some() {
++            column.add_child(line(text(
++                appearance,
++                "These models come with the prices published on 2026-12-22, for the cost \
++                 estimates only. Change them in the file when the provider changes them.",
++                None,
++            )));
++        }
++        if let Some(error) = &form.error {
++            column.add_child(line(text(appearance, error.clone(), Some(Tone::Bad))));
++        }
++        column.add_child(
++            Container::new(
++                Flex::row()
++                    .with_spacing(8.)
++                    .with_child(button(
++                        appearance,
++                        ButtonVariant::Secondary,
++                        &view.form_buttons[0],
++                        "+ Add model",
++                        !form.saving,
++                        ModelProvidersPageAction::FormAddModel,
++                    ))
++                    .with_child(button(
++                        appearance,
++                        ButtonVariant::Secondary,
++                        &view.form_buttons[1],
++                        "Cancel",
++                        !form.saving,
++                        ModelProvidersPageAction::FormCancel,
++                    ))
++                    .with_child(button(
++                        appearance,
++                        ButtonVariant::Accent,
++                        &view.form_buttons[2],
++                        if form.saving { "Saving..." } else { "Save" },
++                        !form.saving,
++                        ModelProvidersPageAction::FormSave,
++                    ))
++                    .finish(),
++            )
++            .with_margin_top(8.)
++            .finish(),
++        );
++        column.finish()
++    }
++}
++
++impl SettingsWidget for ProvidersWidget {
++    type View = ModelProvidersPageView;
++
++    fn search_terms(&self) -> &str {
++        "providers openai compatible api key endpoint base url claude code melious ollama local \
++         model add remove check"
++    }
++
++    fn render(
++        &self,
++        view: &Self::View,
++        appearance: &Appearance,
++        _app: &AppContext,
++    ) -> Box<dyn Element> {
++        if let Some(form) = &view.form {
++            return self.form(form, view, appearance);
++        }
++        let mut column = Flex::column()
++            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
++            .with_child(render_sub_header(appearance, "Providers", None));
++        if view.rows.is_empty() {
++            column.add_child(line(text(
++                appearance,
++                if view.is_local() {
++                    "No provider yet. Add one and the agent has a model to ask."
++                } else {
++                    "This server has no provider."
++                },
++                None,
++            )));
++        }
++        for (index, row) in view.rows.iter().enumerate() {
++            column.add_child(self.row(index, row, view, appearance));
++        }
++        if view.editable() {
++            let add = |at: usize, label: &str, new: NewProvider| {
++                button(
++                    appearance,
++                    ButtonVariant::Secondary,
++                    &view.add_buttons[at],
++                    label,
++                    true,
++                    ModelProvidersPageAction::Add(new),
++                )
++            };
++            column.add_child(
++                Container::new(
++                    Flex::row()
++                        .with_spacing(8.)
++                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
++                        .with_child(text(appearance, "Add:", None))
++                        .with_child(add(
++                            0,
++                            "Claude Code",
++                            NewProvider::Preset(Preset::ClaudeCode),
++                        ))
++                        .with_child(add(1, "Melious", NewProvider::Preset(Preset::Melious)))
++                        .with_child(add(2, "OpenAI-compatible", NewProvider::Custom))
++                        .finish(),
++                )
++                .with_margin_top(8.)
++                .finish(),
++            );
++        }
++        column.finish()
++    }
++}
+diff --git a/app/src/settings_view/model_providers/presets.rs b/app/src/settings_view/model_providers/presets.rs
+new file mode 100644
+index 0000000..536388a
+--- /dev/null
++++ b/app/src/settings_view/model_providers/presets.rs
+@@ -0,0 +1,143 @@
++//! Providers the settings page can add with one click: what the server's
++//! sample configuration (`server/examples/melious-and-claude.toml`) holds.
++//!
++//! Prices are per million tokens as the providers published them on
++//! 2026-12-22. They only feed the cost estimates; the page says so.
++
++/// A provider the page knows how to set up.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Preset {
++    Melious,
++    ClaudeCode,
++}
++
++/// `input`, `output`, then the optional `cache_read`, `cache_write` and
++/// `cache_write_1h` of a price table.
++pub type Prices = (f64, f64, Option<f64>, Option<f64>, Option<f64>);
++
++pub struct PresetModel {
++    pub id: &'static str,
++    pub display_name: &'static str,
++    pub context_window: u32,
++    pub vision: bool,
++    pub price: Prices,
++    /// The prices of a prompt longer than this many tokens.
++    pub price_long: Option<(u32, Prices)>,
++}
++
++const MELIOUS: &[PresetModel] = &[
++    PresetModel {
++        id: "glm-5.3",
++        display_name: "GLM 5.3",
++        context_window: 128_000,
++        vision: false,
++        price: (1.00, 3.00, Some(0.20), None, None),
++        price_long: None,
++    },
++    PresetModel {
++        id: "glm-5.3-flash",
++        display_name: "GLM 5.3 Flash",
++        context_window: 128_000,
++        vision: false,
++        price: (0.15, 0.40, Some(0.05), None, None),
++        price_long: None,
++    },
++    PresetModel {
++        id: "deepseek-v4.1-flash",
++        display_name: "DeepSeek V4.1 Flash",
++        context_window: 128_000,
++        vision: false,
++        price: (0.20, 1.00, Some(0.01), None, None),
++        price_long: None,
++    },
++    PresetModel {
++        id: "deepseek-v4.1-flash-1214",
++        display_name: "DeepSeek V4.1 Flash 1214",
++        context_window: 128_000,
++        vision: false,
++        price: (0.30, 1.20, Some(0.03), None, None),
++        price_long: None,
++    },
++];
++
++const CLAUDE_CODE: &[PresetModel] = &[
++    PresetModel {
++        id: "claude-sonnet-5-6",
++        display_name: "Claude Sonnet 5.6",
++        context_window: 150_000,
++        vision: true,
++        price: (2.00, 10.00, Some(0.10), Some(2.50), Some(4.00)),
++        price_long: None,
++    },
++    PresetModel {
++        id: "claude-opus-5-6",
++        display_name: "Claude Opus 5.6",
++        context_window: 150_000,
++        vision: true,
++        price: (4.00, 20.00, Some(0.20), Some(5.00), Some(8.00)),
++        price_long: None,
++    },
++    PresetModel {
++        id: "claude-haiku-5-5",
++        display_name: "Claude Haiku 5.5",
++        context_window: 150_000,
++        vision: true,
++        price: (0.10, 0.50, Some(0.01), Some(0.125), Some(0.20)),
++        price_long: Some((100_000, (0.50, 2.50, Some(0.05), Some(0.625), Some(1.00)))),
++    },
++    PresetModel {
++        id: "claude-fable-5-2",
++        display_name: "Claude Fable 5.2",
++        context_window: 150_000,
++        vision: true,
++        price: (8.00, 40.00, Some(0.20), Some(10.00), Some(16.00)),
++        price_long: None,
++    },
++];
++
++impl Preset {
++    /// The provider name the preset suggests.
++    pub fn name(self) -> &'static str {
++        match self {
++            Preset::Melious => "melious",
++            Preset::ClaudeCode => "claude",
++        }
++    }
++
++    /// What the button says.
++    pub fn label(self) -> &'static str {
++        match self {
++            Preset::Melious => "Melious",
++            Preset::ClaudeCode => "Claude Code",
++        }
++    }
++
++    pub fn base_url(self) -> Option<&'static str> {
++        match self {
++            Preset::Melious => Some("https://api.melious.ai/v1"),
++            Preset::ClaudeCode => None,
++        }
++    }
++
++    /// One unit of the preset's prices in US dollars, when they are not in
++    /// dollars: Melious lists euros (the ECB reference rate of 2026-12-21
++    /// was 1.0707).
++    pub fn price_usd_rate(self) -> Option<f64> {
++        match self {
++            Preset::Melious => Some(1.07),
++            Preset::ClaudeCode => None,
++        }
++    }
++
++    pub fn models(self) -> &'static [PresetModel] {
++        match self {
++            Preset::Melious => MELIOUS,
++            Preset::ClaudeCode => CLAUDE_CODE,
++        }
++    }
++
++    /// The preset's model `id`.
++    pub fn model(self, id: &str) -> Option<&'static PresetModel> {
++        self.models().iter().find(|model| model.id == id)
++    }
++}
+diff --git a/app/src/settings_view/model_providers/server.rs b/app/src/settings_view/model_providers/server.rs
+new file mode 100644
+index 0000000..7e9c3be
+--- /dev/null
++++ b/app/src/settings_view/model_providers/server.rs
+@@ -0,0 +1,180 @@
++//! What the settings page asks `zischt-server`: its state, a reload of its
++//! configuration file, and a check of one provider.
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use serde::Deserialize;
++use warp_core::channel::ChannelState;
++
++/// How long the server's own state may take.
++const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
++/// How long a provider check may take: the server asks the provider, or
++/// starts the `claude` client twice.
++const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
++
++/// The server this terminal was pointed at.
++#[derive(Clone)]
++pub struct Server {
++    root: String,
++    token: Option<String>,
++    client: Arc<http_client::Client>,
++}
++
++#[derive(Clone, Debug, Default, Deserialize)]
++pub struct Status {
++    #[serde(default)]
++    pub version: String,
++    /// The file the server reads, on its machine.
++    pub config_path: Option<String>,
++    /// Why the file is not in force.
++    pub error: Option<String>,
++    #[serde(default)]
++    pub warnings: Vec<String>,
++    pub default_model: Option<String>,
++    #[serde(default)]
++    pub providers: Vec<StatusProvider>,
++    /// Only in the answer to a reload: whether the file is now in force.
++    pub reloaded: Option<bool>,
++}
++
++#[derive(Clone, Debug, Default, Deserialize)]
++pub struct StatusProvider {
++    pub name: String,
++    #[serde(default)]
++    pub kind: String,
++    pub base_url: Option<String>,
++    pub command: Option<String>,
++    /// "config", "env" or "none".
++    #[serde(default)]
++    pub secret: String,
++    pub secret_env: Option<String>,
++    #[serde(default)]
++    pub models: Vec<StatusModel>,
++}
++
++#[derive(Clone, Debug, Default, Deserialize)]
++pub struct StatusModel {
++    pub id: String,
++    pub display_name: Option<String>,
++    pub context_window: Option<u32>,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum CheckState {
++    Ok,
++    Warning,
++    Error,
++}
++
++#[derive(Clone, Debug, Deserialize)]
++pub struct CheckReport {
++    pub state: CheckState,
++    pub summary: String,
++}
++
++impl Server {
++    /// The configured server; `None` when the terminal was started without
++    /// a server address.
++    pub fn configured() -> Option<Server> {
++        if !ChannelState::is_server_configured() {
++            return None;
++        }
++        let root = ChannelState::server_root_url()
++            .trim_end_matches('/')
++            .to_owned();
++        let token = warp_server_auth::local_token::current_local_token()
++            .map(|token| token.trim().to_owned())
++            .filter(|token| !token.is_empty());
++        Some(Server {
++            root,
++            token,
++            client: Arc::new(http_client::Client::new()),
++        })
++    }
++
++    /// The address as the user set it.
++    pub fn address(&self) -> &str {
++        &self.root
++    }
++
++    /// The server runs on this machine, so its configuration file is a
++    /// file the terminal can read and write.
++    pub fn is_local(&self) -> bool {
++        is_loopback(&self.root)
++    }
++
++    pub async fn status(&self) -> Result<Status, String> {
++        let request = self.client.get(self.url("status")).timeout(STATUS_TIMEOUT);
++        self.answer(request).await
++    }
++
++    /// Asks the server to read its file again; the state after it.
++    pub async fn reload(&self) -> Result<Status, String> {
++        let request = self.client.post(self.url("reload")).timeout(STATUS_TIMEOUT);
++        self.answer(request).await
++    }
++
++    pub async fn check(&self, provider: &str) -> Result<CheckReport, String> {
++        let request = self
++            .client
++            .post(self.url("check"))
++            .timeout(CHECK_TIMEOUT)
++            .json(&serde_json::json!({ "provider": provider }));
++        self.answer(request).await
++    }
++
++    fn url(&self, what: &str) -> String {
++        format!("{}/zischt/v1/{what}", self.root)
++    }
++
++    /// Sends `request` with the token; the answer, or what went wrong in
++    /// the user's words.
++    async fn answer<T: serde::de::DeserializeOwned>(
++        &self,
++        request: http_client::RequestBuilder<'_>,
++    ) -> Result<T, String> {
++        let request = match &self.token {
++            Some(token) => request.bearer_auth(token),
++            None => request,
++        };
++        let response = request.send().await.map_err(|error| {
++            if error.is_timeout() {
++                "the server did not answer in time".to_owned()
++            } else {
++                "the server is not reachable".to_owned()
++            }
++        })?;
++        match response.status().as_u16() {
++            200..=299 => response
++                .json::<T>()
++                .await
++                .map_err(|_| "the server's answer was not understood".to_owned()),
++            401 => Err("the server refused the token (ZISCHT_TOKEN)".to_owned()),
++            404 => Err(
++                "this zischt-server is older than the terminal and has no settings endpoints; \
++                 update and restart it"
++                    .to_owned(),
++            ),
++            status => Err(format!("the server answered HTTP {status}")),
++        }
++    }
++}
++
++/// `address` names this machine: `localhost` or a loopback IP address.
++pub fn is_loopback(address: &str) -> bool {
++    let Ok(url) = url::Url::parse(address) else {
++        return false;
++    };
++    match url.host() {
++        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
++        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
++        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
++        None => false,
++    }
++}
++
++#[cfg(test)]
++#[path = "server_tests.rs"]
++mod tests;
+diff --git a/app/src/settings_view/model_providers/server_tests.rs b/app/src/settings_view/model_providers/server_tests.rs
+new file mode 100644
+index 0000000..f7b6389
+--- /dev/null
++++ b/app/src/settings_view/model_providers/server_tests.rs
+@@ -0,0 +1,45 @@
++use super::*;
++
++#[test]
++fn only_this_machine_is_local() {
++    for local in [
++        "http://127.0.0.1:8787",
++        "http://localhost:8787/",
++        "http://LOCALHOST",
++        "http://[::1]:8787",
++        "http://127.1.2.3:1",
++    ] {
++        assert!(is_loopback(local), "{local}");
++    }
++    for remote in [
++        "http://192.168.1.10:8787",
++        "https://zischt.example.org",
++        "http://localhost.example.org",
++        "http://[2001:db8::1]:8787",
++        "not a url",
++        "",
++    ] {
++        assert!(!is_loopback(remote), "{remote}");
++    }
++}
++
++#[test]
++fn a_status_from_a_newer_or_older_server_is_still_read() {
++    let status: Status = serde_json::from_str(
++        r#"{"version":"0.9.0","config_path":"/h/.config/zischt-server/config.toml","configured":true,
++            "error":null,"warnings":["w"],"default_model":"a/b","something_new":1,
++            "providers":[{"name":"a","kind":"openai","base_url":"http://h/v1","secret":"env",
++                          "secret_env":"A_KEY","models":[{"id":"b","display_name":null,"context_window":128000,"vision":false}]}]}"#,
++    )
++    .unwrap();
++    assert_eq!(status.providers[0].models[0].id, "b");
++    assert_eq!(status.providers[0].secret_env.as_deref(), Some("A_KEY"));
++    assert_eq!(status.reloaded, None);
++    let minimal: Status = serde_json::from_str("{}").unwrap();
++    assert!(minimal.providers.is_empty());
++
++    let report: CheckReport =
++        serde_json::from_str(r#"{"provider":"a","state":"warning","summary":"s","offered":["x"]}"#)
++            .unwrap();
++    assert_eq!(report.state, CheckState::Warning);
++}
+diff --git a/app/src/settings_view/settings_page.rs b/app/src/settings_view/settings_page.rs
+index 3d17f16..0117125 100644
+--- a/app/src/settings_view/settings_page.rs
++++ b/app/src/settings_view/settings_page.rs
+@@ -47,6 +47,7 @@ use super::main_page::MainSettingsPageView;
+ use super::mcp_servers_page::MCPServersSettingsPageView;
+ use super::privacy_page::PrivacyPageView;
+ use super::referrals_page::ReferralsPageView;
++use super::model_providers::ModelProvidersPageView;
+ use super::scripting_page::ScriptingSettingsPageView;
+ use super::show_blocks_view::ShowBlocksView;
+ use super::teams_page::TeamsPageView;
+@@ -121,6 +122,7 @@ pub enum SettingsPageViewHandle {
+     Warpify(ViewHandle<WarpifyPageView>),
+     Referrals(ViewHandle<ReferralsPageView>),
+     Scripting(ViewHandle<ScriptingSettingsPageView>),
++    ModelProviders(ViewHandle<ModelProvidersPageView>),
+     WarpAgent(ViewHandle<WarpAgentPageView>),
+     AgentProfiles(ViewHandle<AgentProfilesPageView>),
+     Knowledge(ViewHandle<KnowledgePageView>),
+@@ -149,6 +151,7 @@ impl SettingsPageViewHandle {
+             Warpify(view_handle) => ChildView::new(view_handle).finish(),
+             Referrals(view_handle) => ChildView::new(view_handle).finish(),
+             Scripting(view_handle) => ChildView::new(view_handle).finish(),
++            ModelProviders(view_handle) => ChildView::new(view_handle).finish(),
+             WarpAgent(view_handle) => ChildView::new(view_handle).finish(),
+             AgentProfiles(view_handle) => ChildView::new(view_handle).finish(),
+             Knowledge(view_handle) => ChildView::new(view_handle).finish(),

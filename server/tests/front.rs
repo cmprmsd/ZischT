@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -20,8 +18,7 @@ fn app(token: Option<&str>) -> Router {
     let config = Config::from_toml(&text).unwrap();
     let providers = Providers::from_config(&config);
     router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: zischt_server::admin::Live::new(config, providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
         hub: zischt_server::drive::hub::Hub::new(),
@@ -424,4 +421,76 @@ async fn helper_endpoints_return_neutral_bodies() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json_of(&body), json!({"id":"","suggestion":null}));
+}
+
+#[tokio::test]
+async fn the_settings_endpoints_answer_behind_the_token() {
+    let app = app(Some("tok-4711"));
+    for (method, uri) in [
+        ("GET", "/zischt/v1/status"),
+        ("POST", "/zischt/v1/reload"),
+        ("POST", "/zischt/v1/check"),
+    ] {
+        let (status, _) = send(&app, method, uri, None, "").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    let (status, body) = send(
+        &app,
+        "GET",
+        "/zischt/v1/status",
+        Some("Bearer tok-4711"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json_of(&body);
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["default_model"], "local/m");
+    assert_eq!(body["providers"][0]["kind"], "scripted");
+    assert!(!body.to_string().contains("tok-4711"));
+
+    // This server was not started from a file: nothing to read again.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/zischt/v1/reload",
+        Some("Bearer tok-4711"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json_of(&body);
+    assert_eq!(body["reloaded"], false);
+    assert_eq!(body["default_model"], "local/m");
+}
+
+#[tokio::test]
+async fn a_provider_check_names_the_provider_and_unknown_names_are_not_found() {
+    let app = app(None);
+    let request = |body: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/zischt/v1/check")
+            .header("host", "127.0.0.1:8787")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    };
+    let response = app
+        .clone()
+        .oneshot(request(r#"{"provider":"local"}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_of(&to_bytes(response.into_body(), usize::MAX).await.unwrap());
+    assert_eq!(
+        body,
+        json!({"provider": "local", "state": "ok", "summary": "the scripted test provider"})
+    );
+    let response = app
+        .clone()
+        .oneshot(request(r#"{"provider":"other"}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

@@ -118,8 +118,7 @@ fn app_with(provider: Arc<dyn Provider>, helpers: &str, token: Option<&str>) -> 
     let mut providers = Providers::from_config(&config);
     providers.insert("local", provider);
     router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: zischt_server::admin::Live::new(config, providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
         hub: zischt_server::drive::hub::Hub::new(),
@@ -672,6 +671,51 @@ async fn helpers_disabled_calls_no_provider() {
         !lines.iter().any(|l| l.contains("helper_failed")),
         "{lines:#?}"
     );
+}
+
+#[tokio::test]
+async fn helpers_call_no_claude_code_model_and_take_another_when_one_is_named() {
+    // The stand-in provider serves both names, so `seen` counts every call.
+    let config = |helpers: &str| {
+        Config::from_toml(&format!(
+            "default_model = \"cc/sonnet\"\n{helpers}\n[[providers]]\nname = \"cc\"\nkind = \"claude-code\"\n[[providers.models]]\nid = \"sonnet\"\n[[providers]]\nname = \"local\"\nkind = \"scripted\"\n[[providers.models]]\nid = \"small\"\n"
+        ))
+        .unwrap()
+    };
+    let app = |config: Config, provider: Arc<dyn Provider>| {
+        let mut providers = Providers::from_config(&config);
+        providers.insert("cc", Arc::clone(&provider));
+        providers.insert("local", provider);
+        router(AppState {
+            live: zischt_server::admin::Live::new(config, providers),
+            drive: DriveStore::open_in_memory().unwrap(),
+            capture: None,
+            hub: zischt_server::drive::hub::Hub::new(),
+            helper_slots: Slots::new(),
+        })
+    };
+
+    // The default model is the helpers' model, and it is a Claude Code one.
+    let (provider, seen) = answering(&["git status"]);
+    let on_claude = app(config(ALL_ON), provider);
+    for (uri, body, neutral, kind) in every_helper() {
+        let (status, answer) = post(&on_claude, uri, None, &body).await;
+        assert_eq!((status, answer), (StatusCode::OK, neutral), "{kind}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+
+    // A model of another provider is named: the helpers run on it.
+    let (provider, seen) =
+        answering(&["[{\"command\": \"git status\", \"description\": \"State\"}]"]);
+    let named = app(config("[helpers]\nmodel = \"local/small\"\n"), provider);
+    let (uri, body, neutral, _) = every_helper()
+        .into_iter()
+        .find(|(_, _, _, kind)| *kind == "commands")
+        .unwrap();
+    let (status, answer) = post(&named, uri, None, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(answer, neutral);
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

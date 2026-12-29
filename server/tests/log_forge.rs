@@ -40,8 +40,7 @@ id = "m"
     .unwrap();
     let providers = Providers::from_config(&config);
     router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: zischt_server::admin::Live::new(config, providers),
         drive: DriveStore::open_in_memory().unwrap(),
         capture: None,
         hub: zischt_server::drive::hub::Hub::new(),

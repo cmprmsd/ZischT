@@ -13,7 +13,6 @@ pub mod tools;
 pub mod usage;
 
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, Bytes};
@@ -308,8 +307,7 @@ impl Output {
 }
 
 async fn run_turn(state: AppState, request: Request, sender: mpsc::Sender<Bytes>) {
-    let config = Arc::clone(&state.config);
-    let providers = Arc::clone(&state.providers);
+    let (config, providers) = state.live.snapshot();
     let drive = state.drive.clone();
     let vision = config
         .resolve_model(&history::wire_model(&request))

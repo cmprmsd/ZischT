@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 29 Dec 2026 11:54:22 +0100
+Subject: [PATCH] Show a settings button in the tab bar
+
+Settings were reachable from the avatar menu, the shortcut and the command
+palette only. Builds without Warp accounts now show the gear button beside
+the avatar.
+---
+ app/src/workspace/view.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/app/src/workspace/view.rs b/app/src/workspace/view.rs
+index a57f091..f2c6665 100644
+--- a/app/src/workspace/view.rs
++++ b/app/src/workspace/view.rs
+@@ -21689,6 +21689,15 @@ impl Workspace {
+         }
+ 
+         if FeatureFlag::AvatarInTabBar.is_enabled() {
++            if !crate::features::has_warp_accounts() {
++                // Without accounts the avatar is a letter that says little, and Settings
++                // was only reachable through its menu: it gets its own button.
++                target.add_child(
++                    Container::new(self.render_settings_button(appearance))
++                        .with_margin_left(TAB_BAR_PADDING_LEFT)
++                        .finish(),
++                );
++            }
+             target.add_child(
+                 Container::new(self.render_avatar_button(appearance, ctx))
+                     .with_margin_left(TAB_BAR_PADDING_LEFT)

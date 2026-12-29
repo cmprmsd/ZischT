@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 29 Dec 2026 12:26:59 +0100
+Subject: [PATCH] Hide the response rating buttons
+
+A rating goes to Warp's service. A build without Warp accounts does not
+talk to it, so thumbs up and down only showed a thank-you toast.
+---
+ app/src/ai/blocklist/block/view_impl/output.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/ai/blocklist/block/view_impl/output.rs b/app/src/ai/blocklist/block/view_impl/output.rs
+index 37f67f6..37c146e 100644
+--- a/app/src/ai/blocklist/block/view_impl/output.rs
++++ b/app/src/ai/blocklist/block/view_impl/output.rs
+@@ -3605,8 +3605,13 @@ fn render_response_footer(props: Props, app: &AppContext) -> Option<Box<dyn Elem
+     let ui_builder = appearance.ui_builder().clone();
+ 
+     // Thumbs up/down buttons.
+-    // (we hide these when you're in view-only mode).
+-    if !is_passive_code_diff && !props.is_conversation_transcript_viewer {
++    // (we hide these when you're in view-only mode, and in a build without
++    // Warp accounts: a rating goes to Warp's service, which such a build
++    // does not talk to, so the buttons would only show a thank-you toast).
++    if !is_passive_code_diff
++        && !props.is_conversation_transcript_viewer
++        && crate::features::has_warp_accounts()
++    {
+         let thumbs_up_button = icon_button(
+             appearance,
+             Icon::ThumbsUp,

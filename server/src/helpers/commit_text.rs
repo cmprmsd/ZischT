@@ -125,7 +125,9 @@ pub async fn handler(
     let kind = output.kind();
     // The terminal publishes PR text with `gh pr create` without showing
     // it: only with `[helpers] pr_text`.
-    if matches!(output, Output::PrTitle | Output::PrDescription) && !state.config.helpers.pr_text {
+    if matches!(output, Output::PrTitle | Output::PrDescription)
+        && !state.live.config().helpers.pr_text
+    {
         return content("");
     }
     if body.diff.trim().is_empty() {

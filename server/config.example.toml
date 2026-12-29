@@ -12,7 +12,9 @@ listen = "127.0.0.1:8787"
 # token = "change-me"
 
 # Model used for "auto" and unknown model ids, written "<provider name>/<model id>".
-# Required; it must be one of the models listed below.
+# Required with providers; it must be one of the models listed below. (A file
+# without providers and without default_model is a server that is not set up
+# yet: it runs, and the terminal's Settings > Models page can add a provider.)
 default_model = "melious/model-one"
 
 # Optional directory holding prompt files that replace the built-in prompts
@@ -52,6 +54,8 @@ default_model = "melious/model-one"
 #     showing them to you (off, the terminal uses `gh pr create --fill`).
 #   model (default: default_model): the "<provider>/<model id>" the helpers
 #     use, ideally a small fast one; it must be listed below.
+#     Left to a default model of a claude-code provider, the helpers are
+#     not run: name a model of another provider here to have them.
 # [helpers]
 # enabled = true
 # automatic = false
@@ -167,6 +171,13 @@ vision = true
 #     token in env: the owner's interactive Claude Code state is then never
 #     touched, and the packaged unit needs no drop-in.
 # config_dir = "/home/me/.local/state/zischt-server/claude"
+#
+#   oauth_token (default: none): the token `claude setup-token` prints, as
+#     the terminal's settings page stores it; passed to `claude` as
+#     CLAUDE_CODE_OAUTH_TOKEN. A secret in this file: keep the file readable
+#     by you only, or use `env` and the env file instead (not both for this
+#     variable, which is why it is not set next to `env` here).
+#       oauth_token = "sk-ant-oat01-..."
 #
 #   max_processes (default 4, 1 to 32): `claude` processes of this provider
 #     running at once; a call over the limit waits up to idle_timeout_secs.

@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
+use zischt_server::admin::Live;
 use zischt_server::config::{locate_command, Config, ProviderKind};
 use zischt_server::drive::hub::Hub;
 use zischt_server::drive::DriveStore;
@@ -39,7 +40,14 @@ fn default_config_path() -> PathBuf {
 async fn main() -> ExitCode {
     let args = Args::parse();
     let path = args.config.unwrap_or_else(default_config_path);
-    let config = match Config::load(&path) {
+    // The server starts without a file, to be set up from the terminal's
+    // settings page; `--check-config` is about a file, so a missing one fails.
+    let loaded = if args.check_config {
+        Config::load(&path)
+    } else {
+        Config::load_or_unconfigured(&path)
+    };
+    let config = match loaded {
         Ok(config) => config,
         Err(err) => {
             eprintln!("{err}");
@@ -112,7 +120,14 @@ async fn main() -> ExitCode {
                 priced + unpriced
             );
         }
-        if let Some(model) = config.claude_code_helpers() {
+        if config.helpers_skipped() {
+            println!(
+                "note: the helpers (titles, # command search, commit text) are not run: the \
+                 default model {} is a claude-code model, which is too slow for them; set \
+                 [helpers] model to a model of an OpenAI-compatible provider to have them",
+                config.default_model
+            );
+        } else if let Some(model) = config.claude_code_helpers() {
             println!(
                 "warning: [helpers] use {}, a claude-code model: a helper usually runs into its \
                  10 s limit (no suggestion appears) and each attempt costs about 4000 tokens of \
@@ -131,7 +146,15 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .init();
-    tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
+    if config.is_configured() {
+        tracing::info!(listen = %config.listen, models = config.model_ids().len(), "configuration loaded");
+    } else {
+        tracing::warn!(
+            "no provider is configured in {}: the server runs, and the agent answers that it \
+             has no model; add a provider in the terminal's Settings > Models or write the file",
+            path.display()
+        );
+    }
     // The port first: opening the store clears the stored edit holds, which must
     // not happen to the database of a server that is already running on it.
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
@@ -172,12 +195,9 @@ async fn main() -> ExitCode {
             }
         }
     };
-    if config
-        .providers
-        .iter()
-        .any(|p| p.kind == ProviderKind::ClaudeCode)
     {
-        // Per-call directories of a server that ended without removing them.
+        // Per-call directories of a server that ended without removing them
+        // (also without a claude-code provider now: one may have been removed).
         let base = claude_code::private_base(|name| std::env::var_os(name));
         let removed = claude_code::sweep_stale(&base, std::time::SystemTime::now());
         if removed > 0 {
@@ -190,8 +210,7 @@ async fn main() -> ExitCode {
     let providers = Providers::from_config(&config);
     let hub = Hub::new();
     let app = router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: Live::from_file(&path, config, providers),
         drive,
         capture,
         hub: hub.clone(),

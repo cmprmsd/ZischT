@@ -54,7 +54,7 @@ use tokio::task::JoinHandle;
 use self::bridge::{Bridge, Session};
 use self::stream::{Limits, Parser, Step};
 use super::{ChatRequest, Provider, ProviderError, ProviderEvent, ProviderStream};
-use crate::config::{locate_command, ProviderConfig, CLAUDE_FIXED_ENV};
+use crate::config::{locate_command, ProviderConfig, CLAUDE_FIXED_ENV, CLAUDE_TOKEN_ENV};
 use crate::http::log_field;
 
 /// Variables of the server's environment `claude` gets when they are set,
@@ -103,6 +103,8 @@ pub struct ClaudeCodeProvider {
     command: String,
     env: Vec<String>,
     config_dir: Option<PathBuf>,
+    /// The configured `oauth_token`; never logged.
+    oauth_token: Option<String>,
     idle_timeout: Duration,
     /// Model ids with `vision`.
     vision: HashSet<String>,
@@ -137,6 +139,7 @@ impl ClaudeCodeProvider {
             command: config.command.clone(),
             env: config.env.clone(),
             config_dir: config.config_dir.clone(),
+            oauth_token: config.oauth_token.clone(),
             idle_timeout: config.idle_timeout,
             vision: config
                 .models
@@ -227,11 +230,12 @@ pub fn argv(model: &str, mcp_config: Option<&Path>, system_file: Option<&Path>) 
 
 /// The environment `claude` gets: of the server's (`lookup`), the
 /// [`ENV_ALLOWLIST`] and the names in `names` that are set, then the fixed
-/// [`CLAUDE_FIXED_ENV`], then `CLAUDE_CONFIG_DIR` for a `config_dir`.
-/// Nothing else.
+/// [`CLAUDE_FIXED_ENV`], then `CLAUDE_CONFIG_DIR` for a `config_dir` and
+/// [`CLAUDE_TOKEN_ENV`] for an `oauth_token`. Nothing else.
 pub fn child_env(
     names: &[String],
     config_dir: Option<&Path>,
+    oauth_token: Option<&str>,
     lookup: impl Fn(&str) -> Option<OsString>,
 ) -> BTreeMap<String, OsString> {
     let mut env = BTreeMap::new();
@@ -249,6 +253,9 @@ pub fn child_env(
     }
     if let Some(dir) = config_dir {
         env.insert("CLAUDE_CONFIG_DIR".to_owned(), dir.as_os_str().to_owned());
+    }
+    if let Some(token) = oauth_token {
+        env.insert(CLAUDE_TOKEN_ENV.to_owned(), OsString::from(token));
     }
     env
 }
@@ -580,6 +587,12 @@ type Item = Result<ProviderEvent, ProviderError>;
 
 #[async_trait]
 impl Provider for ClaudeCodeProvider {
+    /// The waiting sessions end: their conversations replay into the
+    /// provider that replaces this one.
+    fn retire(&self) {
+        self.kept.end_all("replaced");
+    }
+
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError> {
         let mut record = Record {
             provider: self.name.clone(),
@@ -806,7 +819,12 @@ impl ClaudeCodeProvider {
             ),
             None => None,
         };
-        let env = child_env(&self.env, self.config_dir.as_deref(), lookup);
+        let env = child_env(
+            &self.env,
+            self.config_dir.as_deref(),
+            self.oauth_token.as_deref(),
+            lookup,
+        );
         let program = locate_command(&self.command, env.get("PATH").map(OsString::as_os_str))
             .ok_or_else(|| {
                 self.server_error(

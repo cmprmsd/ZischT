@@ -39,8 +39,7 @@ fn app_on(
     let config = Config::from_toml(&text).unwrap();
     let providers = Providers::from_config(&config);
     let app = router(AppState {
-        config: Arc::new(config),
-        providers: Arc::new(providers),
+        live: zischt_server::admin::Live::new(config, providers),
         drive: drive.clone(),
         capture,
         hub: zischt_server::drive::hub::Hub::new(),

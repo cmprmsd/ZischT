@@ -71,14 +71,17 @@ impl Default for Slots {
 
 /// Whether the helpers call a model at all.
 pub fn enabled(state: &AppState) -> bool {
-    state.config.helpers.enabled
+    let config = state.live.config();
+    // Without a provider there is no model to ask, and a Claude Code
+    // default model is not asked: see `Config::helpers_skipped`.
+    config.helpers.enabled && config.is_configured() && !config.helpers_skipped()
 }
 
 /// The helper prompt `<kind>.md`: `helpers/<kind>.md` in the prompts
 /// directory, else the built-in one.
 pub fn prompt(state: &AppState, kind: &str, default: &str) -> String {
     prompt_file(
-        state.config.prompts_dir.as_deref(),
+        state.live.config().prompts_dir.as_deref(),
         &format!("helpers/{kind}.md"),
         default,
     )
@@ -105,8 +108,9 @@ pub async fn complete(
         tracing::debug!("helper_busy kind={kind}");
         return None;
     };
-    let (provider_config, model) = state.config.helper_model();
-    let provider = state.providers.get(&provider_config.name);
+    let (config, providers) = state.live.snapshot();
+    let (provider_config, model) = config.helper_model();
+    let provider = providers.get(&provider_config.name);
     let request = ChatRequest {
         model: model.id.clone(),
         messages: vec![

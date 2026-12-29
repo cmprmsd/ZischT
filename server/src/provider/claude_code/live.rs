@@ -209,6 +209,18 @@ impl Kept {
         }
     }
 
+    /// Ends every parked session, as `reason`. A session owned by a call
+    /// stays with that call.
+    pub(super) fn end_all(&self, reason: &'static str) {
+        for slot in self.slots().iter_mut() {
+            if let Some(control) = slot.control.take() {
+                slot.facts.state = State::Streaming;
+                slot.ending = true;
+                let _ = control.send(Control::End(reason));
+            }
+        }
+    }
+
     /// Ends the least recently used parked session, unless one is ending
     /// already (its process slot comes free soon); false when every session
     /// is owned by a call.

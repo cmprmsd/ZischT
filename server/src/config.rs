@@ -27,6 +27,14 @@ const DEFAULT_MAX_PROCESSES: usize = 4;
 const DEFAULT_SESSION_IDLE_SECS: u64 = 600;
 const MAX_SESSION_IDLE_SECS: u64 = 86_400;
 const MAX_MAX_PROCESSES: usize = 32;
+/// The variable a `claude-code` provider's `oauth_token` is passed in.
+pub const CLAUDE_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+/// The provider and model a server without providers offers instead.
+pub const UNCONFIGURED_PROVIDER: &str = "zischt";
+pub const UNCONFIGURED_MODEL: &str = "unconfigured";
+/// What an agent turn answers while no provider is configured.
+pub const UNCONFIGURED_MESSAGE: &str = "No model provider is configured. Open Settings > Models \
+     in ZischT to add one, or write the server's config.toml (see docs/server.md).";
 /// Variables the server sets for `claude` itself; `env` must not name them.
 pub const CLAUDE_FIXED_ENV: [(&str, &str); 7] = [
     ("MCP_TOOL_TIMEOUT", "86400000"),
@@ -71,6 +79,22 @@ pub enum ProviderKind {
     /// The official `claude` command-line client on the server machine.
     #[serde(rename = "claude-code")]
     ClaudeCode,
+    /// The stand-in of a server without providers: its one model answers
+    /// every request with [`UNCONFIGURED_MESSAGE`]. Not a kind a file can name.
+    #[serde(skip)]
+    Unconfigured,
+}
+
+impl ProviderKind {
+    /// The kind as the configuration file spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ProviderKind::OpenAi => "openai",
+            ProviderKind::Scripted => "scripted",
+            ProviderKind::ClaudeCode => "claude-code",
+            ProviderKind::Unconfigured => "unconfigured",
+        }
+    }
 }
 
 /// The largest price (per million tokens) and `price_usd_rate` accepted.
@@ -111,7 +135,7 @@ impl MaxTokensField {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     pub name: String,
     pub kind: ProviderKind,
@@ -135,6 +159,10 @@ pub struct ProviderConfig {
     /// `CLAUDE_CONFIG_DIR` (absolute; created 0700). `None`: the client's
     /// default, `~/.claude` of the server's user.
     pub config_dir: Option<PathBuf>,
+    /// `claude-code` only: the token of `claude setup-token`, passed to
+    /// `claude` as [`CLAUDE_TOKEN_ENV`]. `None`: the client's own login, or
+    /// a variable named in `env`.
+    pub oauth_token: Option<String>,
     /// `claude-code` only: how long a live session (a `claude` process kept
     /// for the conversation's next call) may wait; zero: no sessions, one
     /// process per call.
@@ -271,6 +299,7 @@ impl fmt::Debug for ProviderConfig {
             .field("env", &self.env)
             .field("max_processes", &self.max_processes)
             .field("config_dir", &self.config_dir)
+            .field("oauth_token", &redact(&self.oauth_token))
             .field("session_idle", &self.session_idle)
             .finish()
     }
@@ -296,7 +325,7 @@ impl fmt::Debug for Config {
 struct RawConfig {
     listen: Option<SocketAddr>,
     token: Option<String>,
-    default_model: String,
+    default_model: Option<String>,
     prompts_dir: Option<PathBuf>,
     #[serde(default)]
     drive: DriveConfig,
@@ -321,6 +350,7 @@ struct RawProvider {
     env: Option<Vec<String>>,
     max_processes: Option<usize>,
     config_dir: Option<PathBuf>,
+    oauth_token: Option<String>,
     session_idle_secs: Option<u64>,
     price_usd_rate: Option<f64>,
     #[serde(default)]
@@ -469,11 +499,26 @@ impl Config {
             return Err(ConfigError::TokenRequired);
         }
 
-        let providers = raw
+        let mut providers = raw
             .providers
             .into_iter()
             .map(ProviderConfig::from_raw)
             .collect::<Result<Vec<_>, _>>()?;
+        // A file without providers and without a default model is a server
+        // that is not set up yet: it runs, and says so when asked for a model.
+        let default_model = match raw.default_model {
+            Some(model) => model,
+            None if providers.is_empty() => {
+                providers.push(ProviderConfig::unconfigured());
+                format!("{UNCONFIGURED_PROVIDER}/{UNCONFIGURED_MODEL}")
+            }
+            None => {
+                return Err(ConfigError::Invalid(
+                    "default_model is required: \"<provider name>/<model id>\" of a model listed below"
+                        .into(),
+                ));
+            }
+        };
         if providers.is_empty() {
             return Err(ConfigError::Invalid(
                 "at least one [[providers]] entry is required".into(),
@@ -491,7 +536,7 @@ impl Config {
         let config = Config {
             listen,
             token,
-            default_model: raw.default_model,
+            default_model,
             prompts_dir: raw.prompts_dir,
             drive: raw.drive,
             agent: raw.agent,
@@ -509,6 +554,32 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// The configuration of a server whose file does not exist yet: the
+    /// defaults, and no provider (see [`Config::is_configured`]).
+    pub fn unconfigured() -> Config {
+        Config::from_toml("").unwrap_or_else(|_| unreachable!("the empty file is valid"))
+    }
+
+    /// The file at `path`; a file that does not exist is the unconfigured
+    /// server, every other failure an error.
+    pub fn load_or_unconfigured(path: &Path) -> Result<Config, ConfigError> {
+        match Config::load(path) {
+            Err(ConfigError::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(Config::unconfigured())
+            }
+            other => other,
+        }
+    }
+
+    /// At least one provider is set up.
+    pub fn is_configured(&self) -> bool {
+        self.providers
+            .iter()
+            .any(|provider| provider.kind != ProviderKind::Unconfigured)
     }
 
     /// "<provider name>/<model id>" for every configured model, in config order.
@@ -539,8 +610,17 @@ impl Config {
             .unwrap_or_else(|| unreachable!("default model validated at load"))
     }
 
+    /// Whether the helpers are on but call no model, because no model was
+    /// named for them and the default model is a `claude-code` one: a fresh
+    /// `claude` per call usually takes longer than their time limit and
+    /// costs the client's own prompt every time. A `claude-code` model
+    /// named in `[helpers] model` is the owner's choice and is used.
+    pub fn helpers_skipped(&self) -> bool {
+        self.helpers.model.is_none() && self.claude_code_helpers().is_some()
+    }
+
     /// The helpers' model as "<provider>/<model>" when the helpers are on
-    /// and it is a `claude-code` one (`--check-config` warns about it).
+    /// and it is a `claude-code` one (`--check-config` says so).
     pub fn claude_code_helpers(&self) -> Option<String> {
         if !self.helpers.enabled {
             return None;
@@ -559,6 +639,32 @@ impl Config {
 }
 
 impl ProviderConfig {
+    /// The stand-in provider of a server without providers.
+    fn unconfigured() -> ProviderConfig {
+        ProviderConfig {
+            name: UNCONFIGURED_PROVIDER.to_owned(),
+            kind: ProviderKind::Unconfigured,
+            base_url: String::new(),
+            api_key: None,
+            api_key_env: None,
+            models: vec![ModelConfig {
+                id: UNCONFIGURED_MODEL.to_owned(),
+                display_name: Some("No model configured".to_owned()),
+                context_window: DEFAULT_CONTEXT_WINDOW,
+                vision: false,
+                max_tokens_field: MaxTokensField::default(),
+                prices: None,
+            }],
+            idle_timeout: Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS),
+            command: String::new(),
+            env: Vec::new(),
+            max_processes: DEFAULT_MAX_PROCESSES,
+            config_dir: None,
+            oauth_token: None,
+            session_idle: Duration::ZERO,
+        }
+    }
+
     fn from_raw(raw: RawProvider) -> Result<ProviderConfig, ConfigError> {
         let name = raw.name;
         if name.trim().is_empty() || name.contains('/') {
@@ -592,6 +698,7 @@ impl ProviderConfig {
                 ("env", raw.env.is_some()),
                 ("max_processes", raw.max_processes.is_some()),
                 ("config_dir", raw.config_dir.is_some()),
+                ("oauth_token", raw.oauth_token.is_some()),
                 ("session_idle_secs", raw.session_idle_secs.is_some()),
             ] {
                 if set {
@@ -654,6 +761,21 @@ impl ProviderConfig {
             if env.iter().any(|var| var == "CLAUDE_CONFIG_DIR") {
                 return Err(ConfigError::Invalid(format!(
                     "provider {name:?}: env names CLAUDE_CONFIG_DIR, which config_dir sets; \
+                     use one of them"
+                )));
+            }
+        }
+        if let Some(token) = &raw.oauth_token {
+            // One line of visible characters: it becomes an environment variable.
+            if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: oauth_token must be visible ASCII characters only, \
+                     without spaces; leave it out to use the client's own login"
+                )));
+            }
+            if env.iter().any(|var| var == CLAUDE_TOKEN_ENV) {
+                return Err(ConfigError::Invalid(format!(
+                    "provider {name:?}: env names {CLAUDE_TOKEN_ENV}, which oauth_token sets; \
                      use one of them"
                 )));
             }
@@ -766,6 +888,7 @@ impl ProviderConfig {
             env,
             max_processes,
             config_dir: raw.config_dir,
+            oauth_token: raw.oauth_token,
             session_idle: if claude {
                 Duration::from_secs(session_idle_secs)
             } else {

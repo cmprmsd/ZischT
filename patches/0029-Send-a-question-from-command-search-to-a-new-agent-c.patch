@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ZischT <zischt@localhost>
+Date: Tue, 29 Dec 2026 12:46:08 +0100
+Subject: [PATCH] Send a question from command search to a new agent
+ conversation
+
+"Ask AI for command suggestions" put the question into the terminal input
+and switched it to AI. With the agent view that input is still run as a
+command on enter, so the question was handed to the shell.
+---
+ app/src/terminal/view.rs | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/app/src/terminal/view.rs b/app/src/terminal/view.rs
+index 057271f..75a630c 100644
+--- a/app/src/terminal/view.rs
++++ b/app/src/terminal/view.rs
+@@ -20513,6 +20513,24 @@ impl TerminalView {
+     /// terminal input with an AI query (depending on whether the text selection has already been
+     /// attached as context). If the input box is not visible, make a new pane and do the same.
+     pub fn ask_blocklist_ai(&mut self, ask_type: &AskAIType, ctx: &mut ViewContext<Self>) {
++        // A question from command search ("# ...") is complete as typed. With
++        // the agent view, a terminal input that is merely switched to AI is
++        // still run as a command on enter, so the question goes straight to a
++        // new agent conversation.
++        if FeatureFlag::AgentView.is_enabled()
++            && let AskAIType::FromAICommandSearch { query } = ask_type
++        {
++            self.input().update(ctx, |input, ctx| {
++                input.replace_buffer_content("", ctx);
++            });
++            self.enter_agent_view_for_new_conversation(
++                Some(format!("What is the command to: {}", query.trim())),
++                AgentViewEntryOrigin::AcceptedPromptSuggestion,
++                ctx,
++            );
++            return;
++        }
++
+         let mut context_block_indices = HashSet::new();
+ 
+         let (initial_query, auto_suggestion) = match ask_type {

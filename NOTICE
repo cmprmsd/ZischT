@@ -74,6 +74,11 @@ change. Summary:
                     policy, picker width
   0025  2026-12-28  Start zsh sessions inside the cinelog recorder when it is
                     installed
+  0026  2026-12-29  Show a settings button in the tab bar
+  0027  2026-12-29  Add a settings page for the server's model providers
+  0028  2026-12-29  Hide the response rating buttons
+  0029  2026-12-29  Send a question from command search to a new agent
+                    conversation
 
 The terminal package installs the same patches and the upstream commit id
 under /usr/share/doc/zischt/patches/.

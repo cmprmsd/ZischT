@@ -106,6 +106,7 @@ pub(super) fn provider_for(
         env: env.iter().map(|s| s.to_string()).collect(),
         max_processes,
         config_dir: None,
+        oauth_token: None,
         session_idle: test_session_idle(),
     };
     ClaudeCodeProvider::new(&config, Arc::new(Bridge::new()))
@@ -276,6 +277,7 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
     let env = child_env(
         &["CLAUDE_CODE_OAUTH_TOKEN".into(), "NOT_SET".into()],
         None,
+        None,
         server,
     );
     let names: Vec<&str> = env.keys().map(String::as_str).collect();
@@ -299,8 +301,17 @@ fn the_child_environment_is_the_allowlist_the_listed_names_and_the_fixed_values(
     assert_eq!(env["MAX_MCP_OUTPUT_TOKENS"], "1000000");
     assert_eq!(env["DISABLE_TELEMETRY"], "1");
     assert_eq!(env["ENABLE_TOOL_SEARCH"], "false");
-    let with_dir = child_env(&[], Some(Path::new("/s/claude")), server);
+    let with_dir = child_env(&[], Some(Path::new("/s/claude")), None, server);
     assert_eq!(with_dir["CLAUDE_CONFIG_DIR"], "/s/claude");
+    assert!(!with_dir.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+    // A token of the configuration, which wins over one of the environment.
+    let with_token = child_env(
+        &["CLAUDE_CODE_OAUTH_TOKEN".into()],
+        None,
+        Some("from-the-file"),
+        server,
+    );
+    assert_eq!(with_token["CLAUDE_CODE_OAUTH_TOKEN"], "from-the-file");
 }
 
 #[test]

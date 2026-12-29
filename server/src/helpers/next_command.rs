@@ -79,7 +79,7 @@ fn answer(command: &str) -> Json<Value> {
 
 pub async fn handler(State(state): State<AppState>, body: Bytes) -> Json<Value> {
     // Sent after every command, unasked: only with `[helpers] automatic`.
-    if !enabled(&state) || !state.config.helpers.automatic {
+    if !enabled(&state) || !state.live.config().helpers.automatic {
         return answer("");
     }
     let Ok(body) = serde_json::from_slice::<Body>(&body) else {

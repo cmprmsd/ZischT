@@ -368,7 +368,8 @@ async fn await_init(socket: &mut WebSocket, state: &AppState) -> Result<Slot, Op
 /// True when the server has no token, or the payload's `authorization` (key in any
 /// case) is `Bearer <token>`, compared in constant time like the HTTP header.
 fn authorized(state: &AppState, payload: Option<&Value>) -> bool {
-    let Some(expected) = &state.config.token else {
+    let config = state.live.config();
+    let Some(expected) = &config.token else {
         return true;
     };
     let presented = payload

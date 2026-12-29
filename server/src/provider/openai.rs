@@ -133,6 +133,11 @@ const CONNECTION_ERROR_CHARS: usize = 200;
 /// the URL, which `without_url` removes and `base_url` scrubs from a cause
 /// that would quote it; at most [`CONNECTION_ERROR_CHARS`] characters.
 fn connection_error(error: reqwest::Error, base_url: &str) -> ProviderError {
+    ProviderError::Unavailable(connection_cause(error, base_url))
+}
+
+/// The text of [`connection_error`].
+pub(crate) fn connection_cause(error: reqwest::Error, base_url: &str) -> String {
     let error = error.without_url();
     let mut text = error.to_string();
     let mut source = std::error::Error::source(&error);
@@ -147,7 +152,7 @@ fn connection_error(error: reqwest::Error, base_url: &str) -> ProviderError {
     if !base_url.is_empty() {
         text = text.replace(base_url, "the provider's address");
     }
-    ProviderError::Unavailable(text.chars().take(CONNECTION_ERROR_CHARS).collect())
+    text.chars().take(CONNECTION_ERROR_CHARS).collect()
 }
 
 fn idle_error(name: &str, limit: Duration) -> ProviderError {

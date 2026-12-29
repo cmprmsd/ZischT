@@ -1,5 +1,6 @@
 //! Provider interface: chat-completion types and the registry of configured providers.
 
+pub mod check;
 pub mod claude_code;
 pub mod openai;
 pub mod scripted;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::config::{Config, ProviderKind};
+use crate::config::{Config, ProviderConfig, ProviderKind, UNCONFIGURED_MESSAGE};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Role {
@@ -187,6 +188,11 @@ pub type ProviderStream = futures::stream::BoxStream<'static, Result<ProviderEve
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn stream(&self, request: ChatRequest) -> Result<ProviderStream, ProviderError>;
+
+    /// The configuration was reloaded and this provider is no longer part
+    /// of it (removed, or its settings changed): what it keeps between
+    /// calls ends. Calls that are running finish as they are.
+    fn retire(&self) {}
 }
 
 /// A provider that fails every request with a fixed message.
@@ -200,44 +206,103 @@ impl Provider for Failing {
 }
 
 /// The providers of the configuration, by provider name.
-#[derive(Default)]
 pub struct Providers {
-    by_name: HashMap<String, Arc<dyn Provider>>,
+    by_name: HashMap<String, Built>,
+    /// One tool bridge for every claude-code provider, opened with the first call.
+    bridge: Arc<claude_code::bridge::Bridge>,
+}
+
+/// A provider and the settings it was built from.
+struct Built {
+    /// `None` for a provider set with [`Providers::insert`].
+    config: Option<ProviderConfig>,
+    provider: Arc<dyn Provider>,
+}
+
+impl Default for Providers {
+    fn default() -> Self {
+        Providers {
+            by_name: HashMap::new(),
+            bridge: Arc::new(claude_code::bridge::Bridge::new()),
+        }
+    }
 }
 
 impl Providers {
     pub fn from_config(config: &Config) -> Providers {
         let mut providers = Providers::default();
-        // One tool bridge for every claude-code provider, opened with the first call.
-        let bridge = Arc::new(claude_code::bridge::Bridge::new());
         for provider in &config.providers {
-            let implementation: Arc<dyn Provider> = match provider.kind {
-                ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
-                ProviderKind::OpenAi => match openai::OpenAiProvider::new(provider) {
-                    Ok(openai) => Arc::new(openai),
-                    Err(error) => {
-                        Arc::new(Failing(format!("provider {:?}: {error}", provider.name)))
-                    }
-                },
-                ProviderKind::ClaudeCode => Arc::new(claude_code::ClaudeCodeProvider::new(
-                    provider,
-                    Arc::clone(&bridge),
-                )),
-            };
-            providers.insert(&provider.name, implementation);
+            let built = providers.build(provider);
+            providers.by_name.insert(provider.name.clone(), built);
         }
         providers
     }
 
+    /// The providers of a reloaded `config`. A provider whose settings are
+    /// what they were stays the same object, with what it keeps between
+    /// calls (a `claude-code` provider's live sessions, an OpenAI provider's
+    /// connections); every other provider of `self` is retired.
+    pub fn reloaded(&self, config: &Config) -> Providers {
+        let mut providers = Providers {
+            by_name: HashMap::new(),
+            bridge: Arc::clone(&self.bridge),
+        };
+        for provider in &config.providers {
+            let built = match self.by_name.get(&provider.name) {
+                Some(old) if old.config.as_ref() == Some(provider) => Built {
+                    config: old.config.clone(),
+                    provider: Arc::clone(&old.provider),
+                },
+                _ => providers.build(provider),
+            };
+            providers.by_name.insert(provider.name.clone(), built);
+        }
+        for (name, old) in &self.by_name {
+            let kept = providers
+                .by_name
+                .get(name)
+                .is_some_and(|new| Arc::ptr_eq(&new.provider, &old.provider));
+            if !kept {
+                old.provider.retire();
+            }
+        }
+        providers
+    }
+
+    fn build(&self, provider: &ProviderConfig) -> Built {
+        let implementation: Arc<dyn Provider> = match provider.kind {
+            ProviderKind::Scripted => Arc::new(scripted::ScriptedProvider),
+            ProviderKind::OpenAi => match openai::OpenAiProvider::new(provider) {
+                Ok(openai) => Arc::new(openai),
+                Err(error) => Arc::new(Failing(format!("provider {:?}: {error}", provider.name))),
+            },
+            ProviderKind::ClaudeCode => Arc::new(claude_code::ClaudeCodeProvider::new(
+                provider,
+                Arc::clone(&self.bridge),
+            )),
+            ProviderKind::Unconfigured => Arc::new(Failing(UNCONFIGURED_MESSAGE.to_owned())),
+        };
+        Built {
+            config: Some(provider.clone()),
+            provider: implementation,
+        }
+    }
+
     /// Sets the provider used for `name`, replacing any configured one.
     pub fn insert(&mut self, name: &str, provider: Arc<dyn Provider>) {
-        self.by_name.insert(name.to_owned(), provider);
+        self.by_name.insert(
+            name.to_owned(),
+            Built {
+                config: None,
+                provider,
+            },
+        );
     }
 
     /// The provider named `name`; an unknown name gives one that fails every request.
     pub fn get(&self, name: &str) -> Arc<dyn Provider> {
         match self.by_name.get(name) {
-            Some(provider) => Arc::clone(provider),
+            Some(built) => Arc::clone(&built.provider),
             None => Arc::new(Failing(format!("no provider named {name:?}"))),
         }
     }

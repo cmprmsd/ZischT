@@ -18,18 +18,17 @@ use axum::{Json, Router};
 use subtle::ConstantTimeEq;
 use tower::ServiceExt;
 
-use crate::config::Config;
+use crate::admin::{self, Live};
 use crate::drive::hub::Hub;
 use crate::drive::ops::OpError;
 use crate::drive::Change;
 use crate::drive::DriveStore;
-use crate::provider::Providers;
 use crate::{agent, drive, graphql, helpers};
 
 #[derive(Clone)]
 pub struct AppState {
-    pub config: Arc<Config>,
-    pub providers: Arc<Providers>,
+    /// The configuration and its providers, replaced as one by a reload.
+    pub live: Live,
     pub drive: DriveStore,
     /// The opt-in GraphQL capture (`ZISCHT_SERVER_CAPTURE_DIR`); `None` in
     /// normal operation.
@@ -138,6 +137,9 @@ fn routes(state: AppState) -> Router {
     let agent_limit = DefaultBodyLimit::max(AGENT_BODY_BYTES);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/zischt/v1/status", get(admin::status))
+        .route("/zischt/v1/reload", post(admin::reload))
+        .route("/zischt/v1/check", post(admin::check))
         .route(
             "/graphql/v2",
             post(graphql_handler)
@@ -222,7 +224,8 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
         tracing::warn!("rejected: browser request path={}", log_field(path));
         return StatusCode::FORBIDDEN.into_response();
     }
-    match &state.config.token {
+    let config = state.live.config();
+    match &config.token {
         None => {
             if !host_is_loopback(headers) {
                 tracing::warn!(
@@ -495,7 +498,7 @@ async fn graphql_answer(
     if let Some(answer) = helpers::graphql(state, operation, variables).await {
         return (StatusCode::OK, Some(answer), Vec::new());
     }
-    match graphql::graphql_answer(&state.config, operation) {
+    match graphql::graphql_answer(&state.live.config(), operation) {
         Some(answer) => (StatusCode::OK, Some(answer), Vec::new()),
         None => {
             let shown = if operation.is_empty() {
