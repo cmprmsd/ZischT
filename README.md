@@ -49,6 +49,8 @@ ZISCHT_BUILD_DISTRO=debian scripts/in-container.sh scripts/make-deb-rpm.sh
 - [docs/quickstart.md](docs/quickstart.md): from the installed packages to a first answer from the agent, in six steps. Start here; nothing is configured after installation.
 - [docs/server.md](docs/server.md): the full guide. It covers installation, configuration of the server and its providers, the first run, and the features.
 
+Model providers (Claude Code, Melious, any OpenAI-compatible endpoint) can be added, changed and checked in the terminal under **Settings > Agents > Models**; the page writes the server's `config.toml`. The gear in the tab bar opens the settings.
+
 ## Session recording with cinelog
 
 [cinelog](https://github.com/cmprmsd/cinelog) records zsh sessions as searchable casts. On its own it replaces the shell with its recorder from `.zshrc`, which a terminal that bootstraps its shells (as ZischT does for blocks) cannot survive. ZischT therefore starts the recorder itself: when cinelog is installed, a new zsh tab runs as `cinelog rec -- zsh …`, and the terminal bootstraps the recorded shell through it. Blocks, completions, the agent and the ssh integration work as without cinelog.

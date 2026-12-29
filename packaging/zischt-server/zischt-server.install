@@ -1,13 +1,13 @@
 post_install() {
     cat <<'EOT'
-zischt-server needs a config before it can start:
-  1. mkdir -p ~/.config/zischt-server, copy a sample from
-     /usr/share/doc/zischt-server/ (config.example.toml or
-     melious-and-claude.toml) to ~/.config/zischt-server/config.toml, edit it.
-  2. Put provider keys, one NAME=value per line, into
-     ~/.config/zischt-server/env (chmod 600).
-  3. Check the config:   zischt-server --check-config
-  4. Start the service:  systemctl --user enable --now zischt-server
+zischt-server starts without a config; it needs a model provider to answer:
+  1. Start the service:  systemctl --user enable --now zischt-server
+  2. Add a provider in the terminal: Settings > Agents > Models.
+Or by hand: copy a sample from /usr/share/doc/zischt-server/
+(config.example.toml or melious-and-claude.toml) to
+~/.config/zischt-server/config.toml, edit it, put provider keys into
+~/.config/zischt-server/env (NAME=value lines, chmod 600), check it with
+zischt-server --check-config and restart the service.
 Quick start: https://github.com/cmprmsd/ZischT/blob/main/docs/quickstart.md
 EOT
 }

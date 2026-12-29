@@ -54,6 +54,8 @@ Each `[[providers]]` entry describes one OpenAI-compatible endpoint: `name` (mus
 
 A provider can instead be the Claude Code client on this machine (`kind = "claude-code"`); "Claude Code as a provider" below describes its settings.
 
+You do not have to write the providers by hand: with the server and the terminal on one machine, the terminal's **Settings > Models** page adds, changes and checks them and writes this file for you (see "Providers in the terminal's settings"). The server also starts without the file, or with a file that has no `[[providers]]` and no `default_model`: it then runs with its defaults, the model picker shows "No model configured", and a prompt is answered with where to add a provider.
+
 Two optional sections change what the agent and the helpers do: `[agent]` with `auto_compact` (default `true`, see "Summaries and the context ring") and `[helpers]` (see "One-shot helpers"). `config.example.toml` lists every setting with its default.
 
 For a local server such as Ollama, the real size is what that server is configured to use, not what the model could do: Ollama runs every model with its own `num_ctx` setting (a few thousand tokens unless you raise it) and silently cuts off whatever does not fit. Set `context_window` to that `num_ctx`. A value that is too large makes the server send requests that the local server truncates without telling anyone, so the model loses the start of the conversation, the system prompt included.
@@ -136,6 +138,42 @@ A personal shell alias such as `alias zt=zischt` is fine. The package does not i
 The flag has an environment form, `WARP_SERVER_ROOT_URL` (and `WARP_WS_SERVER_URL` for the live-update address). These names are the stock terminal's own, so they keep the `WARP_` prefix.
 
 The terminal decides whether the machine is online by looking at NetworkManager's "connected" state. If NetworkManager does not report one, the terminal may treat the machine as offline and disable the agent. A machine with only a local network connection counts as online.
+
+## Providers in the terminal's settings
+
+The gear in the tab bar (or `ctrl-,`, or the avatar menu) opens the settings; **Agents > Models** is the page for the server's providers.
+
+With the server on the same machine (a loopback address in `--server-root-url`), the page edits the server's `config.toml`:
+
+- **Add** has three starting points. *Claude Code* fills in the `claude` it finds in your `PATH`, a state directory of its own for the client and four models with their list prices; you paste the token from `claude setup-token` (or leave it empty when the client is logged in already). *Melious* fills in the address and four models with their prices; you paste the key. *OpenAI-compatible* is an empty form for any other endpoint, a local one included: name, address, key if it needs one, and the model ids.
+- **Edit** changes a provider's name, address or command, key or token, and its models (id, the name shown in the picker, context window). **Remove** asks once more and then removes it.
+- **Default model** chooses the model for "auto". **Helpers** is for the one-shot helpers (conversation titles, `#` command search, commit text): they use the default model unless you choose another here or switch them off. Only models of OpenAI-compatible providers are offered, because a Claude Code model is too slow for a helper.
+- **Check** asks the server whether a provider is usable as it is configured now, and shows the answer in the provider's row. For an OpenAI-compatible provider the server requests its model list (`GET <base_url>/models`, with the key): "not reachable", a rejected key, and configured models the provider does not offer are told apart. For Claude Code the server locates the command and runs `claude --version` and `claude auth status` with the environment a model call would get. No model is called, so a check costs nothing; for the same reason a token is reported as *set*, not as valid: that shows with the first prompt.
+
+What the page does to the file:
+
+- It changes the settings it shows and leaves the rest as it is: comments, order, prices and every setting the page has no field for stay.
+- A key or token you type is written into the file (`api_key`, or `oauth_token` for Claude Code), and the file is made readable by you only (mode 0600; a new directory 0700). A key that comes from the env file (`api_key_env`) stays there unless you type a new one. The page never shows a stored key.
+- After every change the terminal asks the server to read the file again (below). If the server refuses the file, the terminal puts the file back as it was and shows the server's reason, so the page cannot leave you with a file the server will not start from.
+- It keeps the file valid across changes: the default model moves to the first model when its provider goes, a helpers model that no longer exists falls back to the default, a renamed provider is followed, and removing the last provider removes `default_model` too (the server is then "not set up" again, which is not an error).
+- It writes nothing for the helpers by itself. With a Claude Code model as the default and no model chosen under **Helpers**, the server runs no helper (see "Costs and limits"), and the page says so; choose a model of an OpenAI-compatible provider under **Helpers** to have them.
+- If there is no file yet, the first provider creates it.
+
+With the server on another machine the page lists the providers that server reports and can check them, and changes nothing: its file is not on this machine. Edit it there and use **Read again**.
+
+### Reloading without a restart
+
+`POST /zischt/v1/reload` makes the server read its configuration file again; the settings page calls it after each change, and you can after editing the file by hand:
+
+```sh
+curl -sS -X POST http://127.0.0.1:8787/zischt/v1/reload     # with a token: -H "Authorization: Bearer $ZISCHT_TOKEN"
+```
+
+The answer is the server's state as JSON, with `"reloaded": true` when the file is now in force. A file with a mistake changes nothing: the server goes on with the configuration it had, and `"error"` says what is wrong (the same text `--check-config` prints). `GET /zischt/v1/status` gives the same state without reloading: the version, the path of the file, the providers with their models and where each key comes from (never the key), the default model, and warnings.
+
+What a reload applies: providers, models, prices, the default model, `[helpers]`, `[agent]`, `prompts_dir` and `token`, for the next request. A reply that is being written finishes with the configuration it started with. A provider whose settings did not change is kept as it is, so the live sessions of an untouched Claude Code provider survive; those of a changed or removed one are ended, and their conversations continue by replay. Not applied: `listen` and the Drive database, which are opened once; the state then says `"restart_needed": true`.
+
+The server never writes its configuration, and these endpoints cannot change it: they read the file that is there. They are behind the same checks as every other endpoint (the token, or a loopback `Host` without one; requests from a web page are refused).
 
 ## Using the server from another machine
 
@@ -354,7 +392,7 @@ Nothing a helper returns runs by itself: a suggested command goes into the input
 enabled = true                  # false: no helper calls a model; the terminal shows no suggestions
 automatic = false               # true: next command and prompt suggestion after every command
 pr_text = false                 # true: pull request title and description (published unseen)
-model = "openrouter/small-fast" # optional; default: default_model
+model = "openrouter/small-fast" # optional; default: default_model (helpers are skipped when that is a claude-code model)
 ```
 
 A small, fast model is a good choice for `model`. A helper that fails or takes longer than 10 seconds shows nothing in the terminal and logs `helper_failed kind=<kind> reason=<reason>`. The terminal cuts the diff it sends for commit and PR text to 16 000 bytes but sends every commit subject of the branch; the server takes such a request up to 8 MiB (other helpers 1 MiB), logs `helper_input_cut kind=<kind> diff_chars=<n> commit_messages=<n>` (counts only) when it cuts the input, and answers a larger one with nothing (`helper_failed kind=code_review reason=body_too_large`), so the terminal falls back as for any failed helper; what you typed, your commands, their output, diffs and what the model answered are never logged. Each helper's prompt can be replaced like the system prompt: put `helpers/<kind>.md` in your `prompts_dir` (kinds: `next_command`, `prompt_suggestion`, `commands`, `workflow_metadata`, `commit_message`, `pr_title`, `pr_description`, `title`; the built-in ones are in the source tree under `server/prompts/helpers/`).
@@ -449,6 +487,7 @@ name = "claude"
 kind = "claude-code"
 command = "/home/me/.local/bin/claude"    # absolute: the service's PATH is short
 env = ["CLAUDE_CODE_OAUTH_TOKEN"]          # names only; optional
+# oauth_token = "sk-ant-oat01-..."          # instead of the env file; see below
 config_dir = "/home/me/.local/state/zischt-server/claude"  # optional; absolute
 # max_processes = 4                         # claude processes at once, 1 to 32
 # idle_timeout_secs = 120                   # no output for that long ends the call
@@ -463,6 +502,7 @@ vision = true
 
 - `command` (default `claude`) is a program name, looked up in `PATH` at every start, or an absolute path; a relative path is a configuration error. A systemd user service has a short `PATH`, so give the absolute path; `--check-config` says whether it finds the command from your shell (a warning only, since the service's `PATH` can differ).
 - `env` (default none) names environment variables of the server that `claude` gets. `claude` gets no other variable of the server's environment apart from `HOME`, `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, the `XDG_*` directories and `TMPDIR`; in particular no other provider's key and not the server's token, unless you name it in `env`. The server always sets `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` to `1` (they work as far as the client honours them), `ENABLE_TOOL_SEARCH=false` (the model sees the terminal's tool definitions directly), `MCP_TOOL_TIMEOUT` (so a tool call is never given up while the terminal waits for your approval) and `MAX_MCP_OUTPUT_TOKENS` (so the client does not cut or refuse a long tool result; the server's own limits bound it).
+- `oauth_token` (default none) is the token of `claude setup-token` written into the config file instead of the env file; the server passes it to `claude` as `CLAUDE_CODE_OAUTH_TOKEN`. This is what the terminal's settings page writes. It is a secret in `config.toml`: keep the file readable by you only. Name the variable in `env` or set `oauth_token`, not both. It is never logged and never shown by `--check-config` or the status endpoint.
 - `config_dir` (default none: the client uses `~/.claude` of the server's user) is the client's own state directory, an absolute path. The server creates it with mode 0700 if it is missing and passes it as `CLAUDE_CONFIG_DIR`. With `config_dir` set, `env` must not also name `CLAUDE_CONFIG_DIR`.
 - `max_processes` (default 4): `claude` processes of this provider at once, counted until each has ended; a waiting live session counts. When a call needs a process and the limit is reached, the session that has waited longest without being used is ended (its conversation replays at its next call); when every process is busy with a call, the new call waits up to `idle_timeout_secs` for a free slot, then fails as unreachable. Each live session is a whole `claude` process kept in memory (a few hundred megabytes each, as an estimate; check yours with `ps -o rss= -p <pid>`), so `max_processes` is also the bound on that memory.
 - `session_idle_secs` (default 600, 0 to 86400): how long a live session waits for its conversation's next call. The trade: a session waiting for an approval card longer than this is ended and that conversation continues by replay; a longer time keeps more processes in memory. `0` switches live sessions off. `idle_timeout_secs` applies only while a call is running (silence while the model should be answering), never while a session waits for the terminal.
@@ -493,7 +533,7 @@ Which login is used is the client's: a subscription login, a token from `claude 
 - The terminal's cost estimates for this provider use the prices in your config, in the sample Anthropic's API list prices. The figure is what the same tokens would cost at API list prices. What you actually pay depends on your plan. See "Cost estimates".
 - Within a live session a round sends only what is new (the tool results or your prompt); the conversation so far is read from Anthropic's prompt cache, which costs a fraction of new input. A replay sends the whole conversation again as new input, once; from then on that process is the session. With sessions off, every round is a replay, which uses many more tokens for a long chain of tool calls. The prompt cache lives for minutes: a session that waited long (an open approval card) may find it expired and pays for that round as new input even though it was kept.
 - Claude Code's own system prompt goes in front of the server's (the server's goes in with `--append-system-prompt-file`). With two small tools it took about 4 000 tokens in the recorded runs, and every tool description adds to it. Set `context_window` below the model's real window by at least that much: the server counts only its own part.
-- Starting `claude` takes a moment for every call, and the client's own system prompt costs about 4 000 tokens every time. The one-shot helpers (next command, prompt suggestion and the others) give up after 10 seconds, which a `claude-code` model usually does not make: no suggestion appears, and each attempt still uses those tokens. Set `[helpers] model` to a model of another provider, or `[helpers] enabled = false`. `--check-config` prints a warning when the helpers' model (set, or the default model) is a `claude-code` one.
+- Starting `claude` takes a moment for every call, and the client's own system prompt costs about 4 000 tokens every time. The one-shot helpers (conversation titles, `#` command search, commit text and the others) give up after 10 seconds, which a `claude-code` model usually does not make, and each attempt would still use those tokens. So the helpers are not run on a `claude-code` default model: with no `[helpers] model` set, the server calls no model for them, the terminal shows no suggestions, and `#` offers only "Ask AI for command suggestions", which sends the question to the agent. Set `[helpers] model` to a model of an OpenAI-compatible provider to have them. A `claude-code` model you name in `[helpers] model` yourself is used as before, and `--check-config` warns about it.
 - The one-shot helpers' answer-length limit (`max_tokens`) is not passed on; `claude` has no option for it.
 - Images attached to your newest prompt go to models with `vision = true` as image blocks; earlier images are named in the conversation text, not sent again.
 
@@ -680,7 +720,7 @@ ZISCHT_SERVER_CAPTURE_DIR="$HOME/drive-capture" zischt-server
 
 ## Privacy
 
-The server makes no outbound connection except to the `base_url` of the providers you configure. A `claude-code` provider is the exception in kind, not in principle: the server itself connects nowhere for it, but the `claude` process it starts connects to Anthropic's services (see "Claude Code as a provider"). For such a provider the server also opens a second listener, on `127.0.0.1` at a random port, for that process's tool calls. The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on); with a `claude-code` provider also, in its runtime directory, the provider's empty working directory and each call's private directory with the system text and the MCP address and secret (removed after the call), and `config_dir` if set, which the client then fills. It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
+The server makes no outbound connection except to the `base_url` of the providers you configure (model calls, and the request for the model list when you press **Check** in the terminal's settings). A `claude-code` provider is the exception in kind, not in principle: the server itself connects nowhere for it, but the `claude` process it starts connects to Anthropic's services (see "Claude Code as a provider"). For such a provider the server also opens a second listener, on `127.0.0.1` at a random port, for that process's tool calls. The only file it writes is the Drive database (and the capture file, while you have switched that debugging option on); with a `claude-code` provider also, in its runtime directory, the provider's empty working directory and each call's private directory with the system text and the MCP address and secret (removed after the call), and `config_dir` if set, which the client then fills. It does not follow redirects, and it ignores proxy settings in its environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms), so a request never goes to a proxy instead of the provider. A provider key is sent only to the provider it belongs to.
 
 Web pages cannot use the server: a web page in your browser can send requests to `127.0.0.1`, so the server refuses every request a browser marks as coming from a page (one with an `Origin` or `Sec-Fetch-Site` header) and accepts agent requests only with the terminal's protobuf body type. Without a `token`, it also accepts only requests addressed to `localhost`, `127.0.0.1` or `[::1]`, which stops a web page that points its own domain name at your machine (DNS rebinding).
 

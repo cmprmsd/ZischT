@@ -6,6 +6,8 @@ To use the Claude Code client installed on this machine as the provider instead 
 
 Nothing is configured after installation: neither the server's config nor the terminal's flags file exists until you create them in steps 2 and 5.
 
+The providers can also be set up in the terminal instead of in a file: do step 5 (the server starts without a config), then open **Settings > Agents > Models** (the gear in the tab bar) and add a provider there. Steps 2 to 4 are then not needed; [server.md](server.md), "Providers in the terminal's settings", has the details.
+
 ## 1. Install
 
 Download the two packages for your distribution from the [releases](https://github.com/cmprmsd/ZischT/releases) (or build them, see the README): the terminal `zischt` and the server `zischt-server`, for x86_64. In the directory with the files:
