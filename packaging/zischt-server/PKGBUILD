@@ -7,7 +7,7 @@
 # the tests' claude stand-in ($srcdir/tools/fakeclaude).
 
 pkgname=zischt-server
-pkgver=0.9.0
+pkgver=0.9.1
 pkgrel=1
 pkgdesc="Companion server for the ZischT terminal: runs the agent on OpenAI-compatible providers or Claude Code"
 arch=('x86_64')
@@ -17,7 +17,7 @@ url='https://github.com/cmprmsd/ZischT'
 # LICENSE.md and Cargo.toml say AGPL-3.0-only (read from the cargo cache on
 # 2026-12-21).
 license=('AGPL-3.0-only')
-depends=('glibc' 'gcc-libs')
+depends=('glibc' 'libgcc')
 # A provider of kind "claude-code" starts the official claude client, which
 # is not packaged for Arch: install it yourself (npm or Anthropic's
 # installer) as the server's user and give its absolute path as `command`.
